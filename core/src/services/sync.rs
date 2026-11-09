@@ -1168,12 +1168,20 @@ const CONFLICT_MESSAGE: &str = "Conflict: local and remote differ without a comm
 /// A client that never follows redirects, so credentials stay with the
 /// configured host.
 pub(crate) fn webdav_client() -> Result<Client, AppError> {
-    Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(webdav::REQUEST_TIMEOUT)
-        .timeout(webdav::REQUEST_TIMEOUT)
-        .build()
-        .map_err(|_| AppError::Custom("Cannot create WebDAV client".into()))
+    // Reuse TLS connections between foreground polls. Credentials are always
+    // attached to the individual request, never to this shared client.
+    static CLIENT: LazyLock<Result<Client, String>> = LazyLock::new(|| {
+        Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(webdav::REQUEST_TIMEOUT)
+            .timeout(webdav::REQUEST_TIMEOUT)
+            .build()
+            .map_err(|_| "Cannot create WebDAV client".to_owned())
+    });
+    CLIENT
+        .as_ref()
+        .cloned()
+        .map_err(|e| AppError::Custom(e.clone()))
 }
 
 /// Credentials a project's sync sends. A project linked to the cloud account
@@ -1301,7 +1309,9 @@ pub(crate) async fn perform_sync_with(
     }
     config.webdav_url = webdav::application_url(&config.webdav_url, &config.remote_directory)?;
     let remote_base = format!("novelist-sync/{}", identity.project_id);
+    let timing_start = std::time::Instant::now();
     let (local_files, skipped) = collect_local_files(&root)?;
+    let timing_local = timing_start.elapsed();
     status.errors.extend(
         skipped.iter().map(|relative| {
             format!("Skipped {relative:?}: this filename cannot be synced to WebDAV")
@@ -1331,6 +1341,7 @@ pub(crate) async fn perform_sync_with(
             return Ok(status);
         }
     }
+    let timing_identity = timing_start.elapsed();
     if state.remote_binding.as_deref() != Some(&binding) {
         state.common_hashes.clear();
         state.remote_etags.clear();
@@ -1349,6 +1360,8 @@ pub(crate) async fn perform_sync_with(
                 return Ok(status);
             }
         };
+    let timing_discovery = timing_start.elapsed();
+    let timing_file_count = remote_files.len();
     let deleted_dir = sync_dir_for_project(project_dir)?
         .join("deleted")
         .join(run_id());
@@ -1438,6 +1451,7 @@ pub(crate) async fn perform_sync_with(
         status.errors.push(format!("Project identity: {error}"));
         return Ok(status);
     }
+    let timing_transfers = timing_start.elapsed();
     match remote_identity(&client, &config, &remote_base, &auth).await {
         Ok(Some(remote)) if remote == identity => {}
         Ok(_) => {
@@ -1455,6 +1469,16 @@ pub(crate) async fn perform_sync_with(
     state.last_sync_iso = Some(now.clone());
     write_sync_state(project_dir, &state)?;
     status.last_sync = Some(now);
+    tracing::info!(
+        local_ms = timing_local.as_millis() as u64,
+        identity_ms = (timing_identity - timing_local).as_millis() as u64,
+        discovery_ms = (timing_discovery - timing_identity).as_millis() as u64,
+        transfers_ms = (timing_transfers - timing_discovery).as_millis() as u64,
+        final_ms = (timing_start.elapsed() - timing_transfers).as_millis() as u64,
+        remote_files = timing_file_count,
+        errors = status.errors.len(),
+        "Project sync timing"
+    );
     Ok(status)
 }
 

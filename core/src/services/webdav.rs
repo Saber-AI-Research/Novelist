@@ -422,7 +422,7 @@ pub(crate) async fn propfind(
         url.set_path(&format!("{}/", url.path()));
     }
     for attempt in 0..2 {
-        let response = client
+        let request = client
             .request(
                 reqwest::Method::from_bytes(b"PROPFIND").unwrap(),
                 url.clone(),
@@ -431,10 +431,23 @@ pub(crate) async fn propfind(
             .basic_auth(&auth.username, Some(&auth.password))
             .header("Depth", depth)
             .header("Content-Type", "application/xml")
-            .body(body)
+            .body(body);
+        // DAV servers may close a pooled connection before the next poll.
+        // PROPFIND only reads metadata: retry one failed send, at the exact
+        // same URL with the same credentials. Never retry an HTTP response,
+        // timeout, redirect or any mutating DAV method here.
+        let first = request
+            .try_clone()
+            .expect("static PROPFIND body")
             .send()
-            .await
-            .map_err(|e| request_error("PROPFIND", e))?;
+            .await;
+        let response = match first {
+            Err(error) if !error.is_timeout() && (error.is_connect() || error.is_request()) => {
+                request.send().await
+            }
+            result => result,
+        }
+        .map_err(|e| request_error("PROPFIND", e))?;
         if attempt == 0
             && !url.path().ends_with('/')
             && matches!(response.status().as_u16(), 301 | 307 | 308)
@@ -868,6 +881,8 @@ pub(crate) mod test_server {
         /// Let this many matching requests succeed, then fail every later one.
         pub fail_after: BTreeMap<(String, String), usize>,
         pub stall: HashSet<(String, String)>,
+        /// Close a matching connection once, before sending response headers.
+        pub disconnect_once: HashSet<(String, String)>,
         pub edit_local: Option<(String, String, PathBuf, Vec<u8>)>,
         /// When set, every request must carry these Basic credentials, else 401.
         pub credentials: Option<(String, String)>,
@@ -920,6 +935,10 @@ pub(crate) mod test_server {
                                     || stream.set_write_timeout(Some(Duration::from_secs(2))).is_err()
                                 { return; }
                                 let Some(request) = read_request(&mut stream) else { return; };
+                                if shared.lock().unwrap().disconnect_once.remove(&(request.method.clone(), request.path.clone())) {
+                                    shared.lock().unwrap().received.push((request.method.clone(), request.path.clone()));
+                                    return;
+                                }
                                 shared.lock().unwrap().received.push((request.method.clone(), request.path.clone()));
                                 loop {
                                     if stopped.load(Ordering::Relaxed) { return; }
@@ -1148,6 +1167,36 @@ pub(crate) mod test_server {
 mod tests {
     use super::test_server::DavServer;
     use super::*;
+
+    #[tokio::test]
+    async fn propfind_retries_one_disconnected_read_but_not_http_errors() {
+        let server = DavServer::start();
+        let auth = WebDavAuth {
+            username: "test".into(),
+            password: "test".into(),
+        };
+        let client = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let path = "/dav/base%20path".to_owned();
+        server
+            .state
+            .lock()
+            .unwrap()
+            .disconnect_once
+            .insert(("PROPFIND".into(), path.clone()));
+        list_remote(&client, &server.url, "", &auth).await.unwrap();
+        assert_eq!(server.state.lock().unwrap().received.len(), 2);
+        server
+            .state
+            .lock()
+            .unwrap()
+            .canned
+            .insert(("PROPFIND".into(), path), (503, Vec::new()));
+        assert!(list_remote(&client, &server.url, "", &auth).await.is_err());
+        assert_eq!(server.state.lock().unwrap().received.len(), 3);
+    }
 
     #[test]
     fn application_directory_validation_preserves_logical_names() {

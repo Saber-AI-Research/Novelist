@@ -1,6 +1,6 @@
 //! Opt-in E2EE transport. No plaintext fallback or key escrow.
 //! Content: AES-256-GCM with a fresh random 96-bit nonce and path-bound AAD.
-//! Names: a distinct key and deterministic HMAC-SHA256 nonce over the full
+//! Names: a distinct key and deterministic keyed BLAKE3 nonce over the full
 //! logical path. A nonce only ever encrypts that same path component.
 //! Equality, depth, sizes and timing remain visible; names and bodies do not.
 use crate::{

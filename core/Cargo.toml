@@ -140,6 +140,11 @@ e2e-testing = [
   "dep:objc2-web-kit",
 ]
 
+# Full-content reconciliation hashes large media twice to detect concurrent
+# writes. Keep that safety check fast in device debug builds as well.
+[profile.dev.package.blake3]
+opt-level = 3
+
 [profile.release]
 opt-level = "z"
 lto = true

@@ -52,6 +52,18 @@ file schedules synchronization after 100 ms. Independent directory listings run
 in batches of at most eight; known parent collections are cached. Completing a
 sync immediately triggers the normal open-file reload and sidebar refresh.
 
+Read-only PROPFIND sends retry once after a connection failure, at the exact
+same URL. HTTP errors, timeouts, redirects and mutating methods are not retried
+by that helper. The client pool survives successive polls, with credentials
+attached only to individual requests. Sync diagnostics record aggregate phase
+timings and file counts, never paths, document contents or credentials.
+
+Android development builds optimize BLAKE3 independently of the rest of the
+debug profile. Full-content hashing and the second concurrent-write check stay
+enabled: on a roughly 238 MB project, this reduced the measured reconciliation
+phase from about 18 seconds to about 0.5 seconds. It does not eliminate remote
+discovery cost and does not establish the five-second end-to-end target.
+
 Five seconds is the live acceptance target for incremental text edits with both
 apps in the foreground, connectivity available, and initial transfer complete.
 It is not a guarantee for bulk transfer, offline devices, OS suspension, active
