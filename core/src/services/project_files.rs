@@ -21,7 +21,7 @@ pub(crate) fn is_project_content_path(relative: &Path) -> bool {
         ) {
             return components.next().is_none();
         }
-        return matches!(name.to_str(), Some("ai" | "chats" | "drafts" | "naming" | "publish" | "publish-assets" | "templates"))
+        return matches!(name.to_str(), Some("ai" | "chats" | "drafts" | "naming" | "publish" | "publish-assets" | "templates" | "images"))
             && components.clone().next().is_some()
             && components.all(|part| matches!(part, Component::Normal(n) if !n.to_string_lossy().starts_with('.')));
     }

@@ -387,6 +387,12 @@ mod tests {
         std::fs::create_dir_all(a.path().join(".novelist/drafts")).unwrap();
         std::fs::write(a.path().join("私密章节.md"), "PRIVATE-SENTINEL-第一稿").unwrap();
         std::fs::write(a.path().join("封面.png"), b"PRIVATE-IMAGE-SENTINEL").unwrap();
+        std::fs::create_dir_all(a.path().join(".novelist/images")).unwrap();
+        std::fs::write(
+            a.path().join(".novelist/images/inline.png"),
+            b"PRIVATE-INLINE-IMAGE",
+        )
+        .unwrap();
         std::fs::write(
             a.path().join(".novelist/drafts/草稿.md"),
             "PRIVATE-DRAFT-SENTINEL",
@@ -423,6 +429,10 @@ mod tests {
         assert_eq!(
             std::fs::read(b.path().join(".novelist/drafts/草稿.md")).unwrap(),
             b"PRIVATE-DRAFT-SENTINEL"
+        );
+        assert_eq!(
+            std::fs::read(b.path().join(".novelist/images/inline.png")).unwrap(),
+            b"PRIVATE-INLINE-IMAGE"
         );
         std::fs::write(b.path().join("私密章节.md"), "PRIVATE-SENTINEL-手机修改").unwrap();
         assert!(sync::perform_sync(b.path().to_str().unwrap())

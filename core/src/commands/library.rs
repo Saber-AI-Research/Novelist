@@ -56,6 +56,7 @@ const METADATA_FILES: &[&str] = &[
     "book-translation.json",
 ];
 const METADATA_DIRS: &[&str] = &[
+    "images",
     "ai",
     "chats",
     "drafts",

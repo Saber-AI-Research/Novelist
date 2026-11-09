@@ -511,6 +511,7 @@ fn content_directory(relative: &str) -> bool {
                         | "publish"
                         | "publish-assets"
                         | "templates"
+                        | "images"
                 )
             ) && rest.split('/').all(|part| !part.starts_with('.'))
         })
