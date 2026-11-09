@@ -570,6 +570,7 @@ export const zhCN: TranslationMap = {
   'settings.developerMode': '开发者模式',
   'settings.developerMode.hint': '开启后可用 F12 打开 WebView 开发者工具。',
 
+  'settings.autoSave.syncHint': '手机端和已启用同步的项目会在停止输入约 0.4 秒后自动保存。上方间隔适用于其他桌面项目。',
   'settings.autoSave.off': '关闭',
   'settings.autoSave.1min': '1 分钟',
   'settings.autoSave.2min': '2 分钟',

@@ -1115,6 +1115,7 @@
               <option value={10}>{t('settings.autoSave.10min')}</option>
             </select>
           </div>
+          <p class="settings-hint" data-testid="autosave-sync-hint">{t('settings.autoSave.syncHint')}</p>
           <div class="settings-row">
             <label for="settings-indent" class="settings-row-label">{t('settings.tabIndent')}</label>
             <select id="settings-indent" class="settings-control" value={settings.indentStyle} onchange={(e) => { const v = (e.target as HTMLSelectElement).value; uiStore.updateEditorSettings({ indentStyle: v === 'tab' ? 'tab' : Number(v) }); }}>

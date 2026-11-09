@@ -570,6 +570,7 @@ export const en: TranslationMap = {
   'settings.developerMode': 'Developer Mode',
   'settings.developerMode.hint': 'Enable to open the WebView DevTools with F12.',
 
+  'settings.autoSave.syncHint': 'On mobile and in projects with sync enabled, edits autosave after about 0.4 seconds of idle time. The interval above applies to other desktop projects.',
   'settings.autoSave.off': 'Off',
   'settings.autoSave.1min': '1 min',
   'settings.autoSave.2min': '2 min',
