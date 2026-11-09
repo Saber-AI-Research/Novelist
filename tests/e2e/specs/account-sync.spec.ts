@@ -151,6 +151,7 @@ test.describe('[contract] Optional Novelist account configuration sync', () => {
     await expect(app.getByTestId('account-error')).toHaveText('Secure storage is unavailable. Credential access has stopped; you can continue writing locally.');
     await expect(app.getByTestId('account-recovery')).toHaveCount(0);
 
+    await app.getByTestId('account-error').scrollIntoViewIfNeeded();
     await app.screenshot({ path: testInfo.outputPath('secure-storage-unavailable.png') });
   });
   test('works without a project and requires saved key, explicit scope, preview, and commit before enabling', async ({ app }) => {
