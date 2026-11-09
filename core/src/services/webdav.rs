@@ -262,8 +262,14 @@ pub(crate) async fn get_file_if_exists(
     auth: &WebDavAuth,
     limit: usize,
 ) -> Result<Option<RemoteFile>, AppError> {
+    let encryption =
+        crate::services::project_encryption::transport(base_url, remote_path, auth).await?;
+    let request_url = match &encryption {
+        Some(cipher) => cipher.url()?,
+        None => remote_url(base_url, remote_path)?,
+    };
     let response = client
-        .get(remote_url(base_url, remote_path)?)
+        .get(request_url.clone())
         .timeout(REQUEST_TIMEOUT)
         .basic_auth(&auth.username, Some(&auth.password))
         .send()
@@ -283,7 +289,19 @@ pub(crate) async fn get_file_if_exists(
         .get(reqwest::header::ETAG)
         .and_then(|value| value.to_str().ok())
         .and_then(strong_etag);
-    let bytes = read_body_bounded(response, limit, "GET").await?;
+    let wire_limit = limit
+        .checked_add(if encryption.is_some() { 64 } else { 0 })
+        .ok_or_else(invalid_path)?;
+    let bytes = read_body_bounded(response, wire_limit, "GET").await?;
+    let bytes = match &encryption {
+        Some(cipher) => cipher.open(&bytes)?,
+        None => bytes,
+    };
+    if bytes.len() > limit {
+        return Err(AppError::InvalidInput(
+            "Decrypted file exceeds its size limit".into(),
+        ));
+    }
     Ok(Some(RemoteFile { bytes, etag }))
 }
 
@@ -302,8 +320,18 @@ pub(crate) async fn put_bytes(
     auth: &WebDavAuth,
     condition: PutCondition<'_>,
 ) -> Result<Option<String>, AppError> {
+    let encryption =
+        crate::services::project_encryption::transport(base_url, remote_path, auth).await?;
+    let request_url = match &encryption {
+        Some(cipher) => cipher.url()?,
+        None => remote_url(base_url, remote_path)?,
+    };
+    let bytes = match &encryption {
+        Some(cipher) => cipher.seal(&bytes)?,
+        None => bytes,
+    };
     let mut request = client
-        .put(remote_url(base_url, remote_path)?)
+        .put(request_url.clone())
         .timeout(REQUEST_TIMEOUT)
         .basic_auth(&auth.username, Some(&auth.password));
     request = match condition {
@@ -379,7 +407,13 @@ pub async fn list_remote(
     remote_path: &str,
     auth: &WebDavAuth,
 ) -> Result<Vec<DavEntry>, AppError> {
-    let response = client.request(reqwest::Method::from_bytes(b"PROPFIND").unwrap(), remote_url(base_url, remote_path)?)
+    let encryption =
+        crate::services::project_encryption::transport(base_url, remote_path, auth).await?;
+    let request_url = match &encryption {
+        Some(cipher) => cipher.url()?,
+        None => remote_url(base_url, remote_path)?,
+    };
+    let response = client.request(reqwest::Method::from_bytes(b"PROPFIND").unwrap(), request_url.clone())
         .timeout(REQUEST_TIMEOUT)
         .basic_auth(&auth.username, Some(&auth.password))
         .header("Depth", "1").header("Content-Type", "application/xml")
@@ -392,7 +426,11 @@ pub async fn list_remote(
         )));
     }
     let xml = read_body_bounded(response, MAX_LISTING_BYTES, "PROPFIND").await?;
-    parse_listing(&xml)
+    let entries = parse_listing(&xml)?;
+    match encryption {
+        Some(cipher) => cipher.entries(entries),
+        None => Ok(entries),
+    }
 }
 
 pub(crate) fn parse_listing(xml: &[u8]) -> Result<Vec<DavEntry>, AppError> {
@@ -420,7 +458,13 @@ pub(crate) async fn list_collection(
     auth: &WebDavAuth,
     limit: usize,
 ) -> Result<Option<Vec<DavEntry>>, AppError> {
-    let response = client.request(reqwest::Method::from_bytes(b"PROPFIND").unwrap(), remote_url(base_url, remote_path)?)
+    let encryption =
+        crate::services::project_encryption::transport(base_url, remote_path, auth).await?;
+    let request_url = match &encryption {
+        Some(cipher) => cipher.url()?,
+        None => remote_url(base_url, remote_path)?,
+    };
+    let response = client.request(reqwest::Method::from_bytes(b"PROPFIND").unwrap(), request_url.clone())
         .timeout(REQUEST_TIMEOUT)
         .basic_auth(&auth.username, Some(&auth.password))
         .header("Depth", "1").header("Content-Type", "application/xml")
@@ -436,7 +480,11 @@ pub(crate) async fn list_collection(
         )));
     }
     let xml = read_body_bounded(response, limit, "PROPFIND").await?;
-    parse_listing(&xml).map(Some)
+    let entries = parse_listing(&xml)?;
+    match encryption {
+        Some(cipher) => cipher.entries(entries).map(Some),
+        None => Ok(Some(entries)),
+    }
 }
 
 pub async fn create_collection(
@@ -445,22 +493,61 @@ pub async fn create_collection(
     remote_path: &str,
     auth: &WebDavAuth,
 ) -> Result<(), AppError> {
+    let encryption =
+        crate::services::project_encryption::transport(base_url, remote_path, auth).await?;
+    if let Some(cipher) = &encryption {
+        // Only one fixed opaque namespace is created outside encrypted paths.
+        let namespace = cipher.namespace();
+        let key = (
+            base_url.to_owned(),
+            auth.username.clone(),
+            namespace.clone(),
+        );
+        let cached = ENSURED_COLLECTIONS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&key)
+            .is_some_and(|at| at.elapsed() < ENSURED_COLLECTION_TTL);
+        if !cached {
+            let root = remote_url(base_url, &namespace)?;
+            create_collection_at(client, root, auth).await?;
+            ENSURED_COLLECTIONS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(key, std::time::Instant::now());
+        }
+    }
+    let url = match &encryption {
+        Some(cipher) => cipher.url()?,
+        None => remote_url(base_url, remote_path)?,
+    };
+    create_collection_at(client, url, auth).await
+}
+async fn create_collection_at(
+    client: &Client,
+    url: Url,
+    auth: &WebDavAuth,
+) -> Result<(), AppError> {
     let response = client
-        .request(
-            reqwest::Method::from_bytes(b"MKCOL").unwrap(),
-            remote_url(base_url, remote_path)?,
-        )
+        .request(reqwest::Method::from_bytes(b"MKCOL").unwrap(), url.clone())
         .basic_auth(&auth.username, Some(&auth.password))
         .timeout(REQUEST_TIMEOUT)
         .send()
         .await
-        .map_err(|error| request_error("MKCOL", error))?;
+        .map_err(|e| request_error("MKCOL", e))?;
     if response.status().is_success() {
         return Ok(());
     }
+    if response.status().is_redirection() && !url.path().ends_with('/') {
+        let mut canonical = url.clone();
+        canonical.set_path(&format!("{}/", url.path()));
+        // Do not follow Location or disclose credentials to any other URL.
+        if test_connection(client, canonical.as_str(), auth).await? {
+            return Ok(());
+        }
+    }
     if response.status() == reqwest::StatusCode::METHOD_NOT_ALLOWED {
-        let collection = remote_url(base_url, remote_path)?;
-        if test_connection(client, collection.as_str(), auth).await? {
+        if test_connection(client, url.as_str(), auth).await? {
             return Ok(());
         }
         return Err(AppError::Custom(
@@ -544,8 +631,14 @@ pub async fn delete_remote(
     remote_path: &str,
     auth: &WebDavAuth,
 ) -> Result<(), AppError> {
+    let encryption =
+        crate::services::project_encryption::transport(base_url, remote_path, auth).await?;
+    let request_url = match &encryption {
+        Some(cipher) => cipher.url()?,
+        None => remote_url(base_url, remote_path)?,
+    };
     let response = client
-        .delete(remote_url(base_url, remote_path)?)
+        .delete(request_url.clone())
         .timeout(REQUEST_TIMEOUT)
         .basic_auth(&auth.username, Some(&auth.password))
         .send()
@@ -569,8 +662,14 @@ pub(crate) async fn delete_file_if_match(
     auth: &WebDavAuth,
     etag: &str,
 ) -> Result<(), AppError> {
+    let encryption =
+        crate::services::project_encryption::transport(base_url, remote_path, auth).await?;
+    let request_url = match &encryption {
+        Some(cipher) => cipher.url()?,
+        None => remote_url(base_url, remote_path)?,
+    };
     let response = client
-        .delete(remote_url(base_url, remote_path)?)
+        .delete(request_url.clone())
         .timeout(REQUEST_TIMEOUT)
         .basic_auth(&auth.username, Some(&auth.password))
         .header(reqwest::header::IF_MATCH, etag)

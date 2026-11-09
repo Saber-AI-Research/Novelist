@@ -13,6 +13,8 @@ pub mod pandoc;
 pub mod platform;
 pub mod plugin_host;
 pub mod portable;
+#[cfg(feature = "sync")]
+pub mod project_encryption;
 pub(crate) mod project_files;
 pub mod publish;
 pub mod rename_migration;

@@ -50,6 +50,7 @@ const TEMP_MARKER: &str = ".novelist-tmp";
 /// in-flight transaction journals stay behind.
 const METADATA_FILES: &[&str] = &[
     "project.toml",
+    "sync-name.json",
     "sync-identity.json",
     "literary-study.json",
     "book-translation.json",

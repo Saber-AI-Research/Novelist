@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { invoke } from '@tauri-apps/api/core';
   import { open as openDialog } from '@tauri-apps/plugin-dialog';
   import {
     commands,
@@ -36,6 +37,22 @@
   let account = $state<CloudAccountSummary | null>(null);
   let connection = $state<CloudAccountStatus | null>(null);
   let checking = $state(false);
+  let encryption = $state<{ enabled: boolean; key_id?: string | null } | null>(null);
+  let encryptionBusy = $state(false);
+  async function loadEncryption() {
+    try { encryption = await invoke('project_encryption_status'); }
+    catch (error) { accountError = String(error); }
+  }
+  async function enableEncryption() {
+    encryptionBusy = true;
+    accountError = null;
+    try {
+      encryption = await invoke('enable_project_encryption');
+      projects = [];
+      await loadProjects();
+    } catch (error) { accountError = String(error); }
+    finally { encryptionBusy = false; }
+  }
   let endpoint = $state('');
   let username = $state('');
   let password = $state('');
@@ -141,6 +158,7 @@
     account = result.data;
     rememberAccount(result.data);
     if (result.data.connected) {
+      void loadEncryption();
       void checkConnection();
       void loadProjects();
     }
@@ -185,6 +203,7 @@
     rememberAccount(result.data);
     directoryTouched = false;
     connection = { account: result.data, state: 'online', message: null };
+    await loadEncryption();
     if (projectDir) await loadBinding(projectDir);
     await loadProjects();
   }
@@ -373,6 +392,20 @@
 
   {#if notice}
     <p class="text-xs mb-3 notice" role="status" data-testid="cloud-notice">{notice}</p>
+  {/if}
+
+  {#if connected && encryption}
+    <div class="text-xs mb-3 hint" data-testid="project-encryption">
+      <strong>{encryption.enabled ? t('cloud.encryption.enabled') : t('cloud.encryption.disabled')}</strong>
+      <p>{encryption.enabled ? t('cloud.encryption.keyHint') : t('cloud.encryption.explain')}</p>
+      {#if encryption.enabled}
+        <code>{encryption.key_id?.slice(0, 16)}</code>
+      {:else}
+        <button type="button" class="text-xs" onclick={enableEncryption} disabled={encryptionBusy}>
+          {t('cloud.encryption.enable')}
+        </button>
+      {/if}
+    </div>
   {/if}
 
   {#if account === null && !accountError}

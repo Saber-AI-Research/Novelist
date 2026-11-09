@@ -21,6 +21,8 @@ use commands::account::{
     account_authenticate, account_forget, account_load_state, account_recovery_key,
     account_request, account_save_state, account_status,
 };
+#[cfg(feature = "sync")]
+use commands::account::{enable_project_encryption, project_encryption_status};
 use commands::account_config::{
     account_config_get_secret, account_config_journal, account_config_set_secret,
 };
@@ -671,6 +673,8 @@ pub fn run() {
         account_config_webdav,
         account_config_restore_webdav,
         account_config_remove_restored_webdav,
+        project_encryption_status,
+        enable_project_encryption,
     ]);
     #[cfg(not(feature = "sync"))]
     let account_handler: Box<tauri::ipc::InvokeHandler<tauri::Wry>> = Box::new(account_commands![]);
@@ -690,7 +694,9 @@ pub fn run() {
             #[cfg(feature = "sync")]
             "account_config_webdav"
             | "account_config_restore_webdav"
-            | "account_config_remove_restored_webdav" => account_handler(invoke),
+            | "account_config_remove_restored_webdav"
+            | "project_encryption_status"
+            | "enable_project_encryption" => account_handler(invoke),
             _ => core_handler(invoke),
         };
 

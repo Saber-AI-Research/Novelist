@@ -125,7 +125,7 @@ describe('[contract] useAppLifecycle — sync timer', () => {
     expect(hoisted.invoke).toHaveBeenCalledWith('get_sync_config', { projectDir: '/proj' });
     // Advance time past the first interval and expect a sync_now invoke.
     hoisted.invoke.mockClear();
-    await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
+    await vi.advanceTimersByTimeAsync(1_000);
     expect(hoisted.invoke).toHaveBeenCalledWith('sync_now', { projectDir: '/proj' });
     teardown();
   });
@@ -171,6 +171,31 @@ describe('[contract] useAppLifecycle — sync timer', () => {
     teardown();
   });
 
+  it('queues a saved edit during a transfer without overlapping requests', async () => {
+    projectState.dirPath = '/proj';
+    const first = Promise.withResolvers<void>();
+    let calls = 0;
+    hoisted.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_sync_config') return { enabled: true, interval_minutes: 30 };
+      if (cmd === 'sync_now' && ++calls === 1) return first.promise;
+      return undefined;
+    });
+    const teardown = useAppLifecycle(ctx());
+    try {
+      await flushListeners();
+      const save = () => window.dispatchEvent(new CustomEvent('novelist-file-saved', {detail:{filePath:'/proj/probe.md'}}));
+      save();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(calls).toBe(1);
+      save();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(calls).toBe(1);
+      first.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toBe(2);
+    } finally { first.resolve(); teardown(); }
+  });
+
   it('ignores a sync config that resolves after a newer project switch', async () => {
     projectState.dirPath = '/projA';
     const configA = Promise.withResolvers<{ enabled: boolean; interval_minutes: number }>();
@@ -192,10 +217,10 @@ describe('[contract] useAppLifecycle — sync timer', () => {
     await flushListeners();
     hoisted.invoke.mockClear();
 
-    // Project A's 1-minute schedule must not survive the switch.
-    await vi.advanceTimersByTimeAsync(60 * 1000);
+    // Only the newest project's foreground receive poll survives the switch.
+    await vi.advanceTimersByTimeAsync(999);
     expect(hoisted.invoke).not.toHaveBeenCalledWith('sync_now', expect.anything());
-    await vi.advanceTimersByTimeAsync(29 * 60 * 1000);
+    await vi.advanceTimersByTimeAsync(1);
     expect(hoisted.invoke).toHaveBeenCalledTimes(1);
     expect(hoisted.invoke).toHaveBeenCalledWith('sync_now', { projectDir: '/projB' });
     teardown();
@@ -439,9 +464,9 @@ describe('[contract] useAppLifecycle — mobile persistence', () => {
     const teardown = useAppLifecycle(ctx());
     await flushListeners();
     document.body.dispatchEvent(new Event('input', { bubbles: true }));
-    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.advanceTimersByTimeAsync(200);
     document.body.dispatchEvent(new Event('input', { bubbles: true }));
-    await vi.advanceTimersByTimeAsync(1_499);
+    await vi.advanceTimersByTimeAsync(399);
     expect(saveDirtyTabs).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(saveDirtyTabs).toHaveBeenCalledTimes(1);

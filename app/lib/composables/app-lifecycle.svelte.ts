@@ -20,7 +20,7 @@ export type AppLifecycleContext = {
 };
 
 /** Idle time after the last edit before a mobile auto-save runs. */
-export const MOBILE_AUTOSAVE_DEBOUNCE_MS = 1_500;
+export const MOBILE_AUTOSAVE_DEBOUNCE_MS = 400;
 /** Upper bound for an IME composition to settle after a background blur. */
 const COMPOSITION_SETTLE_TIMEOUT_MS = 150;
 
@@ -44,6 +44,7 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
   let syncIntervalId: number | undefined;
   let syncRealtimeTimer: number | undefined;
   let syncInFlight: Promise<void> | null = null;
+  let syncQueuedFor: string | null = null;
   let syncTimerGeneration = 0;
   let lifecycleDisposed = false;
   /** WebDAV sync enabled for the open project (read with the timer config). */
@@ -51,6 +52,7 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
   function clearSyncTimer() {
     syncTimerGeneration++;
     syncEnabledFor = null;
+    syncQueuedFor = null;
     clearInterval(syncIntervalId);
     syncIntervalId = undefined;
   }
@@ -68,12 +70,8 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
       if (config.enabled && config.interval_minutes > 0) {
         syncIntervalId = setInterval(async () => {
           if (lifecycleDisposed || projectStore.dirPath !== dirPath) return;
-          try {
-            await invoke('sync_now', { projectDir: dirPath });
-          } catch (e) {
-            console.error('Auto-sync failed:', e);
-          }
-        }, config.interval_minutes * 60 * 1000);
+          if (document.visibilityState === 'visible') syncIfEnabled(dirPath);
+        }, 1_000);
       }
     } catch {
       // Sync not configured — that's fine.
@@ -154,15 +152,25 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
     }
   }
 
-  const disposeMobile = platform.isMobile ? wireMobileLifecycle() : () => {};
+  const disposeMobile = wireMobileLifecycle();
 
-  function syncIfEnabled(dirPath: string | null) {
-    if (!dirPath || syncEnabledFor !== dirPath || !navigator.onLine) return;
-    if (syncInFlight) return;
+  function syncIfEnabled(dirPath: string | null, queueIfBusy = false) {
+    if (lifecycleDisposed || !dirPath || syncEnabledFor !== dirPath || !navigator.onLine) return;
+    if (syncInFlight) {
+      if (queueIfBusy) syncQueuedFor = dirPath;
+      return;
+    }
     syncInFlight = invoke('sync_now', { projectDir: dirPath })
-      .then(() => undefined)
+      .then(() => {
+        window.dispatchEvent(new CustomEvent('novelist-sync-completed'));
+      })
       .catch((e) => console.error('Background sync failed:', e))
-      .finally(() => { syncInFlight = null; });
+      .finally(() => {
+        syncInFlight = null;
+        const queued = syncQueuedFor;
+        syncQueuedFor = null;
+        if (queued) syncIfEnabled(queued);
+      });
   }
 
   function handleFileSaved(event: Event) {
@@ -171,8 +179,8 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
     if (syncRealtimeTimer) clearTimeout(syncRealtimeTimer);
     syncRealtimeTimer = setTimeout(() => {
       syncRealtimeTimer = undefined;
-      syncIfEnabled(projectStore.dirPath);
-    }, 800);
+      syncIfEnabled(projectStore.dirPath, true);
+    }, 100);
   }
   window.addEventListener('novelist-file-saved', handleFileSaved);
 
@@ -188,6 +196,7 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
     let flushing: Promise<void> | null = null;
 
     const scheduleSave = () => {
+      if (!platform.isMobile && (!syncEnabledFor || syncEnabledFor !== projectStore.dirPath)) return;
       window.clearTimeout(debounceTimer);
       debounceTimer = window.setTimeout(() => {
         debounceTimer = undefined;

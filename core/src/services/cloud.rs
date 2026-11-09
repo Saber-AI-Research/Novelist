@@ -454,7 +454,7 @@ impl AccountLease {
         &self.remote_directory
     }
 
-    fn application_url(&self) -> Result<String, AppError> {
+    pub(crate) fn application_url(&self) -> Result<String, AppError> {
         webdav::application_url(&self.endpoint, &self.remote_directory)
     }
 
@@ -536,6 +536,16 @@ async fn exclusive_account() -> tokio::sync::RwLockWriteGuard<'static, ()> {
         ACCOUNT_CHANGES.send_modify(|generation| *generation += 1);
     }
     write.await
+}
+
+/// Stop transfers before changing their encryption policy.
+pub(crate) async fn encryption_change_guard() -> (
+    tokio::sync::MutexGuard<'static, ()>,
+    tokio::sync::RwLockWriteGuard<'static, ()>,
+) {
+    let lock = ACCOUNT_LOCK.lock().await;
+    let exclusive = exclusive_account().await;
+    (lock, exclusive)
 }
 
 // ── validation ───────────────────────────────────────────────────────────────
@@ -1025,6 +1035,20 @@ pub async fn bind_project(
     let profile = read_profile()?.ok_or_else(not_connected)?;
     // Connect and disconnect, the only vault writers, hold the same lock.
     stored_password(&profile).await?;
+    // Folder-mode projects have no project.toml. A portable display card makes
+    // them discoverable by their existing name without changing project mode.
+    let card = Path::new(project_dir).join(".novelist/sync-name.json");
+    if !card.exists() {
+        let name = Path::new(project_dir)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or_else(|| AppError::InvalidInput("Project name is not UTF-8".into()))?;
+        crate::services::sidecar::atomic_write_bytes(
+            &card,
+            &serde_json::to_vec(&serde_json::json!({"name":name}))?,
+        )
+        .await?;
+    }
     let mut config = sync::read_sync_config(project_dir)?;
     let linked = linked_config(
         &profile.endpoint,
@@ -1182,6 +1206,24 @@ async fn remote_project(
     .and_then(|file| String::from_utf8(file.bytes).ok())
     .and_then(|text| toml::from_str::<ProjectToml>(&text).ok())
     .and_then(|parsed| display_name(&parsed.project.name));
+    let name = if name.is_some() {
+        name
+    } else {
+        webdav::get_file_if_exists(
+            client,
+            endpoint,
+            &format!("{base}/.novelist/sync-name.json"),
+            auth,
+            MAX_PROJECT_TOML_BYTES,
+        )
+        .await?
+        .and_then(|f| serde_json::from_slice::<serde_json::Value>(&f.bytes).ok())
+        .and_then(|v| {
+            v.get("name")
+                .and_then(|s| s.as_str())
+                .and_then(display_name)
+        })
+    };
     Ok(Some(name))
 }
 

@@ -460,6 +460,11 @@ export function wireAppEvents(ctx: AppEventContext): () => void {
       polling = false;
     }
   }
+  const handleSyncCompleted = () => {
+    void pollExternalChangesNow();
+    if (projectStore.dirPath) projectStore.refreshLoadedFolders().catch(() => {});
+  };
+  window.addEventListener('novelist-sync-completed', handleSyncCompleted);
   const externalPollInterval = window.setInterval(() => { void pollExternalChangesNow(); }, 1_000);
 
   // Mobile has no file watcher and timers are frozen while backgrounded:

@@ -849,7 +849,7 @@ mod tests {
 
         let meta = create_snapshot(&project, "First draft").await.unwrap();
         assert_eq!(meta.name, "First draft");
-        assert_eq!(meta.file_count, 2);
+        assert_eq!(meta.file_count, 3);
         assert!(meta.id.starts_with("snap-"));
 
         let list = list_snapshots(&project).await.unwrap();
@@ -1214,6 +1214,7 @@ mod tests {
         write_project_toml(dir.path(), "[snapshot]\nmin_interval_minutes = 0\n");
         let config = std::fs::read(dir.path().join(".novelist/project.toml")).unwrap();
         let documents = [
+            "image.png",
             "book.md",
             "book.markdown",
             "book.txt",
@@ -1235,7 +1236,6 @@ mod tests {
             ".novelist/cache/secret.json",
             ".git/config.json",
             "planning/.private/notes.md",
-            "image.png",
         ] {
             let full = dir.path().join(path);
             std::fs::create_dir_all(full.parent().unwrap()).unwrap();
@@ -1266,7 +1266,6 @@ mod tests {
             ".novelist/cache",
             ".git",
             "planning/.private",
-            "image.png",
         ] {
             assert!(
                 !files.join(path).exists(),

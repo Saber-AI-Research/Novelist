@@ -71,6 +71,9 @@ pub struct SyncStatus {
 /// Per-file common content established only by a successful transfer or equality.
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct SyncState {
+    /// Once set, losing the encryption policy must never downgrade this project.
+    #[serde(default)]
+    pub encryption_required: bool,
     pub last_sync_iso: Option<String>,
     /// Map of relative path -> last known modification time (as seconds since epoch)
     pub file_mod_times: HashMap<String, u64>,
@@ -294,6 +297,12 @@ pub fn read_sync_config(project_dir: &str) -> Result<SyncConfig, AppError> {
     if directory != config.remote_directory {
         config.remote_directory = directory.to_owned();
     }
+    if config.enabled && read_sync_state(project_dir)?.encryption_required {
+        let endpoint = webdav::application_url(&config.webdav_url, &config.remote_directory)?;
+        if crate::services::project_encryption::binding_id(&endpoint, &config.username)?.is_none() {
+            return Err(AppError::Custom("This project requires end-to-end encryption; restore its encryption key and policy before syncing".into()));
+        }
+    }
     Ok(config)
 }
 
@@ -491,7 +500,21 @@ pub(crate) fn atomic_write_state(path: &Path, bytes: &[u8]) -> Result<(), AppErr
 }
 
 fn content_directory(relative: &str) -> bool {
-    relative == ".novelist" || relative.split('/').all(|part| !part.starts_with('.'))
+    relative == ".novelist"
+        || relative.strip_prefix(".novelist/").is_some_and(|rest| {
+            matches!(
+                rest.split('/').next(),
+                Some(
+                    "ai" | "chats"
+                        | "drafts"
+                        | "naming"
+                        | "publish"
+                        | "publish-assets"
+                        | "templates"
+                )
+            ) && rest.split('/').all(|part| !part.starts_with('.'))
+        })
+        || relative.split('/').all(|part| !part.starts_with('.'))
 }
 
 /// Returns the syncable files plus content entries skipped because their names
@@ -563,36 +586,50 @@ async fn collect_remote_files(
     let mut files = BTreeMap::new();
     let mut pending = vec![String::new()];
     let mut visited = HashSet::new();
-    while let Some(prefix) = pending.pop() {
-        if !visited.insert(prefix.clone()) {
-            continue;
-        }
-        let remote = if prefix.is_empty() {
-            remote_base.to_string()
-        } else {
-            format!("{remote_base}/{prefix}")
-        };
-        let collection = webdav::remote_url(base_url, &remote)?;
-        for entry in webdav::list_remote(client, base_url, &remote, auth).await? {
-            let child = webdav::relative_href(&collection, &entry.href)?;
-            if child.is_empty() {
-                continue;
-            }
-            // Depth:1 responses may only describe this collection's children.
-            if child.contains('/') {
-                return Err(AppError::InvalidInput(
-                    "WebDAV listing escaped requested depth".into(),
-                ));
-            }
-            let relative = if prefix.is_empty() {
-                child
-            } else {
-                format!("{prefix}/{child}")
+    while !pending.is_empty() {
+        let mut batch = Vec::new();
+        while batch.len() < 8 {
+            let Some(prefix) = pending.pop() else {
+                break;
             };
-            if entry.is_collection && content_directory(&relative) {
-                pending.push(relative);
-            } else if !entry.is_collection && is_project_content_path(Path::new(&relative)) {
-                files.insert(relative, entry.etag);
+            if visited.insert(prefix.clone()) {
+                batch.push(prefix);
+            }
+        }
+        let results = futures_util::future::join_all(batch.into_iter().map(|prefix| async move {
+            let remote = if prefix.is_empty() {
+                remote_base.to_owned()
+            } else {
+                format!("{remote_base}/{prefix}")
+            };
+            let collection = webdav::remote_url(base_url, &remote)?;
+            let entries = webdav::list_remote(client, base_url, &remote, auth).await?;
+            Ok::<_, AppError>((prefix, collection, entries))
+        }))
+        .await;
+        for result in results {
+            let (prefix, collection, entries) = result?;
+            for entry in entries {
+                let child = webdav::relative_href(&collection, &entry.href)?;
+                if child.is_empty() {
+                    continue;
+                }
+                // Depth:1 responses may only describe this collection's children.
+                if child.contains('/') {
+                    return Err(AppError::InvalidInput(
+                        "WebDAV listing escaped requested depth".into(),
+                    ));
+                }
+                let relative = if prefix.is_empty() {
+                    child
+                } else {
+                    format!("{prefix}/{child}")
+                };
+                if entry.is_collection && content_directory(&relative) {
+                    pending.push(relative);
+                } else if !entry.is_collection && is_project_content_path(Path::new(&relative)) {
+                    files.insert(relative, entry.etag);
+                }
             }
         }
     }
@@ -729,8 +766,8 @@ async fn ensure_remote_parents(
     remote_path: &str,
     auth: &WebDavAuth,
 ) -> Result<(), AppError> {
-    for (index, _) in remote_path.match_indices('/') {
-        webdav::create_collection(client, base_url, &remote_path[..index], auth).await?;
+    if let Some((parent, _)) = remote_path.rsplit_once('/') {
+        webdav::ensure_collections_cached(client, base_url, parent, auth).await?;
     }
     Ok(())
 }
@@ -1192,6 +1229,7 @@ fn remote_binding(config: &SyncConfig, project_id: &str) -> Result<String, AppEr
         remote_url.as_str(),
         &config.username,
         project_id,
+        crate::services::project_encryption::binding_id(&endpoint, &config.username)?,
     ))?))
 }
 
@@ -1230,6 +1268,14 @@ pub(crate) async fn perform_sync_with(
     if !config.enabled {
         status.errors.push("Sync is not enabled".into());
         return Ok(status);
+    }
+    let encrypted_endpoint = webdav::application_url(&config.webdav_url, &config.remote_directory)?;
+    if crate::services::project_encryption::binding_id(&encrypted_endpoint, &config.username)?
+        .is_some()
+        && !state.encryption_required
+    {
+        state.encryption_required = true;
+        write_sync_state(project_dir, &state)?;
     }
     let (client, auth, owned) = webdav_session(&config, held).await?;
     let lease = owned.as_ref().or(held);

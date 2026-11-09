@@ -1259,6 +1259,11 @@ export const en: TranslationMap = {
 
   // --- WebDAV connection (CloudAccountPanel) ---
   'cloud.title': 'WebDAV connection',
+  'cloud.encryption.enabled': 'Project end-to-end encryption enabled',
+  'cloud.encryption.disabled': 'Project files are not end-to-end encrypted',
+  'cloud.encryption.explain': 'Connecting WebDAV does not upload projects. Sign in to your Novelist account, unlock its recovery key, then enable encryption before linking projects. Names, text, assets and snapshots are encrypted on this device.',
+  'cloud.encryption.enable': 'Encrypt projects with my recovery key',
+  'cloud.encryption.keyHint': 'Use the same recovery key and fingerprint on every device. The server cannot restore a lost key.',
   'cloud.intro': 'Sync project files through your WebDAV provider, such as Nextcloud or your own server. This connection is separate from your Novelist account and its configuration sync. Create an app password for this device at your provider; writing locally needs neither account.',
   'cloud.loading': 'Loading…',
   'cloud.cancel': 'Cancel',
@@ -1306,7 +1311,7 @@ export const en: TranslationMap = {
   'cloud.projects.title': 'Projects on WebDAV',
   'cloud.projects.refresh': 'Refresh',
   'cloud.projects.loading': 'Loading…',
-  'cloud.projects.empty': 'No synced projects on this WebDAV connection yet.',
+  'cloud.projects.empty': 'No projects have been uploaded here. On the device with your writing, open a project and choose “Sync this project”; then refresh this list on your other device.',
   'cloud.projects.open': 'Open',
   'cloud.projects.download': 'Download',
   'cloud.projects.downloading': 'Downloading…',

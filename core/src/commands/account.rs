@@ -48,3 +48,14 @@ pub async fn account_load_state() -> Result<Option<String>, AppError> {
 pub async fn account_save_state(value: String) -> Result<(), AppError> {
     account::save_state(value).await
 }
+
+#[cfg(feature = "sync")]
+#[tauri::command]
+pub async fn project_encryption_status() -> Result<Value, AppError> {
+    crate::services::project_encryption::status().await
+}
+#[cfg(feature = "sync")]
+#[tauri::command]
+pub async fn enable_project_encryption() -> Result<Value, AppError> {
+    crate::services::project_encryption::enable().await
+}

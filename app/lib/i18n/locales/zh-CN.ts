@@ -1259,6 +1259,11 @@ export const zhCN: TranslationMap = {
 
   // --- WebDAV connection (CloudAccountPanel) ---
   'cloud.title': 'WebDAV 连接',
+  'cloud.encryption.enabled': '项目端到端加密已启用',
+  'cloud.encryption.disabled': '项目文件尚未启用端到端加密',
+  'cloud.encryption.explain': '连接 WebDAV 不会自动上传项目。请先登录 Novelist 账户并解锁恢复密钥，再启用加密、选择需要同步的项目。文件名、正文、附件和快照均在本设备加密。',
+  'cloud.encryption.enable': '使用我的恢复密钥加密项目',
+  'cloud.encryption.keyHint': '所有设备须使用相同恢复密钥与指纹。服务器无法找回遗失的密钥。',
   'cloud.intro': '通过 WebDAV 服务（如 Nextcloud 或自建服务器）同步项目文件。此连接与 Novelist 账户及其配置同步相互独立。请在服务商处为本设备创建应用专用密码；本地写作无需登录任何账户。',
   'cloud.loading': '加载中…',
   'cloud.cancel': '取消',
@@ -1306,7 +1311,7 @@ export const zhCN: TranslationMap = {
   'cloud.projects.title': 'WebDAV 上的项目',
   'cloud.projects.refresh': '刷新',
   'cloud.projects.loading': '加载中…',
-  'cloud.projects.empty': '此 WebDAV 连接下还没有已同步的项目。',
+  'cloud.projects.empty': '此处尚未上传项目。请在保存原稿的设备上打开项目，选择“同步此项目”，然后在另一台设备刷新列表。',
   'cloud.projects.open': '打开',
   'cloud.projects.download': '下载',
   'cloud.projects.downloading': '下载中…',
