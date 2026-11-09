@@ -1498,7 +1498,9 @@
       </div>
 
       <!-- Shared status bar spanning all panes -->
-      <StatusBar {wordCount} {cursorLine} {cursorCol} />
+      <div class="status-bar-slot">
+        <StatusBar {wordCount} {cursorLine} {cursorCol} />
+      </div>
     </div>
 
     <!-- Right panels (Outline + one of Draft/Snapshot/Stats) + toggle tabs -->
@@ -1520,8 +1522,10 @@
       <!-- Vertical toggle tabs -->
       <div class="flex flex-col" style="border-left: 1px solid var(--novelist-border-subtle, var(--novelist-border));">
         <button
-          class="flex items-center justify-center cursor-pointer"
-          style="width: 20px; flex: 1; background: {uiStore.outlineVisible ? 'color-mix(in srgb, var(--novelist-accent) 10%, transparent)' : 'transparent'}; color: {uiStore.outlineVisible ? 'var(--novelist-accent)' : 'var(--novelist-text-tertiary, var(--novelist-text-secondary))'}; border: none; writing-mode: vertical-rl; font-size: 9px; letter-spacing: 0.08em; user-select: none; transition: color 100ms, background 100ms;"
+          type="button"
+          class="rail-tab"
+          class:rail-tab-active={uiStore.outlineVisible}
+          aria-pressed={uiStore.outlineVisible}
           onclick={() => uiStore.toggleOutline()}
           title="{t('command.toggleOutline')} ({formatShortcut(shortcutsStore.get('toggle-outline'))})"
         >
@@ -1529,8 +1533,10 @@
         </button>
         <div style="height: 1px; background: var(--novelist-border-subtle, var(--novelist-border));"></div>
         <button
-          class="flex items-center justify-center cursor-pointer"
-          style="width: 20px; flex: 1; background: {uiStore.draftVisible ? 'color-mix(in srgb, var(--novelist-accent) 10%, transparent)' : 'transparent'}; color: {uiStore.draftVisible ? 'var(--novelist-accent)' : 'var(--novelist-text-tertiary, var(--novelist-text-secondary))'}; border: none; writing-mode: vertical-rl; font-size: 9px; letter-spacing: 0.08em; user-select: none; transition: color 100ms, background 100ms;"
+          type="button"
+          class="rail-tab"
+          class:rail-tab-active={uiStore.draftVisible}
+          aria-pressed={uiStore.draftVisible}
           onclick={() => uiStore.toggleDraft()}
           title="{t('command.toggleDraft')} ({formatShortcut(shortcutsStore.get('toggle-draft'))})"
         >
@@ -1538,8 +1544,10 @@
         </button>
         <div style="height: 1px; background: var(--novelist-border-subtle, var(--novelist-border));"></div>
         <button
-          class="flex items-center justify-center cursor-pointer"
-          style="width: 20px; flex: 1; background: {uiStore.snapshotVisible ? 'color-mix(in srgb, var(--novelist-accent) 10%, transparent)' : 'transparent'}; color: {uiStore.snapshotVisible ? 'var(--novelist-accent)' : 'var(--novelist-text-tertiary, var(--novelist-text-secondary))'}; border: none; writing-mode: vertical-rl; font-size: 9px; letter-spacing: 0.08em; user-select: none; transition: color 100ms, background 100ms;"
+          type="button"
+          class="rail-tab"
+          class:rail-tab-active={uiStore.snapshotVisible}
+          aria-pressed={uiStore.snapshotVisible}
           onclick={() => uiStore.toggleSnapshot()}
           title="{t('command.toggleSnapshot')} ({formatShortcut(shortcutsStore.get('toggle-snapshot'))})"
         >
@@ -1547,8 +1555,10 @@
         </button>
         <div style="height: 1px; background: var(--novelist-border-subtle, var(--novelist-border));"></div>
         <button
-          class="flex items-center justify-center cursor-pointer"
-          style="width: 20px; flex: 1; background: {uiStore.statsVisible ? 'color-mix(in srgb, var(--novelist-accent) 10%, transparent)' : 'transparent'}; color: {uiStore.statsVisible ? 'var(--novelist-accent)' : 'var(--novelist-text-tertiary, var(--novelist-text-secondary))'}; border: none; writing-mode: vertical-rl; font-size: 9px; letter-spacing: 0.08em; user-select: none; transition: color 100ms, background 100ms;"
+          type="button"
+          class="rail-tab"
+          class:rail-tab-active={uiStore.statsVisible}
+          aria-pressed={uiStore.statsVisible}
           onclick={() => uiStore.toggleStats()}
           title="{t('command.toggleStats')} ({formatShortcut(shortcutsStore.get('toggle-stats'))})"
         >
@@ -1556,9 +1566,11 @@
         </button>
         <div style="height: 1px; background: var(--novelist-border-subtle, var(--novelist-border));"></div>
         <button
-          class="flex items-center justify-center cursor-pointer"
+          type="button"
+          class="rail-tab"
+          class:rail-tab-active={uiStore.templateVisible}
+          aria-pressed={uiStore.templateVisible}
           data-testid="toggle-template"
-          style="width: 20px; flex: 1; background: {uiStore.templateVisible ? 'color-mix(in srgb, var(--novelist-accent) 10%, transparent)' : 'transparent'}; color: {uiStore.templateVisible ? 'var(--novelist-accent)' : 'var(--novelist-text-tertiary, var(--novelist-text-secondary))'}; border: none; writing-mode: vertical-rl; font-size: 9px; letter-spacing: 0.08em; user-select: none; transition: color 100ms, background 100ms;"
           onclick={() => uiStore.toggleTemplate()}
           title="{t('command.toggleTemplate')} ({formatShortcut(shortcutsStore.get('toggle-template'))})"
         >
@@ -1567,9 +1579,11 @@
         {#if literaryProjectOpen}
           <div style="height: 1px; background: var(--novelist-border-subtle, var(--novelist-border));"></div>
           <button
-            class="flex items-center justify-center cursor-pointer"
+            type="button"
+            class="rail-tab"
+            class:rail-tab-active={uiStore.literaryVisible}
+            aria-pressed={uiStore.literaryVisible}
             data-testid="toggle-literary-study"
-            style="width: 20px; flex: 1; background: {uiStore.literaryVisible ? 'color-mix(in srgb, var(--novelist-accent) 10%, transparent)' : 'transparent'}; color: {uiStore.literaryVisible ? 'var(--novelist-accent)' : 'var(--novelist-text-tertiary, var(--novelist-text-secondary))'}; border: none; writing-mode: vertical-rl; font-size: 9px; letter-spacing: 0.08em; user-select: none; transition: color 100ms, background 100ms;"
             onclick={() => {
               extensionStore.activePanelId = null;
               uiStore.toggleLiterary();
@@ -1582,9 +1596,11 @@
         {#each extensionStore.panels.filter(p => p.pluginId !== 'mindmap') as panel}
           <div style="height: 1px; background: var(--novelist-border-subtle, var(--novelist-border));"></div>
           <button
-            class="flex items-center justify-center cursor-pointer"
+            type="button"
+            class="rail-tab"
+            class:rail-tab-active={extensionStore.activePanelId === panel.pluginId}
+            aria-pressed={extensionStore.activePanelId === panel.pluginId}
             data-testid="panel-toggle-{panel.pluginId}"
-            style="width: 20px; flex: 1; background: {extensionStore.activePanelId === panel.pluginId ? 'color-mix(in srgb, var(--novelist-accent) 10%, transparent)' : 'transparent'}; color: {extensionStore.activePanelId === panel.pluginId ? 'var(--novelist-accent)' : 'var(--novelist-text-tertiary, var(--novelist-text-secondary))'}; border: none; writing-mode: vertical-rl; font-size: 9px; letter-spacing: 0.08em; user-select: none; transition: color 100ms, background 100ms;"
             onclick={() => {
               uiStore.activeRightPanel = null;
               extensionStore.togglePanel(panel.pluginId);
@@ -1934,6 +1950,94 @@
   .sidebar-reopen-handle:focus-visible {
     outline: 2px solid color-mix(in srgb, var(--novelist-accent) 36%, transparent);
     outline-offset: 2px;
+  }
+
+  /* --- Desktop right rail -------------------------------------------------
+     Vertical panel toggles at 11px; the active tab keeps the accent. */
+  .rail-tab {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    padding: 6px 0;
+    border: none;
+    background: transparent;
+    /* Plain text-secondary is ~3.5:1 on sepia; nudging toward text gives
+       ~5:1 there and raises contrast on every theme the same way. */
+    color: color-mix(in srgb, var(--novelist-text) 35%, var(--novelist-text-secondary));
+    writing-mode: vertical-rl;
+    font-size: 11px;
+    line-height: 1;
+    letter-spacing: 0.04em;
+    white-space: nowrap;
+    user-select: none;
+    cursor: pointer;
+    transition: color 100ms, background 100ms;
+  }
+  .rail-tab:hover {
+    background: var(--novelist-sidebar-hover, var(--novelist-hover));
+    color: var(--novelist-text);
+  }
+  .rail-tab-active,
+  .rail-tab-active:hover {
+    background: color-mix(in srgb, var(--novelist-accent) 12%, transparent);
+    color: var(--novelist-accent);
+  }
+  .rail-tab:focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--novelist-accent) 55%, transparent);
+    outline-offset: -2px;
+    color: var(--novelist-text);
+  }
+  .rail-tab-active:focus-visible {
+    color: var(--novelist-accent);
+  }
+
+  /* --- Status bar ----------------------------------------------------------
+     StatusBar renders a fixed 20px row; on narrow phones its spans wrapped
+     and spilled over the panel bar below. Keep it one line, let only the
+     file name ellipsize, and never let the editor column squeeze it. */
+  .status-bar-slot {
+    flex-shrink: 0;
+    min-width: 0;
+  }
+  .status-bar-slot :global([data-testid='status-bar']) {
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .status-bar-slot :global([data-testid='status-bar'] > span) {
+    flex-shrink: 0;
+  }
+  .status-bar-slot :global([data-testid='status-bar'] > span.ml-auto) {
+    flex-shrink: 1;
+    min-width: 0;
+    overflow: hidden;
+  }
+  .status-bar-slot :global([data-testid='status-bar'] > span.ml-auto > span) {
+    flex-shrink: 0;
+  }
+  /* Must out-rank the `> span.ml-auto > span` rule above. */
+  .status-bar-slot :global([data-testid='status-bar'] > span.ml-auto > [data-testid='status-file-name']) {
+    flex-shrink: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  /* Touch: phone font is 12px (app.css), so give the row its own height
+     instead of the desktop 20px box the text overflowed. */
+  .app-shell-touch .status-bar-slot :global([data-testid='status-bar']) {
+    height: auto;
+    min-height: 24px;
+    padding-top: 3px;
+    padding-bottom: 3px;
+    line-height: 18px;
+  }
+  /* Separate the status row from the pill bar so the chips never butt
+     against it or the gesture area. */
+  .app-shell-touch :global([data-testid='mobile-panel-bar']) {
+    padding-top: 4px;
+    padding-bottom: 4px;
   }
 
   /* Pane drop overlays — only rendered while a sidebar file drag is in flight. */

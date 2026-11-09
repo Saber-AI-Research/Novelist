@@ -24,6 +24,7 @@ const { hoisted } = vi.hoisted(() => {
 
   const tabsState = {
     dirtyTabs: [] as { id: string; fileName: string }[],
+    activeTab: null as { id: string; filePath: string } | null,
     saveAllDirty: vi.fn(async () => true),
     markSaved: vi.fn(),
   };
@@ -51,7 +52,7 @@ vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: hoisted.getCurrentW
 vi.mock('$lib/stores/tabs.svelte', () => ({
   tabsStore: {
     get dirtyTabs() { return hoisted.tabsState.dirtyTabs; },
-    activeTab: null,
+    get activeTab() { return hoisted.tabsState.activeTab; },
     saveAllDirty: () => hoisted.tabsState.saveAllDirty(),
     markSaved: (id: string) => hoisted.tabsState.markSaved(id),
   },
@@ -88,6 +89,7 @@ beforeEach(() => {
   hoisted.getCurrentWindow.mockClear();
   hoisted.destroy.mockReset();
   hoisted.tabsState.dirtyTabs = [];
+  hoisted.tabsState.activeTab = null;
   hoisted.tabsState.saveAllDirty.mockClear();
   hoisted.tabsState.markSaved.mockClear();
   projectState.dirPath = null;
@@ -194,6 +196,74 @@ describe('[contract] useAppLifecycle — sync timer', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(calls).toBe(2);
     } finally { first.resolve(); teardown(); }
+  });
+
+  it('reconciles visible text while full discovery is pending and coalesces further saves', async () => {
+    projectState.dirPath = '/proj';
+    hoisted.tabsState.activeTab = { id: 'chapter', filePath: '/proj/chapter.md' };
+    const full = Promise.withResolvers<void>();
+    const fast = Promise.withResolvers<{ files_downloaded: number; errors: string[] }>();
+    let fastCalls = 0;
+    hoisted.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_sync_config') return { enabled: true, interval_minutes: 30 };
+      if (cmd === 'sync_now') return full.promise;
+      if (cmd === 'sync_editor_files' && ++fastCalls === 1) return fast.promise;
+      return { files_downloaded: 0, errors: [] };
+    });
+    const teardown = useAppLifecycle(ctx());
+    try {
+      await flushListeners();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(hoisted.invoke).toHaveBeenCalledWith('sync_now', { projectDir: '/proj' });
+      expect(hoisted.invoke).toHaveBeenCalledWith('sync_editor_files',
+        { projectDir: '/proj', paths: ['chapter.md'] });
+      const saved = (filePath: string) => window.dispatchEvent(
+        new CustomEvent('novelist-file-saved', { detail: { filePath } }));
+      saved('/proj/chapter.md');
+      saved('/proj/second.md');
+      saved('/proj2/outside.md');
+      expect(fastCalls).toBe(1);
+      fast.resolve({ files_downloaded: 1, errors: [] });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fastCalls).toBe(2);
+      expect(hoisted.invoke).toHaveBeenLastCalledWith('sync_editor_files',
+        { projectDir: '/proj', paths: ['chapter.md', 'second.md'] });
+    } finally {
+      teardown();
+      fast.resolve({ files_downloaded: 0, errors: [] });
+      full.resolve();
+    }
+  });
+
+  it.each(['rejection', 'path-error'])('retains a non-visible saved path after %s and retries with backoff', async (failure) => {
+    projectState.dirPath = '/proj';
+    let fastCalls = 0;
+    hoisted.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_sync_config') return { enabled: true, interval_minutes: 30 };
+      if (cmd === 'sync_editor_files' && ++fastCalls === 1) {
+        if (failure === 'rejection') throw new Error('network unavailable');
+        return { files_downloaded: 0, errors: ['GET unavailable'], conflicts: [] };
+      }
+      return { files_downloaded: 0, errors: [] };
+    });
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const teardown = useAppLifecycle(ctx());
+    try {
+      await flushListeners();
+      window.dispatchEvent(new CustomEvent('novelist-file-saved',
+        { detail: { filePath: '/proj/non-visible.md' } }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fastCalls).toBe(1);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(fastCalls).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fastCalls).toBe(2);
+      expect(hoisted.invoke).toHaveBeenLastCalledWith('sync_editor_files',
+        { projectDir: '/proj', paths: ['non-visible.md'] });
+    } finally {
+      teardown();
+      error.mockRestore();
+    }
   });
 
   it('ignores a sync config that resolves after a newer project switch', async () => {

@@ -1444,6 +1444,8 @@ export function buildTauriMockScript(config: TauriMockConfig): string {
             persistSyncConfigs();
             return null;
           }
+          case 'project_encryption_status': return { enabled: false, key_id: null };
+          case 'sync_editor_files':
           case 'sync_now': return { last_sync: null, files_uploaded: 0, files_downloaded: 0, errors: [], in_progress: false, adoptable_project_id: null, conflicts: [] };
           case 'test_sync_connection': return true;
           case 'adopt_sync_identity': return null;

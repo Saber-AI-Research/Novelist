@@ -1866,20 +1866,11 @@
             />
           </div>
 
-          <div class="flex items-center justify-between mb-3">
-            <label for="sync-interval" class="text-sm">{t('settings.sync.interval')}</label>
-            <select
-              id="sync-interval"
-              class="text-sm px-2 py-1 rounded cursor-pointer"
-              style="background: var(--novelist-bg-secondary); color: var(--novelist-text); border: 1px solid var(--novelist-border);"
-              value={syncConfig.interval_minutes}
-              onchange={(e) => { syncConfig.interval_minutes = Number((e.target as HTMLSelectElement).value); saveSyncConfig(); }}
-            >
-              <option value={15}>{t('settings.sync.15min')}</option>
-              <option value={30}>{t('settings.sync.30min')}</option>
-              <option value={60}>{t('settings.sync.60min')}</option>
-              <option value={120}>{t('settings.sync.120min')}</option>
-            </select>
+          <!-- Every enabled open project uses the foreground reconciler.
+               Keep interval_minutes in stored configs for compatibility. -->
+          <div class="mb-3" data-testid="sync-interval-realtime">
+            <p class="text-sm">{t('settings.sync.cadence')}</p>
+            <p class="text-xs mt-1" style="color: var(--novelist-text-secondary);">{t('settings.sync.realtime')}</p>
           </div>
 
           <label class="flex items-start gap-2 mb-3 text-xs" for="sync-legacy-acknowledged">

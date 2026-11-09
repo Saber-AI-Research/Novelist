@@ -164,6 +164,15 @@ pub async fn sync_now(project_dir: String) -> Result<SyncStatus, AppError> {
     sync::perform_sync(&project_dir).await
 }
 
+/// Opaque editor command, like account/E2EE commands outside generated bindings.
+#[tauri::command]
+pub async fn sync_editor_files(
+    project_dir: String,
+    paths: Vec<String>,
+) -> Result<SyncStatus, AppError> {
+    sync::sync_editor_files(&project_dir, paths).await
+}
+
 /// Join the namespace another device created when it migrated this project's
 /// legacy WebDAV folder (`SyncStatus.adoptable_project_id`).
 #[tauri::command]

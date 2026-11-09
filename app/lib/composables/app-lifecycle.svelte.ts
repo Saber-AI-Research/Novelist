@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { pathStartsWithChild } from '$lib/utils/path';
 import { confirmUnsavedChanges } from '$lib/composables/unsaved-prompt.svelte';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { projectStore } from '$lib/stores/project.svelte';
@@ -45,6 +46,9 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
   let syncRealtimeTimer: number | undefined;
   let syncInFlight: Promise<void> | null = null;
   let syncQueuedFor: string | null = null;
+  let editorInFlight: Promise<void> | null = null;
+  let editorRetryTimer: number | undefined;
+  const editorQueue = new Map<string, Set<string>>();
   let syncTimerGeneration = 0;
   let lifecycleDisposed = false;
   /** WebDAV sync enabled for the open project (read with the timer config). */
@@ -53,6 +57,9 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
     syncTimerGeneration++;
     syncEnabledFor = null;
     syncQueuedFor = null;
+    editorQueue.clear();
+    window.clearTimeout(editorRetryTimer);
+    editorRetryTimer = undefined;
     clearInterval(syncIntervalId);
     syncIntervalId = undefined;
   }
@@ -70,7 +77,15 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
       if (config.enabled && config.interval_minutes > 0) {
         syncIntervalId = setInterval(async () => {
           if (lifecycleDisposed || projectStore.dirPath !== dirPath) return;
-          if (document.visibilityState === 'visible') syncIfEnabled(dirPath);
+          if (document.visibilityState === 'visible') {
+            // Each visible split pane receives text updates independently of
+            // long project discovery. The full scan still discovers every file.
+            const visible = (tabsStore.panes ?? []).map(p =>
+              p.tabs.find(tab => tab.id === p.activeTabId)?.filePath);
+            if (tabsStore.activeTab?.filePath) visible.push(tabsStore.activeTab.filePath);
+            syncEditorPaths(dirPath, visible.filter((p): p is string => !!p));
+            syncIfEnabled(dirPath);
+          }
         }, 1_000);
       }
     } catch {
@@ -173,9 +188,75 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
       });
   }
 
+  /** Native per-project locking remains authoritative across both commands. */
+  function syncEditorPaths(dirPath: string | null, files: string[]) {
+    if (lifecycleDisposed || !dirPath || syncEnabledFor !== dirPath || !navigator.onLine) return;
+    const prefix = dirPath.replaceAll('\\', '/').replace(/[/]$/, '') + '/';
+    const queued = editorQueue.get(dirPath) ?? new Set<string>();
+    for (const file of files) {
+      const normalized = file.replaceAll('\\', '/');
+      if (normalized.startsWith(prefix)) queued.add(normalized.slice(prefix.length));
+    }
+    if (!queued.size) return;
+    editorQueue.set(dirPath, queued);
+    drainEditorQueue();
+  }
+
+  function drainEditorQueue() {
+    if (lifecycleDisposed || editorInFlight || editorRetryTimer !== undefined) return;
+    const next = editorQueue.entries().next().value;
+    if (!next) return;
+    const [dirPath, queued] = next;
+    const paths = [...queued].slice(0, 32);
+    for (const path of paths) queued.delete(path);
+    if (!queued.size) editorQueue.delete(dirPath);
+    if (syncEnabledFor !== dirPath || projectStore.dirPath !== dirPath) {
+      drainEditorQueue();
+      return;
+    }
+    let retry = false;
+    function retainFailedPaths(failed: string[]) {
+      if (!failed.length || lifecycleDisposed || syncEnabledFor !== dirPath || projectStore.dirPath !== dirPath) return;
+      const pending = editorQueue.get(dirPath) ?? new Set<string>();
+      for (const path of failed) pending.add(path);
+      editorQueue.set(dirPath, pending);
+      retry = true;
+    }
+    editorInFlight = invoke<{ files_downloaded: number; errors: string[]; conflicts?: string[] }>(
+      'sync_editor_files', { projectDir: dirPath, paths },
+    ).then(result => {
+      if (!lifecycleDisposed && result?.files_downloaded > 0)
+        window.dispatchEvent(new CustomEvent('novelist-sync-completed'));
+      if (result?.errors?.length) {
+        console.error('Editor sync failed:', result.errors);
+        const conflicts = new Set(result.conflicts ?? []);
+        // Per-path read failures are returned in SyncStatus, not rejected IPC.
+        // Keep retrying saved paths while leaving conflicts to explicit review.
+        retainFailedPaths(paths.filter(path => !conflicts.has(path)));
+      }
+    }).catch(e => {
+      console.error('Editor sync failed:', e);
+      // A failed save on a background tab must not disappear from the queue.
+      // One-second backoff avoids a rejected-promise busy loop.
+      retainFailedPaths(paths);
+    }).finally(() => {
+      editorInFlight = null;
+      if (retry && !lifecycleDisposed) {
+        editorRetryTimer = window.setTimeout(() => {
+          editorRetryTimer = undefined;
+          drainEditorQueue();
+        }, 1_000);
+      } else {
+        drainEditorQueue();
+      }
+    });
+  }
+
   function handleFileSaved(event: Event) {
     const filePath = (event as CustomEvent<{ filePath?: string }>).detail?.filePath;
-    if (!filePath || !projectStore.dirPath || !filePath.startsWith(projectStore.dirPath)) return;
+    if (!filePath || !projectStore.dirPath || !pathStartsWithChild(filePath, projectStore.dirPath)) return;
+    const dirPath = projectStore.dirPath;
+    syncEditorPaths(dirPath, [filePath]);
     if (syncRealtimeTimer) clearTimeout(syncRealtimeTimer);
     syncRealtimeTimer = setTimeout(() => {
       syncRealtimeTimer = undefined;
@@ -294,6 +375,7 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
     syncRealtimeTimer = undefined;
     clearSyncTimer();
     disposeSyncEffect();
+    editorQueue.clear();
     disposeMobile();
   };
 }

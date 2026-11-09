@@ -239,10 +239,16 @@ pub(crate) async fn transport(
         return Ok(None);
     }
     let id = scope(base, &auth.username);
-    let Some(policy) = policies()?.remove(&id) else {
-        return Ok(None);
-    };
     let cached = KEYS.lock().map_err(|_| err())?.get(&id).cloned();
+    let Some(policy) = policies()?.remove(&id) else {
+        // Once this process used an encrypted scope, losing its policy during
+        // an in-flight transfer must not switch subsequent requests to plaintext.
+        return if cached.is_some() {
+            Err(err())
+        } else {
+            Ok(None)
+        };
+    };
     let key = match cached {
         Some(key) => key,
         None => {
@@ -435,19 +441,35 @@ mod tests {
             b"PRIVATE-INLINE-IMAGE"
         );
         std::fs::write(b.path().join("私密章节.md"), "PRIVATE-SENTINEL-手机修改").unwrap();
-        assert!(sync::perform_sync(b.path().to_str().unwrap())
-            .await
-            .unwrap()
-            .errors
-            .is_empty());
-        assert!(sync::perform_sync(a.path().to_str().unwrap())
-            .await
-            .unwrap()
-            .errors
-            .is_empty());
+        assert!(
+            sync::sync_editor_files(b.path().to_str().unwrap(), vec!["私密章节.md".into()])
+                .await
+                .unwrap()
+                .errors
+                .is_empty()
+        );
+        assert!(
+            sync::sync_editor_files(a.path().to_str().unwrap(), vec!["私密章节.md".into()])
+                .await
+                .unwrap()
+                .errors
+                .is_empty()
+        );
         assert_eq!(
             std::fs::read(a.path().join("私密章节.md")).unwrap(),
             "PRIVATE-SENTINEL-手机修改".as_bytes()
+        );
+        std::fs::write(a.path().join("私密章节.md"), "PRIVATE-SENTINEL-电脑修改").unwrap();
+        for peer in [a.path(), b.path()] {
+            let result =
+                sync::sync_editor_files(peer.to_str().unwrap(), vec!["私密章节.md".into()])
+                    .await
+                    .unwrap();
+            assert!(result.errors.is_empty(), "{:?}", result.errors);
+        }
+        assert_eq!(
+            std::fs::read(b.path().join("私密章节.md")).unwrap(),
+            "PRIVATE-SENTINEL-电脑修改".as_bytes()
         );
         std::fs::write(a.path().join("私密章节.md"), "A-CONFLICT").unwrap();
         std::fs::write(b.path().join("私密章节.md"), "B-CONFLICT").unwrap();
@@ -481,6 +503,38 @@ mod tests {
                 }
             }
         }
+        // Delete the policy after the operation's initial checks, during its
+        // authenticated identity read. Even a rejected plaintext PUT would leak
+        // its body, so no PUT at all may follow this mid-transfer policy loss.
+        std::fs::write(a.path().join("私密章节.md"), "PRIVATE-POLICY-LOSS").unwrap();
+        let policy_loss_auth = webdav::WebDavAuth {
+            username: "writer".into(),
+            password: "pass".into(),
+        };
+        let identity_path = format!("novelist-sync/{pid}/.novelist/sync-identity.json");
+        let identity_url = transport(&server.url, &identity_path, &policy_loss_auth)
+            .await
+            .unwrap()
+            .unwrap()
+            .url()
+            .unwrap();
+        let before = server.state.lock().unwrap().requests.len();
+        server.state.lock().unwrap().edit_local = Some((
+            "GET".into(),
+            identity_url.path().into(),
+            policy_path(),
+            b"{}".to_vec(),
+        ));
+        let policy_loss =
+            sync::sync_editor_files(a.path().to_str().unwrap(), vec!["私密章节.md".into()]).await;
+        assert!(policy_loss.is_err() || policy_loss.as_ref().is_ok_and(|s| !s.errors.is_empty()));
+        assert!(
+            server.state.lock().unwrap().requests[before..]
+                .iter()
+                .all(|r| r.method != "PUT"),
+            "Policy loss must not send even a conditional plaintext PUT"
+        );
+        std::fs::write(policy_path(), serde_json::to_vec(&policy).unwrap()).unwrap();
         KEYS.lock().unwrap().remove(&id);
         // A policy without its matching key is an error, never a plaintext path.
         // Pure authentication failure is covered above; avoid querying a real vault here.
@@ -491,6 +545,11 @@ mod tests {
         KEYS.lock().unwrap().remove(&id);
         std::fs::remove_file(policy_path()).unwrap();
         assert!(sync::read_sync_config(a.path().to_str().unwrap()).is_err());
+        assert!(
+            sync::sync_editor_files(a.path().to_str().unwrap(), vec!["私密章节.md".into()])
+                .await
+                .is_err()
+        );
         assert!(sync::read_sync_config(b.path().to_str().unwrap()).is_err());
     }
 }

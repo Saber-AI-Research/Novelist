@@ -108,7 +108,7 @@ use commands::styled_copy::{
 #[cfg(feature = "sync")]
 use commands::sync::{
     adopt_sync_identity, export_sync_config, get_sync_config, import_sync_config,
-    resolve_sync_conflict, save_sync_config, sync_now, test_sync_connection,
+    resolve_sync_conflict, save_sync_config, sync_editor_files, sync_now, test_sync_connection,
 };
 use commands::template::{
     create_project_from_template, delete_template, import_template_zip, list_templates,
@@ -675,6 +675,7 @@ pub fn run() {
         account_config_remove_restored_webdav,
         project_encryption_status,
         enable_project_encryption,
+        sync_editor_files,
     ]);
     #[cfg(not(feature = "sync"))]
     let account_handler: Box<tauri::ipc::InvokeHandler<tauri::Wry>> = Box::new(account_commands![]);
@@ -696,7 +697,8 @@ pub fn run() {
             | "account_config_restore_webdav"
             | "account_config_remove_restored_webdav"
             | "project_encryption_status"
-            | "enable_project_encryption" => account_handler(invoke),
+            | "enable_project_encryption"
+            | "sync_editor_files" => account_handler(invoke),
             _ => core_handler(invoke),
         };
 

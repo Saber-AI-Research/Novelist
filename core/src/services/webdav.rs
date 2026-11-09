@@ -199,6 +199,30 @@ fn request_error(method: &str, error: reqwest::Error) -> AppError {
     AppError::Custom(format!("WebDAV {method} failed: {}", error.without_url()))
 }
 
+/// A send that failed before any response arrived, e.g. a pooled connection
+/// the OS closed while the app was in the background. Timeouts are excluded:
+/// the server may still be working on the first request.
+fn retryable_send(error: &reqwest::Error) -> bool {
+    !error.is_timeout() && (error.is_connect() || error.is_request())
+}
+
+/// Send a read-only request (GET/PROPFIND), retrying one failed send of the
+/// identical request: same URL, same credentials and headers. Never use this
+/// for a mutation, and never retry an HTTP response or a timeout.
+async fn send_read_only(
+    request: reqwest::RequestBuilder,
+    method: &str,
+) -> Result<reqwest::Response, AppError> {
+    let retry = request.try_clone();
+    match request.send().await {
+        Err(error) if retryable_send(&error) => match retry {
+            Some(retry) => retry.send().await.map_err(|e| request_error(method, e)),
+            None => Err(request_error(method, error)),
+        },
+        result => result.map_err(|e| request_error(method, e)),
+    }
+}
+
 /// Largest project file one sync download holds in memory.
 pub(crate) const MAX_FILE_BYTES: usize = 256 << 20;
 /// Largest PROPFIND body accepted for one collection.
@@ -262,21 +286,65 @@ pub(crate) async fn get_file_if_exists(
     auth: &WebDavAuth,
     limit: usize,
 ) -> Result<Option<RemoteFile>, AppError> {
+    match get_file_changed(client, base_url, remote_path, auth, limit, None).await? {
+        ConditionalFile::Missing => Ok(None),
+        ConditionalFile::Present(file) => Ok(Some(file)),
+        ConditionalFile::Unchanged => Err(invalid_path()),
+    }
+}
+
+pub(crate) enum ConditionalFile {
+    Missing,
+    Unchanged,
+    Present(RemoteFile),
+}
+
+/// A 304 is usable only with the strong validator of an authenticated baseline.
+pub(crate) async fn get_file_changed(
+    client: &Client,
+    base_url: &str,
+    remote_path: &str,
+    auth: &WebDavAuth,
+    limit: usize,
+    known_etag: Option<&str>,
+) -> Result<ConditionalFile, AppError> {
     let encryption =
         crate::services::project_encryption::transport(base_url, remote_path, auth).await?;
     let request_url = match &encryption {
         Some(cipher) => cipher.url()?,
         None => remote_url(base_url, remote_path)?,
     };
-    let response = client
+    let mut request = client
         .get(request_url.clone())
         .timeout(REQUEST_TIMEOUT)
-        .basic_auth(&auth.username, Some(&auth.password))
-        .send()
-        .await
-        .map_err(|error| request_error("GET", error))?;
+        .basic_auth(&auth.username, Some(&auth.password));
+    if let Some(etag) = known_etag {
+        request = request.header(reqwest::header::IF_NONE_MATCH, etag);
+    }
+    let mut response = send_read_only(request, "GET").await?;
+    if response.status() == reqwest::StatusCode::NOT_MODIFIED {
+        let current = response
+            .headers()
+            .get(reqwest::header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .and_then(strong_etag);
+        // If-None-Match uses weak comparison. A 304 is byte-authoritative
+        // only when it still carries the exact same strong validator; a
+        // missing or weak one forces a full, unconditional download.
+        if known_etag.is_some() && current.as_deref() == known_etag {
+            return Ok(ConditionalFile::Unchanged);
+        }
+        let unconditional = client
+            .get(request_url.clone())
+            .timeout(REQUEST_TIMEOUT)
+            .basic_auth(&auth.username, Some(&auth.password));
+        response = send_read_only(unconditional, "GET").await?;
+        if response.status() == reqwest::StatusCode::NOT_MODIFIED {
+            return Err(invalid_path());
+        }
+    }
     if response.status() == reqwest::StatusCode::NOT_FOUND {
-        return Ok(None);
+        return Ok(ConditionalFile::Missing);
     }
     if !response.status().is_success() {
         return Err(AppError::Custom(format!(
@@ -302,7 +370,7 @@ pub(crate) async fn get_file_if_exists(
             "Decrypted file exceeds its size limit".into(),
         ));
     }
-    Ok(Some(RemoteFile { bytes, etag }))
+    Ok(ConditionalFile::Present(RemoteFile { bytes, etag }))
 }
 
 pub(crate) enum PutCondition<'a> {
@@ -436,18 +504,7 @@ pub(crate) async fn propfind(
         // PROPFIND only reads metadata: retry one failed send, at the exact
         // same URL with the same credentials. Never retry an HTTP response,
         // timeout, redirect or any mutating DAV method here.
-        let first = request
-            .try_clone()
-            .expect("static PROPFIND body")
-            .send()
-            .await;
-        let response = match first {
-            Err(error) if !error.is_timeout() && (error.is_connect() || error.is_request()) => {
-                request.send().await
-            }
-            result => result,
-        }
-        .map_err(|e| request_error("PROPFIND", e))?;
+        let response = send_read_only(request, "PROPFIND").await?;
         if attempt == 0
             && !url.path().ends_with('/')
             && matches!(response.status().as_u16(), 301 | 307 | 308)
@@ -881,6 +938,12 @@ pub(crate) mod test_server {
         /// Let this many matching requests succeed, then fail every later one.
         pub fail_after: BTreeMap<(String, String), usize>,
         pub stall: HashSet<(String, String)>,
+        /// Compute the response immediately (snapshotting the simulated state),
+        /// then hold it until the key is removed: a listing that goes stale.
+        pub stall_reply: HashSet<(String, String)>,
+        /// Answer a conditional GET of this path with 304 and exactly this
+        /// ETag header (`None`: no ETag), regardless of the validator sent.
+        pub not_modified: BTreeMap<String, Option<String>>,
         /// Close a matching connection once, before sending response headers.
         pub disconnect_once: HashSet<(String, String)>,
         pub edit_local: Option<(String, String, PathBuf, Vec<u8>)>,
@@ -947,6 +1010,12 @@ pub(crate) mod test_server {
                                     std::thread::sleep(Duration::from_millis(1));
                                 }
                                 let (code, body, etag) = respond(&mut shared.lock().unwrap(), &request);
+                                loop {
+                                    if stopped.load(Ordering::Relaxed) { return; }
+                                    let held = shared.lock().unwrap().stall_reply.contains(&(request.method.clone(), request.path.clone()));
+                                    if !held { break; }
+                                    std::thread::sleep(Duration::from_millis(1));
+                                }
                                 let location=shared.lock().unwrap().redirects.get(&(request.method.clone(),request.path.clone())).cloned();
                                 let code=if location.is_some(){301}else{code};
                                 let location_header=location.map(|v|format!("Location: {v}\r\n")).unwrap_or_default();
@@ -1097,6 +1166,15 @@ pub(crate) mod test_server {
                 (201, Vec::new(), Some(etag(&request.body)))
             }
             "GET" => match state.files.get(path) {
+                Some(_)
+                    if request.headers.contains_key("if-none-match")
+                        && state.not_modified.contains_key(path) =>
+                {
+                    (304, Vec::new(), state.not_modified[path].clone())
+                }
+                Some(bytes) if request.headers.get("if-none-match") == Some(&etag(bytes)) => {
+                    (304, Vec::new(), Some(etag(bytes)))
+                }
                 Some(bytes) => (200, bytes.clone(), Some(etag(bytes))),
                 None => (404, Vec::new(), None),
             },
@@ -1196,6 +1274,137 @@ mod tests {
             .insert(("PROPFIND".into(), path), (503, Vec::new()));
         assert!(list_remote(&client, &server.url, "", &auth).await.is_err());
         assert_eq!(server.state.lock().unwrap().received.len(), 3);
+    }
+
+    fn get_fixture() -> (DavServer, Client, WebDavAuth, String) {
+        let server = DavServer::start();
+        let client = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let auth = WebDavAuth {
+            username: "test".into(),
+            password: "test".into(),
+        };
+        let path = remote_url(&server.url, "章节.md")
+            .unwrap()
+            .path()
+            .to_owned();
+        server
+            .state
+            .lock()
+            .unwrap()
+            .files
+            .insert(path.clone(), "正文".as_bytes().to_vec());
+        (server, client, auth, path)
+    }
+
+    fn test_etag(bytes: &[u8]) -> String {
+        format!("\"{}\"", blake3::hash(bytes).to_hex())
+    }
+
+    #[tokio::test]
+    async fn get_retries_one_disconnected_send_but_not_http_errors() {
+        let (server, client, auth, path) = get_fixture();
+        // E.g. Android resumed the app after its pooled socket was closed.
+        server
+            .state
+            .lock()
+            .unwrap()
+            .disconnect_once
+            .insert(("GET".into(), path.clone()));
+        let file = get_file(&client, &server.url, "章节.md", &auth)
+            .await
+            .unwrap();
+        assert_eq!(file.bytes, "正文".as_bytes());
+        assert_eq!(file.etag, Some(test_etag("正文".as_bytes())));
+        let gets = |server: &DavServer| {
+            server
+                .state
+                .lock()
+                .unwrap()
+                .received
+                .iter()
+                .filter(|(method, p)| method == "GET" && *p == path)
+                .count()
+        };
+        assert_eq!(gets(&server), 2, "exactly one retry of the failed send");
+        // An HTTP error response is an answer, never retried.
+        server
+            .state
+            .lock()
+            .unwrap()
+            .canned
+            .insert(("GET".into(), path.clone()), (503, Vec::new()));
+        assert!(get_file(&client, &server.url, "章节.md", &auth)
+            .await
+            .is_err());
+        assert_eq!(gets(&server), 3);
+    }
+
+    #[tokio::test]
+    async fn not_modified_is_trusted_only_with_the_same_strong_etag() {
+        let (server, client, auth, path) = get_fixture();
+        let known = test_etag("正文".as_bytes());
+        let fetch = |etag: Option<String>| {
+            let (client, auth, url) = (client.clone(), auth.clone(), server.url.clone());
+            async move {
+                get_file_changed(
+                    &client,
+                    &url,
+                    "章节.md",
+                    &auth,
+                    MAX_FILE_BYTES,
+                    etag.as_deref(),
+                )
+                .await
+                .unwrap()
+            }
+        };
+        let requests = |server: &DavServer| {
+            server
+                .state
+                .lock()
+                .unwrap()
+                .requests
+                .iter()
+                .filter(|r| r.method == "GET" && r.path == path)
+                .map(|r| r.headers.get("if-none-match").cloned())
+                .collect::<Vec<_>>()
+        };
+        // Same strong validator: one request, no body.
+        assert!(matches!(
+            fetch(Some(known.clone())).await,
+            ConditionalFile::Unchanged
+        ));
+        assert_eq!(requests(&server), vec![Some(known.clone())]);
+        // 304 without any ETag, with a weak one, or with a different strong
+        // one cannot prove the bytes: download them unconditionally.
+        for answer in [None, Some(format!("W/{known}")), Some(test_etag(b"other"))] {
+            server
+                .state
+                .lock()
+                .unwrap()
+                .not_modified
+                .insert(path.clone(), answer.clone());
+            let before = requests(&server).len();
+            match fetch(Some(known.clone())).await {
+                ConditionalFile::Present(file) => {
+                    assert_eq!(file.bytes, "正文".as_bytes(), "{answer:?}");
+                    assert_eq!(file.etag, Some(known.clone()));
+                }
+                _ => panic!("unsafe 304 {answer:?} was trusted"),
+            }
+            let after = requests(&server);
+            assert_eq!(
+                &after[before..],
+                &[Some(known.clone()), None][..],
+                "{answer:?}"
+            );
+        }
+        // Without a known validator nothing can be "unchanged".
+        server.state.lock().unwrap().not_modified.clear();
+        assert!(matches!(fetch(None).await, ConditionalFile::Present(_)));
     }
 
     #[test]

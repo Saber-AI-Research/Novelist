@@ -48,13 +48,26 @@ require conflict resolution; deletion does not silently win against an edit.
 
 Foreground receive polls run every second and do not overlap. Editing on mobile,
 or an open synced desktop project, autosaves after 400 ms of idle time. A saved
-file schedules synchronization after 100 ms. Independent directory listings run
+file immediately queues the editor lane and schedules full discovery after 100 ms.
+Visible tabs in all split panes receive targeted reconciliation every second.
+This lane bypasses full directory discovery; saved paths remain queued across
+transient errors, with a one-second retry backoff. Conflicts require an explicit
+resolution instead of automatic retries. Independent directory listings run
 in batches of at most eight; known parent collections are cached. Completing a
 sync immediately triggers the normal open-file reload and sidebar refresh.
 
-Read-only PROPFIND sends retry once after a connection failure, at the exact
+Established bindings list outside the project lock, then revalidate the account,
+encryption policy, configuration and identity before using the result. Full scans
+yield between files to waiting editor work and resume from their cursor, so
+continuous edits cannot starve other files. A bounded, in-memory mutation journal
+invalidates stale listings even if a file was deleted and recreated with identical
+bytes and a reused ETag. Crash recovery sidecars stay device-local; normal drafts
+remain eligible for synchronization.
+
+Read-only GET and PROPFIND sends retry once after a connection failure, at the exact
 same URL. HTTP errors, timeouts, redirects and mutating methods are not retried
-by that helper. The client pool survives successive polls, with credentials
+by that helper. A 304 is accepted only with the same strong ETag; otherwise
+the client fetches the body unconditionally. The client pool survives successive polls, with credentials
 attached only to individual requests. Sync diagnostics record aggregate phase
 timings and file counts, never paths, document contents or credentials.
 
@@ -76,7 +89,10 @@ The encryption test drives two isolated project directories through a real local
 DAV server: both directions, CJK text, an image, draft metadata, conflicting edits,
 wrong keys, and policy-loss downgrade prevention. Every server-side PUT must have
 an authenticated ciphertext envelope; names and payloads cannot contain sentinel
-plaintext. App-lifecycle tests cover foreground timers, autosave and teardown.
+plaintext. App-lifecycle tests cover foreground timers, all visible panes, retries, autosave
+and teardown. Real DAV regressions cover scan fairness, stale listing ABA,
+conditional reads and non-cancellable writes. UI checks cover long CJK filenames
+at 360, 390 and 430 pixels, plus the independent account-configuration sync state.
 
 An AGP packaging fix clears the matching incremental ZIP entry index whenever
 an old APK is removed. Otherwise an apparently successful incremental build can

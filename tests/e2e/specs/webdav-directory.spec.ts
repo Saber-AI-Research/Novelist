@@ -169,9 +169,12 @@ test.describe('[contract] Optional WebDAV application directory', () => {
     await expect(app.getByTestId('sync-use-endpoint-folder')).toBeChecked();
     await expect(app.getByTestId('sync-directory-mode')).toContainText('endpoint folder (legacy layout)');
     await expect(app.getByTestId('sync-final-path')).toContainText(`${ENDPOINT}novelist-sync/<project-id>/`);
-    await app.locator('#sync-interval').selectOption('60');
+    await expect(app.getByTestId('sync-interval-realtime')).toContainText('about every second');
+    await expect(app.locator('#sync-interval')).toHaveCount(0);
+    await app.locator('#sync-enabled').click();
+    await app.locator('#sync-enabled').click();
     await expect.poll(async () => (await savedSyncConfig(app))?.remote_directory).toBe('');
-    expect((await savedSyncConfig(app))?.interval_minutes).toBe(60);
+    expect((await savedSyncConfig(app))?.interval_minutes).toBe(30);
 
     await fillConnection(app);
     await app.getByTestId('cloud-connect').click();

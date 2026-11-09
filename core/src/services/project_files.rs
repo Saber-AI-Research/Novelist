@@ -10,6 +10,10 @@ pub(crate) fn is_project_content_path(relative: &Path) -> bool {
         return false;
     };
     if first == ".novelist" {
+        // Editor crash recovery is device-local, not the shared sidebar draft.
+        if relative.to_string_lossy().ends_with(".~recovery.draft.md") {
+            return false;
+        }
         let Some(Component::Normal(name)) = components.next() else {
             return false;
         };
@@ -90,6 +94,7 @@ mod tests {
             ".hidden.md",
             "章节/.secret/data.json",
             ".novelist/settings.json",
+            ".novelist/drafts/章节.md.~recovery.draft.md",
             ".novelist/sync-config.json",
             ".novelist/.literary-backup/book.litstudy",
             ".novelist/project.toml/child.md",

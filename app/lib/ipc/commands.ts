@@ -502,6 +502,16 @@ export const commands = {
 	exportLibraryDocument: (filePath: string, format: string) => typedError<string, string>(__TAURI_INVOKE("export_library_document", { filePath, format })),
 	getSyncConfig: (projectDir: string) => typedError<SyncConfigMasked, string>(__TAURI_INVOKE("get_sync_config", { projectDir })),
 	saveSyncConfig: (projectDir: string, config: SyncConfig) => typedError<null, string>(__TAURI_INVOKE("save_sync_config", { projectDir, config })),
+	/**
+	 *  Return the unmasked project sync configuration only after an explicit user export.
+	 *  The frontend immediately packages it into the user-visible clipboard payload.
+	 */
+	exportSyncConfig: (projectDir: string) => typedError<SyncConfig, string>(__TAURI_INVOKE("export_sync_config", { projectDir })),
+	/**
+	 *  Import a user-provided sync configuration through the same URL and platform checks
+	 *  used by the ordinary settings form. Mobile still rejects inline passwords.
+	 */
+	importSyncConfig: (projectDir: string, config: SyncConfig) => typedError<null, string>(__TAURI_INVOKE("import_sync_config", { projectDir, config })),
 	syncNow: (projectDir: string) => typedError<SyncStatus, string>(__TAURI_INVOKE("sync_now", { projectDir })),
 	testSyncConnection: (projectDir: string, webdavUrl: string, username: string, password: string, remoteDirectory: string | null) => typedError<boolean, string>(__TAURI_INVOKE("test_sync_connection", { projectDir, webdavUrl, username, password, remoteDirectory })),
 	/**

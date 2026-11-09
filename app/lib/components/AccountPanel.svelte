@@ -2,6 +2,7 @@
   import { onDestroy, onMount } from 'svelte';
   import { t } from '$lib/i18n';
   import { accountSync, type AccountView, type Category, type Device, type Preview } from '$lib/services/account-sync';
+  import { recoveryKeyAvailable } from '$lib/utils/sync-presentation';
 
   type Choice = 'local' | 'cloud';
 
@@ -38,6 +39,7 @@
   let destroyed = false;
 
   const busy = $derived(actionBusy || view.busy);
+  const keyAvailable = $derived(recoveryKeyAvailable(view));
   const freshPreview = $derived(view.preview !== null && !scopeDirty);
   const conflictsResolved = $derived(view.preview?.conflicts.every((key) => choices[key] === 'local' || choices[key] === 'cloud') ?? false);
   const error = $derived(localError || view.error ? t(`account.error.${errorCodes.has(localError ?? view.error ?? '') ? localError ?? view.error : 'account_operation_failed'}`) : null);
@@ -217,9 +219,12 @@
 
   <div class="status-row">
     <span class="badge" data-testid="account-state">{t(`account.state.${view.state}`)}</span>
-    <span class="text-xs hint" data-testid="account-enabled">{view.enabled ? t('account.sync.enabled') : t('account.sync.disabled')}</span>
+    {#if view.state !== 'disabled'}<span class="text-xs hint" data-testid="account-enabled">{view.enabled ? t('account.sync.enabled') : t('account.sync.disabled')}</span>{/if}
     {#if busy}<span class="text-xs hint" role="status">{t('account.working')}</span>{/if}
   </div>
+  {#if view.account && !view.enabled}
+    <p class="text-xs hint mt-2" data-testid="account-project-sync-independent">{t('account.sync.projectsIndependent')}</p>
+  {/if}
   {#if view.state === 'pending'}<p class="text-xs hint mt-2">{t('account.sync.pendingHint')}</p>{/if}
   {#if view.state === 'locked'}<p class="text-xs hint mt-2">{t('account.recovery.lockedHint')}</p>{/if}
   {#if error}<p class="text-xs error mt-2" role="alert" data-testid="account-error">{error}</p>{/if}
@@ -261,6 +266,20 @@
 
   <div class="block" data-testid="account-recovery">
     <h4 class="text-sm font-medium">{t('account.recovery.title')}</h4>
+    {#if keyAvailable && !generatedKey}
+      <p class="text-sm mt-2" data-testid="account-recovery-available">{t('account.recovery.available')}</p>
+      <p class="text-xs hint mt-2">{t('account.recovery.hint')}</p>
+      <details class="mt-3 other-key" data-testid="account-recovery-other">
+        <summary class="text-xs">{t('account.recovery.useOther')}</summary>
+        <form class="form mt-2" onsubmit={unlockExisting}>
+          <label class="field">
+            <span class="text-sm">{t('account.recovery.existing')}</span>
+            <input type="password" autocomplete="off" autocapitalize="off" spellcheck="false" bind:value={existingKey} required disabled={busy} data-testid="account-recovery-key" />
+          </label>
+          <button type="submit" disabled={busy || !existingKey.trim()} data-testid="account-unlock">{t('account.recovery.unlock')}</button>
+        </form>
+      </details>
+    {:else}
     <p class="text-xs hint mt-2">{t('account.recovery.hint')}</p>
     <form class="form mt-3" onsubmit={unlockExisting}>
       <label class="field">
@@ -285,6 +304,7 @@
       </div>
     {:else}
       <button type="button" class="mt-2" disabled={busy} onclick={generateKey} data-testid="account-generate-key">{t('account.recovery.generate')}</button>
+    {/if}
     {/if}
   </div>
 
@@ -481,5 +501,7 @@
   .list { list-style: none; margin-bottom: 0; padding: 0; }
   .break { min-width: 0; overflow-wrap: anywhere; }
   .key { font-family: monospace; }
+  .other-key summary { cursor: pointer; color: var(--novelist-text-secondary); padding: 0.25rem 0; }
+  .other-key summary:focus-visible { outline: 2px solid color-mix(in srgb, var(--novelist-accent) 45%, transparent); outline-offset: 2px; border-radius: 0.25rem; }
   @media (pointer: coarse) { button, input:not([type='checkbox']), select { min-height: 2.75rem; } }
 </style>

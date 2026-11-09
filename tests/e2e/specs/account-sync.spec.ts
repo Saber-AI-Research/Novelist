@@ -137,7 +137,7 @@ test.describe('[contract] Optional Novelist account configuration sync', () => {
     await expect(app.getByTestId('account-unlock')).toBeDisabled();
     await app.getByTestId('account-key-saved').check();
     await app.getByTestId('account-use-generated-key').click();
-    await expect(app.getByTestId('account-state')).toHaveText('Sync paused');
+    await expect(app.getByTestId('account-state')).toHaveText('Configuration sync paused');
     await expect(app.getByTestId('account-generated-key')).toHaveCount(0);
     expect((await accountRequests(app)).filter((request) => request.method === 'PUT')).toEqual([]);
     await app.getByTestId('account-category-shortcuts').check();

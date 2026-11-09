@@ -30,6 +30,7 @@ const CHAPTER_1 = `${MOCK_PROJECT_DIR}/Chapter 1.md`;
 /** Test seams installed by App.svelte and the Tauri mock. */
 type ShellTestWindow = Window & {
   __test_api__: {
+    openFile(path: string): Promise<void>;
     getActiveEditor(): { filePath: string; view: { state: { doc: { toString(): string } } } } | null;
     setActiveEditorDocument(content: string, selection: { anchor: number; head: number }): Promise<void>;
   };
@@ -116,6 +117,35 @@ test.describe('mobile shell', () => {
     await app.getByTestId('format-editor-undo').tap();
     await app.getByTestId('format-editor-undo').tap();
     await expect.poll(() => activeDocument(app)).toBe('你好 world');
+  });
+
+  test('long chapter names keep the status row above the phone panel bar', async ({ app }, testInfo) => {
+    await openLibraryProject(app);
+    await openChapter(app);
+    const filename = '同步检查-很长的章节名称用于验证手机底部状态栏不会换行重叠.md';
+    await app.evaluate(async ({ dir, filename }) => {
+      const host = window as unknown as ShellTestWindow & {
+        __TAURI_INTERNALS__: { invoke(command: string, args: Record<string, unknown>): Promise<unknown> };
+      };
+      const path = await host.__TAURI_INTERNALS__.invoke('create_file', { parentDir: dir, filename }) as string;
+      await host.__test_api__.openFile(path);
+    }, { dir: MOCK_PROJECT_DIR, filename });
+    await setActiveDocument(app, '# 同步检查\n\n仅供界面回归检查。', 0, 0);
+    await blurEditor(app);
+    for (const width of [360, 390, 430]) {
+      await app.setViewportSize({ width, height: 844 });
+      const status = app.getByTestId('status-bar');
+      await expect(status).toBeVisible();
+      await expect(app.getByTestId('status-file-name')).toHaveText(filename);
+      await expect.poll(async () => status.evaluate(el => el.scrollHeight <= el.clientHeight + 1)).toBe(true);
+      const row = await status.boundingBox();
+      const bar = await app.getByTestId('mobile-panel-bar').boundingBox();
+      const words = await app.getByTestId('status-word-count').boundingBox();
+      expect(row).not.toBeNull(); expect(bar).not.toBeNull(); expect(words).not.toBeNull();
+      expect(bar!.y).toBeGreaterThanOrEqual(row!.y + row!.height - 1);
+      expect(words!.y + words!.height).toBeLessThanOrEqual(row!.y + row!.height + 1);
+      await app.screenshot({ path: testInfo.outputPath(`footer-${width}.png`) });
+    }
   });
 
   test('AI Talk opens as a sheet (or docked panel on wide iPads) with an accessible close', async ({ app }) => {
