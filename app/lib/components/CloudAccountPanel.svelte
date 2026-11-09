@@ -41,7 +41,7 @@
   let encryptionBusy = $state(false);
   async function loadEncryption() {
     try { encryption = await invoke('project_encryption_status'); }
-    catch (error) { accountError = String(error); }
+    catch (error) { accountError = String(error).includes('account_secure_storage_unavailable') ? t('account.error.account_secure_storage_unavailable') : String(error); }
   }
   async function enableEncryption() {
     encryptionBusy = true;
@@ -50,7 +50,7 @@
       encryption = await invoke('enable_project_encryption');
       projects = [];
       await loadProjects();
-    } catch (error) { accountError = String(error); }
+    } catch (error) { accountError = String(error).includes('account_secure_storage_unavailable') ? t('account.error.account_secure_storage_unavailable') : String(error); }
     finally { encryptionBusy = false; }
   }
   let endpoint = $state('');

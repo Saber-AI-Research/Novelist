@@ -1261,6 +1261,7 @@ export const zhCN: TranslationMap = {
   'account.error.already_signed_in': '请先退出当前账户，再连接其他账户。',
   'account.error.signed_out': '登录后可使用账户配置同步；本地写作始终可用。',
   'account.error.account_operation_busy': '仍有账户操作正在进行，请在完成后重试。',
+  'account.error.account_secure_storage_unavailable': '安全存储暂不可用，凭据访问已停止。你可以继续本地写作。',
   'account.error.account_operation_failed': '无法完成账户操作。请检查账户服务器、网络连接和凭据后重试。本地写作仍可正常使用。',
 
   // --- WebDAV connection (CloudAccountPanel) ---

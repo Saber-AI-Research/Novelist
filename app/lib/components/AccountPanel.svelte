@@ -7,7 +7,7 @@
   type Choice = 'local' | 'cloud';
 
   const categories: Category[] = ['preferences', 'shortcuts', 'ai', 'webdav'];
-  const errorCodes = new Set(['revision_conflict', 'session_expired', 'account_credentials_invalid', 'decryption_failed', 'invalid_recovery_key', 'invalid_envelope', 'unsupported_schema', 'configuration_too_large', 'configuration_changed', 'conflicts_unresolved', 'preview_required', 'scope_required', 'unlock_required', 'sync_not_configured', 'already_signed_in', 'signed_out', 'account_operation_busy']);
+  const errorCodes = new Set(['account_secure_storage_unavailable', 'revision_conflict', 'session_expired', 'account_credentials_invalid', 'decryption_failed', 'invalid_recovery_key', 'invalid_envelope', 'unsupported_schema', 'configuration_too_large', 'configuration_changed', 'conflicts_unresolved', 'preview_required', 'scope_required', 'unlock_required', 'sync_not_configured', 'already_signed_in', 'signed_out', 'account_operation_busy']);
   let view = $state.raw<AccountView>({ ...accountSync.view });
   let endpoint = $state('');
   let username = $state('');
@@ -40,9 +40,10 @@
 
   const busy = $derived(actionBusy || view.busy);
   const keyAvailable = $derived(recoveryKeyAvailable(view));
+  const storageUnavailable = $derived(view.secureStorageUnavailable || (localError ?? view.error) === 'account_secure_storage_unavailable');
   const freshPreview = $derived(view.preview !== null && !scopeDirty);
   const conflictsResolved = $derived(view.preview?.conflicts.every((key) => choices[key] === 'local' || choices[key] === 'cloud') ?? false);
-  const error = $derived(localError || view.error ? t(`account.error.${errorCodes.has(localError ?? view.error ?? '') ? localError ?? view.error : 'account_operation_failed'}`) : null);
+  const error = $derived(storageUnavailable ? t('account.error.account_secure_storage_unavailable') : localError || view.error ? t(`account.error.${errorCodes.has(localError ?? view.error ?? '') ? localError ?? view.error : 'account_operation_failed'}`) : null);
 
   function clearSecrets() {
     password = '';
@@ -264,6 +265,7 @@
     </div>
   {/if}
 
+  {#if !storageUnavailable}
   <div class="block" data-testid="account-recovery">
     <h4 class="text-sm font-medium">{t('account.recovery.title')}</h4>
     {#if keyAvailable && !generatedKey}
@@ -307,6 +309,7 @@
     {/if}
     {/if}
   </div>
+  {/if}
 
   {#if view.account}
     <div class="block" data-testid="account-sync-scope">

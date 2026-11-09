@@ -35,6 +35,19 @@ Enabling encryption changes the baseline binding so old plaintext baselines
 cannot be interpreted as remote deletions. Enabling is serialized against cloud
 transfers. Existing plaintext trees are neither migrated nor deleted.
 
+Novelist-managed desktop vault callbacks must not open system authorization dialogs. On macOS,
+the legacy Keychain backend is wrapped by a process-local policy that disables
+optional user interaction and verifies it before every credential callback.
+Failure to establish that policy, or denied store access, returns
+`account_secure_storage_unavailable`; only a confirmed missing record counts as
+absent. The frontend ends its busy state, preserves configuration and hides
+recovery-key entry/generation for this error. No key replacement is attempted.
+If explicit sign-out cannot remove a credential, encrypted configuration state
+and its account pointer are retained so cleanup can be retried safely. The frontend
+also keeps existing connections until account cleanup succeeds. The unavailable
+state stays visible across unrelated actions and is cleared only by confirmed
+credential access. This policy does not control other processes or system services.
+
 Recovery keys must be backed up privately. The server cannot recover them.
 Encryption expands path components: a name whose encoded component exceeds
 255 bytes is rejected with an actionable error. Current project names are below

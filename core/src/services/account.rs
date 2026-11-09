@@ -5,6 +5,8 @@
 //! this module never reads projects, WebDAV credentials, or ordinary settings.
 
 use crate::error::AppError;
+#[cfg(not(mobile))]
+use crate::services::credential_access;
 use crate::services::{portable, sidecar};
 use base64::engine::general_purpose::STANDARD;
 use futures_util::StreamExt;
@@ -87,8 +89,11 @@ fn account_dir() -> PathBuf {
     portable::novelist_home().join("account")
 }
 
+const SUMMARY_FILE: &str = "summary.json";
+const STATE_DIR: &str = "state";
+
 fn summary_path() -> PathBuf {
-    account_dir().join("summary.json")
+    account_dir().join(SUMMARY_FILE)
 }
 
 fn scope(parts: &[&str]) -> String {
@@ -110,7 +115,7 @@ fn session_scope(summary: &AccountSummary) -> String {
 
 fn state_path(summary: &AccountSummary) -> PathBuf {
     account_dir()
-        .join("state")
+        .join(STATE_DIR)
         .join(format!("{}.json", account_scope(summary)))
 }
 
@@ -223,16 +228,34 @@ async fn vault_read(service: &'static str, key: &str) -> Result<Option<String>, 
     {
         let key = key.to_owned();
         tokio::task::spawn_blocking(move || {
-            let entry = keyring::Entry::new(service, &key)
-                .map_err(|_| error("account_secure_storage_unavailable"))?;
-            match entry.get_password() {
-                Ok(value) => Ok(Some(value)),
-                Err(keyring::Error::NoEntry) => Ok(None),
-                Err(_) => Err(error("account_secure_storage_unavailable")),
-            }
+            // Never raise OS authorization UI; fails closed before any access.
+            credential_access::without_user_interaction(|| {
+                let entry = keyring::Entry::new(service, &key)
+                    .map_err(|_| error("account_secure_storage_unavailable"))?;
+                desktop_read_result(entry.get_password())
+            })
         })
         .await
         .map_err(|_| error("account_secure_storage_unavailable"))?
+    }
+}
+
+// Only a confirmed missing record reads as absent. Denied or failed access is
+// an error, so callers never treat it as missing and replace key material.
+#[cfg(not(mobile))]
+fn desktop_read_result(result: Result<String, keyring::Error>) -> Result<Option<String>, AppError> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(_) => Err(error("account_secure_storage_unavailable")),
+    }
+}
+
+#[cfg(not(mobile))]
+fn desktop_delete_result(result: Result<(), keyring::Error>) -> Result<(), AppError> {
+    match result {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(_) => Err(error("account_secure_storage_unavailable")),
     }
 }
 
@@ -259,17 +282,17 @@ async fn vault_write(
         let key = key.to_owned();
         let value = value.map(str::to_owned);
         tokio::task::spawn_blocking(move || {
-            let entry = keyring::Entry::new(service, &key)
-                .map_err(|_| error("account_secure_storage_unavailable"))?;
-            match value {
-                Some(value) => entry
-                    .set_password(&value)
-                    .map_err(|_| error("account_secure_storage_unavailable")),
-                None => match entry.delete_credential() {
-                    Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-                    Err(_) => Err(error("account_secure_storage_unavailable")),
-                },
-            }
+            // Never raise OS authorization UI; fails closed before any access.
+            credential_access::without_user_interaction(|| {
+                let entry = keyring::Entry::new(service, &key)
+                    .map_err(|_| error("account_secure_storage_unavailable"))?;
+                match value {
+                    Some(value) => entry
+                        .set_password(&value)
+                        .map_err(|_| error("account_secure_storage_unavailable")),
+                    None => desktop_delete_result(entry.delete_credential()),
+                }
+            })
         })
         .await
         .map_err(|_| error("account_secure_storage_unavailable"))?
@@ -540,19 +563,29 @@ pub async fn forget() -> Result<(), AppError> {
     let _guard = ACCOUNT_LOCK.lock().await;
     // No network and no settings/project/WebDAV access, including when the
     // account summary is damaged or the remote session is already revoked.
-    let token_result = vault_write(VAULT_SERVICE, SESSION_SLOT, None).await;
-    let recovery_result = vault_write(VAULT_SERVICE, RECOVERY_SLOT, None).await;
-    let state_result = match tokio::fs::remove_dir_all(account_dir().join("state")).await {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(_) => Err(error("account_storage_unavailable")),
-    };
-    // Keep the nonsecret pointer on failure so cleanup can be retried and a
-    // different account cannot silently replace partially removed credentials.
-    token_result?;
-    recovery_result?;
-    state_result?;
-    match tokio::fs::remove_file(summary_path()).await {
+    forget_local(&account_dir(), |slot| {
+        vault_write(VAULT_SERVICE, slot, None)
+    })
+    .await
+}
+
+async fn forget_local<F, Fut>(dir: &Path, mut delete_secret: F) -> Result<(), AppError>
+where
+    F: FnMut(&'static str) -> Fut,
+    Fut: std::future::Future<Output = Result<(), AppError>>,
+{
+    // Credentials go first and any failure (including denied access) stops
+    // cleanup: the encrypted state and the nonsecret pointer stay so cleanup
+    // can be retried and a different account cannot silently replace
+    // partially removed credentials.
+    delete_secret(SESSION_SLOT).await?;
+    delete_secret(RECOVERY_SLOT).await?;
+    match tokio::fs::remove_dir_all(dir.join(STATE_DIR)).await {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(error("account_storage_unavailable")),
+    }
+    match tokio::fs::remove_file(dir.join(SUMMARY_FILE)).await {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(_) => Err(error("account_storage_unavailable")),
@@ -710,6 +743,89 @@ mod tests {
             scope(&["endpoint", "user", "one"]),
             scope(&["endpoint", "user", "two"])
         );
+    }
+
+    fn is_secure_storage_unavailable<T>(result: &Result<T, AppError>) -> bool {
+        matches!(
+            result,
+            Err(AppError::Custom(message)) if message == "account_secure_storage_unavailable"
+        )
+    }
+
+    /// Pure result mapping only; constructs errors, never opens a store.
+    #[cfg(not(mobile))]
+    #[test]
+    fn desktop_vault_keeps_missing_distinct_from_denied() {
+        assert!(matches!(
+            desktop_read_result(Ok("secret".into())),
+            Ok(Some(value)) if value == "secret"
+        ));
+        assert!(matches!(
+            desktop_read_result(Err(keyring::Error::NoEntry)),
+            Ok(None)
+        ));
+        assert!(desktop_delete_result(Ok(())).is_ok());
+        assert!(desktop_delete_result(Err(keyring::Error::NoEntry)).is_ok());
+        let denials = || {
+            [
+                keyring::Error::NoStorageAccess(Box::new(std::io::Error::other("denied"))),
+                keyring::Error::PlatformFailure(Box::new(std::io::Error::other("refused"))),
+            ]
+        };
+        for denial in denials() {
+            assert!(is_secure_storage_unavailable(&desktop_read_result(Err(
+                denial
+            ))));
+        }
+        for denial in denials() {
+            assert!(is_secure_storage_unavailable(&desktop_delete_result(Err(
+                denial
+            ))));
+        }
+    }
+
+    fn seed_account_dir(dir: &Path) {
+        std::fs::create_dir_all(dir.join(STATE_DIR)).unwrap();
+        std::fs::write(dir.join(STATE_DIR).join("scope.json"), b"{}").unwrap();
+        std::fs::write(dir.join(SUMMARY_FILE), b"{}").unwrap();
+    }
+
+    /// Injected credential deletion and a temporary directory; no OS vault.
+    #[tokio::test]
+    async fn failed_credential_removal_keeps_encrypted_state_and_pointer() {
+        for failing_slot in [SESSION_SLOT, RECOVERY_SLOT] {
+            let temp = tempfile::tempdir().unwrap();
+            seed_account_dir(temp.path());
+            let mut attempted = Vec::new();
+            let result = forget_local(temp.path(), |slot| {
+                attempted.push(slot);
+                let outcome = if slot == failing_slot {
+                    Err(error("account_secure_storage_unavailable"))
+                } else {
+                    Ok(())
+                };
+                async move { outcome }
+            })
+            .await;
+            assert!(is_secure_storage_unavailable(&result));
+            assert!(temp.path().join(STATE_DIR).join("scope.json").exists());
+            assert!(temp.path().join(SUMMARY_FILE).exists());
+            // No further credential mutation after the first failure.
+            assert_eq!(attempted.last(), Some(&failing_slot));
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        seed_account_dir(temp.path());
+        let mut attempted = Vec::new();
+        forget_local(temp.path(), |slot| {
+            attempted.push(slot);
+            async { Ok(()) }
+        })
+        .await
+        .unwrap();
+        assert_eq!(attempted, [SESSION_SLOT, RECOVERY_SLOT]);
+        assert!(!temp.path().join(STATE_DIR).exists());
+        assert!(!temp.path().join(SUMMARY_FILE).exists());
     }
 
     /// Explicit opt-in: uses the real desktop system vault, not a mock.

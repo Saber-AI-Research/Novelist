@@ -78,6 +78,75 @@ async function connect(target: SyncDevice, key: string, categories: Category[], 
 }
 
 describe('optional account configuration sync', () => {
+  it('keeps secure-storage denial distinct from a missing key, clears busy, and does not mutate configuration', async () => {
+    const remote: Remote = { revision: 0, envelope: null, writes: 0, offline: false };
+    const target = device(remote, { 'preferences/theme': 'local' });
+    const account = await target.transport.authenticate('http://localhost:8787', 'alice', 'test-password', 'desktop', false);
+    const keyRead = vi.spyOn(target.transport, 'recoveryKey').mockRejectedValueOnce(new Error('account_secure_storage_unavailable synthetic-secret-must-not-appear'));
+    const save = vi.spyOn(target.transport, 'saveState');
+
+    await expect(target.sync.initialize()).rejects.toThrow('account_secure_storage_unavailable');
+    expect(target.sync.view).toMatchObject({ account, state: 'error', busy: false, error: 'account_secure_storage_unavailable', enabled: false });
+    expect(JSON.stringify(target.sync.view)).not.toContain('synthetic-secret');
+    expect(target.fields()).toEqual({ 'preferences/theme': 'local' });
+    expect(target.counters()).toEqual({ requests: 0, applies: 0 });
+    expect(save).not.toHaveBeenCalled();
+    expect(remote.writes).toBe(0);
+    expect(keyRead.mock.calls).toEqual([[]]);
+
+    expect(target.sync.view.secureStorageUnavailable).toBe(true);
+    remote.offline = true;
+    await expect(target.sync.devices()).rejects.toThrow('account_operation_failed');
+    expect(target.sync.view.secureStorageUnavailable).toBe(true);
+    remote.offline = false;
+
+    // A later explicit initialization may retry the read; a genuine missing
+    // key then has its own state, without writing or generating a replacement.
+    await target.sync.initialize();
+    expect(target.sync.view).toMatchObject({ state: 'locked', busy: false, error: null, secureStorageUnavailable: false });
+    expect(keyRead.mock.calls).toEqual([[], []]);
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it('surfaces a failed native credential write without enabling sync or applying local changes', async () => {
+    const remote: Remote = { revision: 0, envelope: null, writes: 0, offline: false };
+    const target = device(remote, { 'preferences/theme': 'local' });
+    vi.spyOn(target.transport, 'authenticate').mockRejectedValueOnce(new Error('account_secure_storage_unavailable'));
+    const keyRead = vi.spyOn(target.transport, 'recoveryKey');
+    await expect(target.sync.login('http://localhost:8787', 'alice', 'test-password', 'desktop', false)).rejects.toThrow('account_secure_storage_unavailable');
+    expect(target.sync.view).toMatchObject({ account: null, state: 'error', busy: false, error: 'account_secure_storage_unavailable', enabled: false });
+    expect(target.fields()).toEqual({ 'preferences/theme': 'local' });
+    expect(target.counters()).toEqual({ requests: 0, applies: 0 });
+    expect(keyRead).not.toHaveBeenCalled();
+    expect(remote.writes).toBe(0);
+  });
+
+  it('keeps restored connections and the account when native forget is denied', async () => {
+    const remote: Remote = { revision: 0, envelope: null, writes: 0, offline: false };
+    const target = device(remote, { 'preferences/theme': 'local' });
+    await target.sync.login('http://localhost:8787', 'alice', 'test-password', 'desktop', false);
+    const remove = vi.spyOn(target.adapter, 'removeRestoredConnections');
+    vi.spyOn(target.transport, 'forget').mockRejectedValueOnce(new Error('account_secure_storage_unavailable'));
+    await expect(target.sync.logout(false)).rejects.toThrow('account_secure_storage_unavailable');
+    expect(remove).not.toHaveBeenCalled();
+    expect(target.sync.view.account?.username).toBe('alice');
+    expect(target.sync.view).toMatchObject({ busy: false, secureStorageUnavailable: true });
+    expect(target.fields()).toEqual({ 'preferences/theme': 'local' });
+    expect(target.counters().applies).toBe(0);
+  });
+
+  it('reflects completed sign-out if subsequent connection cleanup fails', async () => {
+    const remote: Remote = { revision: 0, envelope: null, writes: 0, offline: false };
+    const target = device(remote, { 'preferences/theme': 'local' });
+    await target.sync.login('http://localhost:8787', 'alice', 'test-password', 'desktop', false);
+    vi.spyOn(target.adapter, 'removeRestoredConnections').mockRejectedValueOnce(new Error('secondary cleanup failed'));
+    await expect(target.sync.logout(false)).rejects.toThrow('account_operation_failed');
+    expect(await target.transport.status()).toBeNull();
+    expect(target.sync.view.account).toBeNull();
+    expect(target.fields()).toEqual({ 'preferences/theme': 'local' });
+    expect(target.counters().applies).toBe(0);
+  });
+
   it('starts signed out without network and login never uploads or applies configuration', async () => {
     const remote: Remote = { revision: 0, envelope: null, writes: 0, offline: false };
     const target = device(remote, { 'preferences/theme': 'local' });

@@ -1261,6 +1261,7 @@ export const en: TranslationMap = {
   'account.error.already_signed_in': 'Sign out of the current account before connecting another account.',
   'account.error.signed_out': 'Sign in to use account configuration sync. Local writing is always available.',
   'account.error.account_operation_busy': 'An account action is still running. Try again when it finishes.',
+  'account.error.account_secure_storage_unavailable': 'Secure storage is unavailable. Credential access has stopped; you can continue writing locally.',
   'account.error.account_operation_failed': 'The account action could not be completed. Check your account server, connection, and credentials, then try again. Local writing remains available.',
 
   // --- WebDAV connection (CloudAccountPanel) ---

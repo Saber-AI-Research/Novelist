@@ -115,6 +115,44 @@ async function accountRequests(page: Page) {
 }
 
 test.describe('[contract] Optional Novelist account configuration sync', () => {
+  test('denied secure-store write stops waiting without offering replacement recovery keys', async ({ app }, testInfo) => {
+    await installAccountBridge(app);
+    await openAccountPanel(app);
+    await signIn(app);
+    await app.evaluate(() => {
+      const bridge = Reflect.get(window, '__TAURI_INTERNALS__') as {
+        invoke(command: string, args: Record<string, unknown>): Promise<unknown>;
+      };
+      const original = bridge.invoke.bind(bridge);
+      bridge.invoke = async (command, args) => {
+        if (command === 'account_recovery_key') throw new Error('account_secure_storage_unavailable synthetic-secret-must-not-appear');
+        return original(command, args);
+      };
+    });
+    // Public synthetic fixture key; no operating-system store is accessed.
+    await app.getByTestId('account-recovery-key').fill(RECOVERY_KEY);
+    await app.getByTestId('account-unlock').click();
+    await expect(app.getByTestId('account-panel')).toHaveAttribute('aria-busy', 'false');
+    await expect(app.getByTestId('account-error')).toHaveText('Secure storage is unavailable. Credential access has stopped; you can continue writing locally.');
+    await expect(app.getByTestId('account-identity')).toContainText('writer');
+    await expect(app.getByTestId('account-recovery')).toHaveCount(0);
+    await expect(app.getByTestId('account-generate-key')).toHaveCount(0);
+    await expect(app.getByTestId('account-recovery-key')).toHaveCount(0);
+    await expect(app.getByTestId('account-panel')).not.toContainText('synthetic-secret');
+    expect(await accountRequests(app)).toEqual([{ method: 'GET', path: '/v1/config' }]);
+    const mutations = await app.evaluate(() => {
+      const bridge = Reflect.get(window, '__ACCOUNT_UI_BRIDGE__') as { calls: string[] };
+      return bridge.calls.filter(command => ['account_save_state', 'account_forget'].includes(command));
+    });
+    expect(mutations).toEqual([]);
+    // A separate successful action clears the ordinary error but cannot make
+    // the recovery form reappear before secure storage is confirmed usable.
+    await app.getByTestId('account-devices-refresh').click();
+    await expect(app.getByTestId('account-error')).toHaveText('Secure storage is unavailable. Credential access has stopped; you can continue writing locally.');
+    await expect(app.getByTestId('account-recovery')).toHaveCount(0);
+
+    await app.screenshot({ path: testInfo.outputPath('secure-storage-unavailable.png') });
+  });
   test('works without a project and requires saved key, explicit scope, preview, and commit before enabling', async ({ app }) => {
     await installAccountBridge(app);
     await openAccountPanel(app);

@@ -48,6 +48,7 @@ export type AccountView = {
   busy: boolean;
   state: 'signed_out' | 'disabled' | 'locked' | 'ready' | 'pending' | 'error' | 'preview';
   error: string | null;
+  secureStorageUnavailable: boolean;
   categories: Category[];
   includeSecrets: boolean;
   revision: number;
@@ -140,7 +141,7 @@ export function configurationPreview(local: Snapshot, remote: Document, baseline
 /** All transport errors are reduced to codes so server responses never enter UI diagnostics. */
 function errorCode(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
-  const codes = ['revision_conflict', 'session_expired', 'account_credentials_invalid', 'decryption_failed', 'invalid_recovery_key', 'invalid_envelope', 'unsupported_schema', 'configuration_too_large', 'configuration_changed', 'conflicts_unresolved', 'preview_required', 'scope_required', 'unlock_required', 'sync_not_configured', 'already_signed_in', 'signed_out'];
+  const codes = ['account_secure_storage_unavailable', 'revision_conflict', 'session_expired', 'account_credentials_invalid', 'decryption_failed', 'invalid_recovery_key', 'invalid_envelope', 'unsupported_schema', 'configuration_too_large', 'configuration_changed', 'conflicts_unresolved', 'preview_required', 'scope_required', 'unlock_required', 'sync_not_configured', 'already_signed_in', 'signed_out'];
   return codes.find((code) => message.includes(code)) ?? 'account_operation_failed';
 }
 
@@ -151,7 +152,7 @@ export class AccountSync {
   private prepared: Prepared | null = null;
   private initialized = false;
   private running = false;
-  private viewState: AccountView = { account: null, enabled: false, busy: false, state: 'signed_out', error: null, categories: [], includeSecrets: false, revision: 0, preview: null, hasBackup: false };
+  private viewState: AccountView = { account: null, enabled: false, busy: false, state: 'signed_out', error: null, secureStorageUnavailable: false, categories: [], includeSecrets: false, revision: 0, preview: null, hasBackup: false };
 
   constructor(private adapter: ConfigAdapter, private transport: NativeAdapter = native) {}
 
@@ -174,7 +175,7 @@ export class AccountSync {
     try { return await action(); }
     catch (error) {
       const code = errorCode(error);
-      this.update({ state: this.prepared ? 'preview' : this.stored.pending ? 'pending' : 'error', error: code });
+      this.update({ state: this.prepared ? 'preview' : this.stored.pending ? 'pending' : 'error', error: code, secureStorageUnavailable: this.viewState.secureStorageUnavailable || code === 'account_secure_storage_unavailable' });
       throw new Error(code);
     } finally {
       this.running = false;
@@ -211,6 +212,7 @@ export class AccountSync {
       this.update({ account });
       if (!account) { this.initialized = true; this.update({ state: 'signed_out' }); return; }
       this.key = await this.transport.recoveryKey();
+      this.update({ secureStorageUnavailable: false });
       if (this.key) {
         const raw = await this.transport.loadState();
         if (raw) this.stored = readState(await decryptConfiguration(JSON.parse(raw), this.key, account.endpoint, account.user_id, 'local'));
@@ -225,7 +227,7 @@ export class AccountSync {
       if (this.viewState.account) throw new Error('already_signed_in');
       const account = await this.transport.authenticate(endpoint, username, password, deviceName, register);
       this.stored = EMPTY_STATE(); this.key = null; this.prepared = null; this.initialized = true;
-      this.update({ account, state: 'locked', preview: null });
+      this.update({ account, state: 'locked', preview: null, secureStorageUnavailable: false });
     });
   }
 
@@ -241,7 +243,7 @@ export class AccountSync {
       const restored = raw ? readState(await decryptConfiguration(JSON.parse(raw), key, account.endpoint, account.user_id, 'local')) : EMPTY_STATE();
       await this.transport.recoveryKey(key);
       this.key = key; this.stored = restored; this.prepared = null;
-      this.update({ state: this.stored.enabled ? 'ready' : 'disabled', preview: null });
+      this.update({ state: this.stored.enabled ? 'ready' : 'disabled', preview: null, secureStorageUnavailable: false });
     });
   }
 
@@ -430,10 +432,13 @@ export class AccountSync {
   }
 
   private async forgetLocal(keepConnections: boolean): Promise<void> {
-    if (!keepConnections) await this.adapter.removeRestoredConnections();
+    // A denied secure-store cleanup must not first remove a working connection.
     await this.transport.forget();
     this.key = null; this.prepared = null; this.stored = EMPTY_STATE();
-    this.update({ account: null, state: 'signed_out', preview: null });
+    this.update({ account: null, state: 'signed_out', preview: null, secureStorageUnavailable: false });
+    // If this secondary cleanup fails, reflect the completed sign-out while
+    // retaining the connection for explicit retry/disconnection.
+    if (!keepConnections) await this.adapter.removeRestoredConnections();
   }
 
   async logout(keepConnections: boolean): Promise<void> {

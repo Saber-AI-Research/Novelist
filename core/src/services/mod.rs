@@ -6,6 +6,8 @@ pub mod bundled_resources;
 pub mod cli;
 #[cfg(feature = "sync")]
 pub mod cloud;
+#[cfg(not(mobile))]
+pub(crate) mod credential_access;
 pub mod file_routing;
 pub mod file_watcher;
 pub mod image_host;
