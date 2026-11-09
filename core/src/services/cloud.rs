@@ -631,22 +631,14 @@ impl From<ProbeError> for AppError {
 }
 
 /// Authenticated Depth-0 PROPFIND: the URL must be a WebDAV collection that
-/// accepts these credentials. Redirects are reported, never followed.
+/// accepts these credentials. Only an exact trailing-slash canonicalization
+/// can be retried; every other redirect is rejected.
 async fn probe(client: &Client, endpoint: &str, auth: &WebDavAuth) -> Result<(), ProbeError> {
     let url = webdav::remote_url(endpoint, "")
         .map_err(|error| ProbeError::Rejected(error.to_string()))?;
-    let response = client
-        .request(reqwest::Method::from_bytes(b"PROPFIND").unwrap(), url.clone())
-        .timeout(webdav::REQUEST_TIMEOUT)
-        .basic_auth(&auth.username, Some(&auth.password))
-        .header("Depth", "0")
-        .header("Content-Type", "application/xml")
-        .body(r#"<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>"#)
-        .send()
-        .await
-        .map_err(|error| {
-            ProbeError::Unreachable(format!("Cannot reach the server: {}", error.without_url()))
-        })?;
+    let response = webdav::propfind(client, url.clone(), auth, "0",
+        r#"<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>"#)
+        .await.map_err(|error|ProbeError::Unreachable(error.to_string()))?;
     match response.status() {
         StatusCode::MULTI_STATUS => {}
         StatusCode::UNAUTHORIZED => return Err(ProbeError::Auth),

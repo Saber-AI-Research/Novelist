@@ -1264,6 +1264,8 @@ export const zhCN: TranslationMap = {
   'cloud.encryption.explain': '连接 WebDAV 不会自动上传项目。请先登录 Novelist 账户并解锁恢复密钥，再启用加密、选择需要同步的项目。文件名、正文、附件和快照均在本设备加密。',
   'cloud.encryption.enable': '使用我的恢复密钥加密项目',
   'cloud.encryption.keyHint': '所有设备须使用相同恢复密钥与指纹。服务器无法找回遗失的密钥。',
+  'cloud.project.realtime': '两端打开时，每秒检查更改，并在保存后同步；离线或后台期间的更改会在恢复后继续同步。',
+  'cloud.encryption.remoteHint': '云端仅保存加密的项目副本。请通过 Novelist 和恢复密钥打开。',
   'cloud.intro': '通过 WebDAV 服务（如 Nextcloud 或自建服务器）同步项目文件。此连接与 Novelist 账户及其配置同步相互独立。请在服务商处为本设备创建应用专用密码；本地写作无需登录任何账户。',
   'cloud.loading': '加载中…',
   'cloud.cancel': '取消',

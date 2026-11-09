@@ -401,6 +401,70 @@ pub(crate) fn read_confined(root: &Dir, relative: &Path) -> Result<Vec<u8>, AppE
     Ok(bytes)
 }
 
+/// Only the exact same-origin, same-path trailing slash may be canonicalized.
+pub(crate) async fn propfind(
+    client: &Client,
+    mut url: Url,
+    auth: &WebDavAuth,
+    depth: &'static str,
+    body: &'static str,
+) -> Result<reqwest::Response, AppError> {
+    type Cache = std::collections::HashMap<(String, String), std::time::Instant>;
+    static CANONICAL: std::sync::LazyLock<std::sync::Mutex<Cache>> =
+        std::sync::LazyLock::new(Default::default);
+    let key = (url.as_str().to_owned(), auth.username.clone());
+    let cached = CANONICAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&key)
+        .is_some_and(|at| at.elapsed() < Duration::from_secs(600));
+    if cached && !url.path().ends_with('/') {
+        url.set_path(&format!("{}/", url.path()));
+    }
+    for attempt in 0..2 {
+        let response = client
+            .request(
+                reqwest::Method::from_bytes(b"PROPFIND").unwrap(),
+                url.clone(),
+            )
+            .timeout(REQUEST_TIMEOUT)
+            .basic_auth(&auth.username, Some(&auth.password))
+            .header("Depth", depth)
+            .header("Content-Type", "application/xml")
+            .body(body)
+            .send()
+            .await
+            .map_err(|e| request_error("PROPFIND", e))?;
+        if attempt == 0
+            && !url.path().ends_with('/')
+            && matches!(response.status().as_u16(), 301 | 307 | 308)
+        {
+            let mut canonical = url.clone();
+            canonical.set_path(&format!("{}/", url.path()));
+            let target = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|h| h.to_str().ok())
+                .and_then(|h| url.join(h).ok());
+            if target.as_ref() == Some(&canonical) {
+                url = canonical;
+                continue;
+            }
+        }
+        if attempt == 1 && response.status().is_success() {
+            let mut cache = CANONICAL
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if cache.len() > 4096 {
+                cache.clear();
+            }
+            cache.insert(key.clone(), std::time::Instant::now());
+        }
+        return Ok(response);
+    }
+    unreachable!()
+}
+
 pub async fn list_remote(
     client: &Client,
     base_url: &str,
@@ -413,12 +477,7 @@ pub async fn list_remote(
         Some(cipher) => cipher.url()?,
         None => remote_url(base_url, remote_path)?,
     };
-    let response = client.request(reqwest::Method::from_bytes(b"PROPFIND").unwrap(), request_url.clone())
-        .timeout(REQUEST_TIMEOUT)
-        .basic_auth(&auth.username, Some(&auth.password))
-        .header("Depth", "1").header("Content-Type", "application/xml")
-        .body(r#"<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:getlastmodified/><d:getcontentlength/><d:getetag/><d:resourcetype/></d:prop></d:propfind>"#)
-        .send().await.map_err(|error| request_error("PROPFIND", error))?;
+    let response = propfind(client, request_url, auth, "1", r#"<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:getlastmodified/><d:getcontentlength/><d:getetag/><d:resourcetype/></d:prop></d:propfind>"#).await?;
     if !response.status().is_success() {
         return Err(AppError::Custom(format!(
             "WebDAV PROPFIND returned {}",
@@ -464,12 +523,7 @@ pub(crate) async fn list_collection(
         Some(cipher) => cipher.url()?,
         None => remote_url(base_url, remote_path)?,
     };
-    let response = client.request(reqwest::Method::from_bytes(b"PROPFIND").unwrap(), request_url.clone())
-        .timeout(REQUEST_TIMEOUT)
-        .basic_auth(&auth.username, Some(&auth.password))
-        .header("Depth", "1").header("Content-Type", "application/xml")
-        .body(r#"<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>"#)
-        .send().await.map_err(|error| request_error("PROPFIND", error))?;
+    let response = propfind(client, request_url, auth, "1", r#"<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>"#).await?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
         return Ok(None);
     }
@@ -690,12 +744,7 @@ pub async fn test_connection(
     base_url: &str,
     auth: &WebDavAuth,
 ) -> Result<bool, AppError> {
-    let response = client.request(reqwest::Method::from_bytes(b"PROPFIND").unwrap(), remote_url(base_url, "")?)
-        .timeout(REQUEST_TIMEOUT)
-        .basic_auth(&auth.username, Some(&auth.password)).header("Depth", "0")
-        .header("Content-Type", "application/xml")
-        .body(r#"<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>"#)
-        .send().await.map_err(|error| request_error("connection test", error))?;
+    let response = propfind(client, remote_url(base_url, "")?, auth, "0", r#"<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>"#).await?;
     // A login page or a generic HTTP endpoint can return 200. Only a valid
     // Multi-Status describing a collection proves this is a WebDAV folder.
     if response.status() != reqwest::StatusCode::MULTI_STATUS {
@@ -824,6 +873,7 @@ pub(crate) mod test_server {
         pub credentials: Option<(String, String)>,
         /// Raw status and body served instead of the simulated DAV state.
         pub canned: BTreeMap<(String, String), (u16, Vec<u8>)>,
+        pub redirects: BTreeMap<(String, String), String>,
         /// Every request read, recorded before any stall (`requests` records
         /// a request only once it is answered).
         pub received: Vec<(String, String)>,
@@ -878,8 +928,11 @@ pub(crate) mod test_server {
                                     std::thread::sleep(Duration::from_millis(1));
                                 }
                                 let (code, body, etag) = respond(&mut shared.lock().unwrap(), &request);
+                                let location=shared.lock().unwrap().redirects.get(&(request.method.clone(),request.path.clone())).cloned();
+                                let code=if location.is_some(){301}else{code};
+                                let location_header=location.map(|v|format!("Location: {v}\r\n")).unwrap_or_default();
                                 let etag_header = etag.map(|value| format!("ETag: {value}\r\n")).unwrap_or_default();
-                                if write!(stream, "HTTP/1.1 {code} Test\r\nContent-Length: {}\r\n{etag_header}Connection: close\r\n\r\n", body.len()).is_ok() {
+                                if write!(stream, "HTTP/1.1 {code} Test\r\nContent-Length: {}\r\n{etag_header}{location_header}Connection: close\r\n\r\n", body.len()).is_ok() {
                                     let _ = stream.write_all(&body);
                                 }
                             }));
@@ -1326,5 +1379,33 @@ mod tests {
         assert!(result.is_err());
         server.state.lock().unwrap().stall.clear();
         assert!(test_connection(&client, &server.url, &auth).await.unwrap());
+    }
+    #[tokio::test]
+    async fn collection_slash_redirect_is_confined_and_cached() {
+        let server = test_server::DavServer::start();
+        let client = crate::services::sync::webdav_client().unwrap();
+        let auth = WebDavAuth {
+            username: "writer".into(),
+            password: "secret".into(),
+        };
+        let bare = remote_url(&server.url, "").unwrap();
+        server.state.lock().unwrap().redirects.insert(
+            ("PROPFIND".into(), bare.path().into()),
+            format!("{}/", bare.as_str()),
+        );
+        assert!(test_connection(&client, &server.url, &auth).await.unwrap());
+        let before = server.state.lock().unwrap().requests.len();
+        assert!(test_connection(&client, &server.url, &auth).await.unwrap());
+        assert_eq!(server.state.lock().unwrap().requests.len() - before, 1);
+        let other = remote_url(&server.url, "other").unwrap();
+        server.state.lock().unwrap().redirects.insert(
+            ("PROPFIND".into(), other.path().into()),
+            "https://untrusted.invalid/steal/".into(),
+        );
+        let before = server.state.lock().unwrap().requests.len();
+        assert!(list_remote(&client, &server.url, "other", &auth)
+            .await
+            .is_err());
+        assert_eq!(server.state.lock().unwrap().requests.len() - before, 1);
     }
 }

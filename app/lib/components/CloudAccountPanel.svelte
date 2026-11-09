@@ -299,11 +299,6 @@
     announceSyncConfig(dir);
   }
 
-  async function changeInterval(minutes: number) {
-    interval = minutes;
-    if (binding?.linked) await link();
-  }
-
   async function runSync() {
     const dir = projectDir;
     if (!dir || syncing) return;
@@ -547,7 +542,11 @@
         {/if}
         {#if binding.linked && !binding.other_account}
           <p class="text-xs mb-2 hint path" data-testid="cloud-project-sync-path">
+            {#if encryption?.enabled}
+              {t('cloud.encryption.remoteHint')}
+            {:else}
             {t('webdav.directory.syncPath')} <code>{webdavDirectoryUrl(account?.endpoint ?? '', account?.remote_directory ?? '') ?? ''}novelist-sync/&lt;project-id&gt;/</code>
+            {/if}
           </p>
         {/if}
         <div class="actions">
@@ -563,18 +562,7 @@
               {t('cloud.project.link')}
             </button>
           {/if}
-          <label class="interval">
-            <span class="text-xs">{t('cloud.project.interval')}</span>
-            <select
-              value={interval}
-              onchange={(event) => changeInterval(Number(event.currentTarget.value))}
-              disabled={linking}
-            >
-              {#each INTERVALS as minutes (minutes)}
-                <option value={minutes}>{t('cloud.project.minutes', { count: minutes })}</option>
-              {/each}
-            </select>
-          </label>
+          <p class="text-xs hint" data-testid="cloud-realtime-hint">{t('cloud.project.realtime')}</p>
         </div>
 
         {#if syncing}
@@ -704,8 +692,7 @@
   .cloud-form {
     gap: 0.75rem;
   }
-  input,
-  select {
+  input {
     font-size: 0.875rem;
     padding: 0.375rem 0.5rem;
     border-radius: 0.25rem;
@@ -768,14 +755,6 @@
     gap: 0.5rem;
     width: 100%;
   }
-  .interval {
-    display: flex;
-    align-items: center;
-    gap: 0.375rem;
-  }
-  .interval select {
-    width: auto;
-  }
   .badge {
     font-size: 0.75rem;
     padding: 0.125rem 0.5rem;
@@ -820,8 +799,7 @@
   /* Comfortable touch targets on phones and tablets. */
   @media (pointer: coarse) {
     button,
-    input,
-    select {
+    input {
       min-height: 2.75rem;
     }
   }
