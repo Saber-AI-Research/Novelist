@@ -79,16 +79,16 @@ describe('handleCliOpen — folder routing', () => {
     expect(hashes[1]).toContain('project=%2Fwork%2Fnovel-b');
     // Folders never go through the file router.
     expect(h.routeCalls).toHaveLength(0);
-  });
 
-  it('spawns folder windows even with force_new_window=false (folders ignore the flag)', async () => {
+    // Folders ignore the flag: force_new_window=false still spawns a window.
+    h.ctorCalls.length = 0;
     await handleCliOpen(payload({ folders: ['/p'], force_new_window: false }));
     expect(h.ctorCalls).toHaveLength(1);
   });
 });
 
 describe('handleCliOpen — file routing', () => {
-  it('forwards every file to the cross-window router with the right args', async () => {
+  it('forwards every file to the cross-window router with the right args and force flag', async () => {
     await handleCliOpen(
       payload({
         files: [
@@ -102,9 +102,9 @@ describe('handleCliOpen — file routing', () => {
       ['/b.md', 12, 3, false],
     ]);
     expect(h.ctorCalls).toHaveLength(0);
-  });
 
-  it('forwards force_new_window=true so the router skips the bid round', async () => {
+    // force_new_window=true is forwarded so the router skips the bid round.
+    h.routeCalls.length = 0;
     await handleCliOpen(
       payload({
         files: [{ path: '/x/note.md', line: null, col: null }],
@@ -144,20 +144,18 @@ describe('openProjectInThisWindow', () => {
 });
 
 describe('openFileInNewWindow', () => {
-  it('encodes file + line + col into the hash', async () => {
+  it('encodes file + line + col into the hash, omitting null line/col', async () => {
     await openFileInNewWindow('/x/n.md', 7, 2);
     const hash = lastWindowHash() ?? '';
-    expect(hash).toContain('file=%2Fx%2Fn.md');
-    expect(hash).toContain('line=7');
-    expect(hash).toContain('col=2');
-  });
+    expect.soft(hash).toContain('file=%2Fx%2Fn.md');
+    expect.soft(hash).toContain('line=7');
+    expect.soft(hash).toContain('col=2');
 
-  it('omits line/col when null', async () => {
     await openFileInNewWindow('/x/n.md', null, null);
-    const hash = lastWindowHash() ?? '';
-    expect(hash).toContain('file=');
-    expect(hash).not.toContain('line=');
-    expect(hash).not.toContain('col=');
+    const bare = lastWindowHash() ?? '';
+    expect.soft(bare).toContain('file=');
+    expect.soft(bare).not.toContain('line=');
+    expect.soft(bare).not.toContain('col=');
   });
 });
 
@@ -172,34 +170,26 @@ describe('consumeWindowSeed — URL hash parsing', () => {
     });
   }
 
-  it('does nothing when hash is empty', async () => {
-    await withHash('', async () => {
-      const openProject = vi.fn();
-      const openFile = vi.fn();
-      await consumeWindowSeed({ openProject, openFile });
-      expect(openProject).not.toHaveBeenCalled();
-      expect(openFile).not.toHaveBeenCalled();
-    });
-  });
-
-  it('opens project when #project= is present', async () => {
-    await withHash('#project=%2Fwork%2Fp', async () => {
-      const openProject = vi.fn();
-      const openFile = vi.fn(async () => true);
-      await consumeWindowSeed({ openProject, openFile });
-      expect(openProject).toHaveBeenCalledWith('/work/p');
-      expect(openFile).not.toHaveBeenCalled();
-    });
-  });
-
-  it('opens file when #file= is present, with line if provided', async () => {
-    await withHash('#file=%2Fa.md&line=42', async () => {
-      const openProject = vi.fn();
-      const openFile = vi.fn(async () => true);
-      await consumeWindowSeed({ openProject, openFile });
-      expect(openProject).not.toHaveBeenCalled();
-      expect(openFile).toHaveBeenCalledWith('/a.md', 42);
-    });
+  it('dispatches the project or file seed parsed from the hash', async () => {
+    for (const [hash, project, file] of [
+      ['', null, null],
+      ['#project=%2Fwork%2Fp', '/work/p', null],
+      // hash without leading #
+      ['project=%2Fp', '/p', null],
+      ['#file=%2Fa.md&line=42', null, ['/a.md', 42]],
+      // line=abc → null; col=0 ignored (positive only)
+      ['#file=%2Fa.md&line=abc&col=0', null, ['/a.md', null]],
+    ] as const) {
+      await withHash(hash, async () => {
+        const openProject = vi.fn();
+        const openFile = vi.fn(async () => true);
+        await consumeWindowSeed({ openProject, openFile });
+        if (project) expect.soft(openProject, hash).toHaveBeenCalledWith(project);
+        else expect.soft(openProject, hash).not.toHaveBeenCalled();
+        if (file) expect.soft(openFile, hash).toHaveBeenCalledWith(...file);
+        else expect.soft(openFile, hash).not.toHaveBeenCalled();
+      });
+    }
   });
 
   it('clears the hash after dispatching', async () => {
@@ -210,29 +200,6 @@ describe('consumeWindowSeed — URL hash parsing', () => {
         openFile: vi.fn(async () => true),
       });
       expect(replaceSpy).toHaveBeenCalled();
-    });
-  });
-
-  it('treats non-numeric or zero line/col as null', async () => {
-    await withHash('#file=%2Fa.md&line=abc&col=0', async () => {
-      const openFile = vi.fn(async () => true);
-      await consumeWindowSeed({
-        openProject: vi.fn(),
-        openFile,
-      });
-      // line=abc → null; col=0 ignored (positive only)
-      expect(openFile).toHaveBeenCalledWith('/a.md', null);
-    });
-  });
-
-  it('handles hash without leading #', async () => {
-    await withHash('project=%2Fp', async () => {
-      const openProject = vi.fn();
-      await consumeWindowSeed({
-        openProject,
-        openFile: vi.fn(async () => true),
-      });
-      expect(openProject).toHaveBeenCalledWith('/p');
     });
   });
 });

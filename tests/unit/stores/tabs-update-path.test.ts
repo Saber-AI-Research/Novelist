@@ -7,21 +7,19 @@ describe('tabsStore.updatePath', () => {
     tabsStore.closeAll();
   });
 
-  it('updates filePath and fileName on a single tab', () => {
-    tabsStore.openTab('/proj/Untitled 1.md', '');
-    const id = tabsStore.activeTabId!;
-    tabsStore.updatePath('/proj/Untitled 1.md', '/proj/开篇.md');
-    const tab = tabsStore.tabs.find(t => t.id === id);
-    expect(tab?.filePath).toBe('/proj/开篇.md');
-    expect(tab?.fileName).toBe('开篇.md');
-  });
-
-  it('derives the fileName from Windows paths', () => {
-    tabsStore.openTab('C:\\proj\\Untitled 1.md', '');
-    const id = tabsStore.activeTabId!;
-    tabsStore.updatePath('C:\\proj\\Untitled 1.md', 'C:\\proj\\开篇.md');
-    const tab = tabsStore.tabs.find(t => t.id === id);
-    expect(tab?.fileName).toBe('开篇.md');
+  it('updates filePath and derives fileName on a single tab for POSIX and Windows paths', () => {
+    for (const [from, to] of [
+      ['/proj/Untitled 1.md', '/proj/开篇.md'],
+      ['C:\\proj\\Untitled 1.md', 'C:\\proj\\开篇.md'],
+    ]) {
+      tabsStore.closeAll();
+      tabsStore.openTab(from, '');
+      const id = tabsStore.activeTabId!;
+      tabsStore.updatePath(from, to);
+      const tab = tabsStore.tabs.find(t => t.id === id);
+      expect.soft(tab?.filePath, to).toBe(to);
+      expect.soft(tab?.fileName, to).toBe('开篇.md');
+    }
   });
 
   it('updates ALL panes when same file open in split view', () => {

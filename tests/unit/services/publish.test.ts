@@ -128,7 +128,7 @@ vi.mock('$lib/ipc/commands', () => {
   };
 });
 
-beforeEach(() => {
+function resetPublishMocks() {
   calls.length = 0;
   mockSettings.channels = [];
   mockBytes.clear();
@@ -137,21 +137,20 @@ beforeEach(() => {
   verifyState.selfHostedError = null;
   verifyState.wordpressComError = null;
   uploadState.failingPlatform = null;
-});
+}
+
+beforeEach(resetPublishMocks);
 
 describe('stripFrontMatter', () => {
-  it('removes leading YAML front-matter block', async () => {
+  it('removes a leading YAML front-matter block (LF or CRLF) and passes other text through', async () => {
     const { stripFrontMatter } = await import('$lib/services/publish');
-    const out = stripFrontMatter('---\ntitle: x\ntags: [a, b]\n---\n# Heading\n\nBody.');
-    expect(out).toBe('# Heading\n\nBody.');
-  });
-  it('passes through unchanged when no front-matter', async () => {
-    const { stripFrontMatter } = await import('$lib/services/publish');
-    expect(stripFrontMatter('# Heading\n')).toBe('# Heading\n');
-  });
-  it('handles CRLF line endings', async () => {
-    const { stripFrontMatter } = await import('$lib/services/publish');
-    expect(stripFrontMatter('---\r\ntitle: x\r\n---\r\nbody')).toBe('body');
+    for (const [md, expected] of [
+      ['---\ntitle: x\ntags: [a, b]\n---\n# Heading\n\nBody.', '# Heading\n\nBody.'],
+      ['---\r\ntitle: x\r\n---\r\nbody', 'body'],
+      ['# Heading\n', '# Heading\n'],
+    ]) {
+      expect.soft(stripFrontMatter(md), JSON.stringify(md)).toBe(expected);
+    }
   });
 });
 
@@ -176,19 +175,17 @@ describe('rewriteBodyWithUrlMap', () => {
 });
 
 describe('stripLeadingTitleHeading', () => {
-  it('drops a leading ATX H1 and the blank lines after it', async () => {
+  it('drops a leading ATX or setext H1 and the blank lines after it', async () => {
     const { stripLeadingTitleHeading } = await import('$lib/services/publish');
-    expect(stripLeadingTitleHeading('# 第一章 序幕\n\n正文第一段。\n')).toBe('正文第一段。\n');
-  });
-
-  it('skips leading blank lines and handles CRLF and closing hashes', async () => {
-    const { stripLeadingTitleHeading } = await import('$lib/services/publish');
-    expect(stripLeadingTitleHeading('\r\n# Title #\r\n\r\nBody')).toBe('Body');
-  });
-
-  it('drops a leading setext H1', async () => {
-    const { stripLeadingTitleHeading } = await import('$lib/services/publish');
-    expect(stripLeadingTitleHeading('标题\n===\n\n正文')).toBe('正文');
+    for (const [md, expected] of [
+      ['# 第一章 序幕\n\n正文第一段。\n', '正文第一段。\n'],
+      // skips leading blank lines and handles CRLF and closing hashes
+      ['\r\n# Title #\r\n\r\nBody', 'Body'],
+      // setext H1
+      ['标题\n===\n\n正文', '正文'],
+    ]) {
+      expect.soft(stripLeadingTitleHeading(md), JSON.stringify(md)).toBe(expected);
+    }
   });
 
   it('keeps bodies that do not start with an H1', async () => {
@@ -237,19 +234,22 @@ describe('dispatchPublish', () => {
     expect((pub!.args[0] as { body: string }).body).toBe('<html>hello</html>');
   });
 
-  it.each([
-    ['ghost', { id: 'g', name: 'Ghost', platform: 'ghost', admin_url: 'x', api_key: 'a:b' }],
-    ['wordpress_self_hosted', { id: 'w', name: 'WP', platform: 'wordpress_self_hosted', site_url: 'https://wp.example.com', username: 'u', app_password: 'p' }],
-  ])('does not render the title H1 into the %s body (title field carries it)', async (_platform, channel) => {
-    mockSettings.channels = [channel];
-    const { dispatchPublish } = await import('$lib/services/publish');
-    await dispatchPublish(
-      channel as never,
-      { title: '第一章 序幕', tags: [], status: 'draft' },
-      { dir: '/p', text: '---\ntags: [a]\n---\n# 第一章 序幕\n\n正文。\n\n# 第二节\n' },
-    );
-    const conv = calls.find(c => c.name === 'convertMarkdownToHtml');
-    expect(conv!.args[0]).toBe('正文。\n\n# 第二节\n');
+  it('does not render the title H1 into Ghost or self-hosted WordPress bodies (title field carries it)', async () => {
+    for (const [platform, channel] of [
+      ['ghost', { id: 'g', name: 'Ghost', platform: 'ghost', admin_url: 'x', api_key: 'a:b' }],
+      ['wordpress_self_hosted', { id: 'w', name: 'WP', platform: 'wordpress_self_hosted', site_url: 'https://wp.example.com', username: 'u', app_password: 'p' }],
+    ] as const) {
+      resetPublishMocks();
+      mockSettings.channels = [channel];
+      const { dispatchPublish } = await import('$lib/services/publish');
+      await dispatchPublish(
+        channel as never,
+        { title: '第一章 序幕', tags: [], status: 'draft' },
+        { dir: '/p', text: '---\ntags: [a]\n---\n# 第一章 序幕\n\n正文。\n\n# 第二节\n' },
+      );
+      const conv = calls.find(c => c.name === 'convertMarkdownToHtml');
+      expect.soft(conv!.args[0], platform).toBe('正文。\n\n# 第二节\n');
+    }
   });
 
   it('keeps the H1 in Medium content, where it is the only displayed title', async () => {
@@ -304,14 +304,14 @@ describe('dispatchPublish', () => {
     ]);
   });
 
-  it.each(['../outside-sentinel.png', '/private/outside-sentinel.png'])(
-    'does not upload when Rust rejects unsafe reference %s',
-    async (reference) => {
+  it('does not upload when Rust rejects an unsafe reference', async () => {
+    for (const reference of ['../outside-sentinel.png', '/private/outside-sentinel.png']) {
+      resetPublishMocks();
       mockSettings.channels = [
         { id: 'g', name: 'Ghost', platform: 'ghost', admin_url: 'x', api_key: 'a:b' },
       ];
       const { dispatchPublish } = await import('$lib/services/publish');
-      await expect(
+      await expect.soft(
         dispatchPublish(
           mockSettings.channels[0] as never,
           { title: 'Unsafe', tags: [], status: 'draft' },
@@ -322,14 +322,15 @@ describe('dispatchPublish', () => {
             text: `![](${reference})`,
           },
         ),
+        reference,
       ).rejects.toThrow(/unsafe_image/);
-      expect(calls.find(call => call.name === 'readImageBytes')?.args).toEqual([
+      expect.soft(calls.find(call => call.name === 'readImageBytes')?.args, reference).toEqual([
         '/project/chapters',
         reference,
       ]);
-      expect(calls.filter(call => call.name.startsWith('uploadPostImage_'))).toHaveLength(0);
-    },
-  );
+      expect.soft(calls.filter(call => call.name.startsWith('uploadPostImage_')), reference).toHaveLength(0);
+    }
+  });
 
   it('cover image upload sets feature_image_url and (WP) featured_media_id', async () => {
     mockSettings.channels = [
@@ -484,274 +485,278 @@ describe('dispatchPublish', () => {
     ]);
   });
 
-  it.each([
-    ['conflict', JSON.stringify({
-      kind: 'update_conflict',
-      data: {
-        provider: 'wordpress',
-        remote_id: '42',
-        actual: {
+  it('stops a tracked WordPress conflict, not-found, or auth failure before all upload and publish side effects', async () => {
+    for (const [failureCase, error] of [
+      ['conflict', JSON.stringify({
+        kind: 'update_conflict',
+        data: {
           provider: 'wordpress',
-          modified: 'newer',
-          modified_gmt: null,
-        },
-      },
-    })],
-    ['not found', JSON.stringify({
-      kind: 'remote_not_found',
-      data: { provider: 'wordpress', remote_id: '42' },
-    })],
-    ['auth failure', JSON.stringify({
-      kind: 'auth',
-      data: 'authentication rejected',
-    })],
-  ])('stops a tracked WordPress %s before all upload and publish side effects', async (_case, error) => {
-    const channel = {
-      id: 'wp',
-      name: 'WP',
-      platform: 'wordpress_self_hosted',
-      site_url: 'https://wordpress.example.com',
-      username: 'u',
-      app_password: 'p',
-    };
-    mockBytes.set('/project/inside.png', [1, 2, 3]);
-    verifyState.selfHostedError = error;
-    const { dispatchPublish, PublishCommandError } = await import('$lib/services/publish');
-
-    await expect(dispatchPublish(
-      channel as never,
-      {
-        title: 'Guarded',
-        tags: [],
-        status: 'draft',
-        coverImage: {
-          bytes: new Uint8Array([4, 5, 6]),
-          filename: 'cover.png',
-          mime: 'image/png',
-        },
-      },
-      {
-        dir: '/project',
-        projectDir: '/project',
-        filePath: '/project/chapter.md',
-        text: '![](./inside.png)',
-      },
-      {
-        remote: {
-          post_id: '42',
-          provider_revision: {
+          remote_id: '42',
+          actual: {
             provider: 'wordpress',
-            modified: 'old',
+            modified: 'newer',
             modified_gmt: null,
           },
-          capability: { kind: 'updatable' },
         },
-        intent: { kind: 'default' },
-      },
-    )).rejects.toBeInstanceOf(PublishCommandError);
+      })],
+      ['not found', JSON.stringify({
+        kind: 'remote_not_found',
+        data: { provider: 'wordpress', remote_id: '42' },
+      })],
+      ['auth failure', JSON.stringify({
+        kind: 'auth',
+        data: 'authentication rejected',
+      })],
+    ]) {
+      resetPublishMocks();
+      const channel = {
+        id: 'wp',
+        name: 'WP',
+        platform: 'wordpress_self_hosted',
+        site_url: 'https://wordpress.example.com',
+        username: 'u',
+        app_password: 'p',
+      };
+      mockBytes.set('/project/inside.png', [1, 2, 3]);
+      verifyState.selfHostedError = error;
+      const { dispatchPublish, PublishCommandError } = await import('$lib/services/publish');
 
-    expect(calls.map(call => call.name)).toEqual(['verifyUpdate_wordpress_self_hosted']);
-    expect(calls.filter(call => call.name === 'readImageBytes')).toHaveLength(0);
-    expect(calls.filter(call => call.name.startsWith('uploadPostImage_'))).toHaveLength(0);
-    expect(calls.filter(call => call.name.startsWith('publish_'))).toHaveLength(0);
-    expect(calls.filter(call => call.name === 'persistPublishResult')).toHaveLength(0);
+      await expect.soft(dispatchPublish(
+        channel as never,
+        {
+          title: 'Guarded',
+          tags: [],
+          status: 'draft',
+          coverImage: {
+            bytes: new Uint8Array([4, 5, 6]),
+            filename: 'cover.png',
+            mime: 'image/png',
+          },
+        },
+        {
+          dir: '/project',
+          projectDir: '/project',
+          filePath: '/project/chapter.md',
+          text: '![](./inside.png)',
+        },
+        {
+          remote: {
+            post_id: '42',
+            provider_revision: {
+              provider: 'wordpress',
+              modified: 'old',
+              modified_gmt: null,
+            },
+            capability: { kind: 'updatable' },
+          },
+          intent: { kind: 'default' },
+        },
+      ), failureCase).rejects.toBeInstanceOf(PublishCommandError);
+
+      expect.soft(calls.map(call => call.name), failureCase).toEqual(['verifyUpdate_wordpress_self_hosted']);
+      expect.soft(calls.filter(call => call.name === 'readImageBytes'), failureCase).toHaveLength(0);
+      expect.soft(calls.filter(call => call.name.startsWith('uploadPostImage_')), failureCase).toHaveLength(0);
+      expect.soft(calls.filter(call => call.name.startsWith('publish_')), failureCase).toHaveLength(0);
+      expect.soft(calls.filter(call => call.name === 'persistPublishResult'), failureCase).toHaveLength(0);
+    }
   });
 
-  it.each([
-    ['conflict', JSON.stringify({
-      kind: 'update_conflict',
-      data: {
-        provider: 'wordpress_com',
-        remote_id: '7',
-        actual: {
-          provider: 'wordpress',
-          modified: 'newer',
-          modified_gmt: null,
-        },
-      },
-    })],
-    ['not found', JSON.stringify({
-      kind: 'remote_not_found',
-      data: { provider: 'wordpress_com', remote_id: '7' },
-    })],
-    ['auth failure', JSON.stringify({
-      kind: 'auth',
-      data: 'authentication rejected',
-    })],
-  ])('stops a tracked WordPress.com %s before all upload and publish side effects', async (_case, error) => {
-    const channel = {
-      id: 'wp-com',
-      name: 'WP.com',
-      platform: 'wordpress_com',
-      site_id_or_domain: 'novel.wordpress.com',
-      access_token: 'token',
-    };
-    verifyState.wordpressComError = error;
-    const { dispatchPublish, PublishCommandError } = await import('$lib/services/publish');
-
-    await expect(dispatchPublish(
-      channel as never,
-      {
-        title: 'Guarded',
-        tags: [],
-        status: 'draft',
-        coverImage: {
-          bytes: new Uint8Array([4, 5, 6]),
-          filename: 'cover.png',
-          mime: 'image/png',
-        },
-      },
-      {
-        dir: '/project',
-        projectDir: '/project',
-        filePath: '/project/chapter.md',
-        text: 'body',
-      },
-      {
-        remote: {
-          post_id: '7',
-          provider_revision: {
+  it('stops a tracked WordPress.com conflict, not-found, or auth failure before all upload and publish side effects', async () => {
+    for (const [failureCase, error] of [
+      ['conflict', JSON.stringify({
+        kind: 'update_conflict',
+        data: {
+          provider: 'wordpress_com',
+          remote_id: '7',
+          actual: {
             provider: 'wordpress',
-            modified: 'old',
+            modified: 'newer',
             modified_gmt: null,
           },
-          capability: { kind: 'updatable' },
         },
-        intent: { kind: 'default' },
-      },
-    )).rejects.toBeInstanceOf(PublishCommandError);
+      })],
+      ['not found', JSON.stringify({
+        kind: 'remote_not_found',
+        data: { provider: 'wordpress_com', remote_id: '7' },
+      })],
+      ['auth failure', JSON.stringify({
+        kind: 'auth',
+        data: 'authentication rejected',
+      })],
+    ]) {
+      resetPublishMocks();
+      const channel = {
+        id: 'wp-com',
+        name: 'WP.com',
+        platform: 'wordpress_com',
+        site_id_or_domain: 'novel.wordpress.com',
+        access_token: 'token',
+      };
+      verifyState.wordpressComError = error;
+      const { dispatchPublish, PublishCommandError } = await import('$lib/services/publish');
 
-    expect(calls.map(call => call.name)).toEqual(['verifyUpdate_wordpress_com']);
-    expect(calls.filter(call => call.name.startsWith('uploadPostImage_'))).toHaveLength(0);
-    expect(calls.filter(call => call.name.startsWith('publish_'))).toHaveLength(0);
-    expect(calls.filter(call => call.name === 'persistPublishResult')).toHaveLength(0);
+      await expect.soft(dispatchPublish(
+        channel as never,
+        {
+          title: 'Guarded',
+          tags: [],
+          status: 'draft',
+          coverImage: {
+            bytes: new Uint8Array([4, 5, 6]),
+            filename: 'cover.png',
+            mime: 'image/png',
+          },
+        },
+        {
+          dir: '/project',
+          projectDir: '/project',
+          filePath: '/project/chapter.md',
+          text: 'body',
+        },
+        {
+          remote: {
+            post_id: '7',
+            provider_revision: {
+              provider: 'wordpress',
+              modified: 'old',
+              modified_gmt: null,
+            },
+            capability: { kind: 'updatable' },
+          },
+          intent: { kind: 'default' },
+        },
+      ), failureCase).rejects.toBeInstanceOf(PublishCommandError);
+
+      expect.soft(calls.map(call => call.name), failureCase).toEqual(['verifyUpdate_wordpress_com']);
+      expect.soft(calls.filter(call => call.name.startsWith('uploadPostImage_')), failureCase).toHaveLength(0);
+      expect.soft(calls.filter(call => call.name.startsWith('publish_')), failureCase).toHaveLength(0);
+      expect.soft(calls.filter(call => call.name === 'persistPublishResult'), failureCase).toHaveLength(0);
+    }
   });
 
-  it.each([
-    ['wordpress_self_hosted', 'wp', 'uploadPostImage_wordpress_self_hosted'],
-    ['wordpress_com', 'wp-com', 'uploadPostImage_wordpress_com'],
-  ] as const)('stops tracked %s after a body-image upload failure without publish or persistence', async (
-    platform,
-    channelId,
-    uploadCall,
-  ) => {
-    const channel = platform === 'wordpress_self_hosted'
-      ? {
-          id: channelId,
-          name: 'WP',
-          platform,
-          site_url: 'https://wordpress.example.com',
-          username: 'u',
-          app_password: 'p',
-        }
-      : {
-          id: channelId,
-          name: 'WP.com',
-          platform,
-          site_id_or_domain: 'novel.wordpress.com',
-          access_token: 'token',
-        };
-    mockBytes.set('/project/inside.png', [1, 2, 3]);
-    uploadState.failingPlatform = platform;
-    const { dispatchPublish } = await import('$lib/services/publish');
+  it('stops tracked WordPress targets after a body-image upload failure without publish or persistence', async () => {
+    for (const [platform, channelId, uploadCall] of [
+      ['wordpress_self_hosted', 'wp', 'uploadPostImage_wordpress_self_hosted'],
+      ['wordpress_com', 'wp-com', 'uploadPostImage_wordpress_com'],
+    ] as const) {
+      resetPublishMocks();
+      const channel = platform === 'wordpress_self_hosted'
+        ? {
+            id: channelId,
+            name: 'WP',
+            platform,
+            site_url: 'https://wordpress.example.com',
+            username: 'u',
+            app_password: 'p',
+          }
+        : {
+            id: channelId,
+            name: 'WP.com',
+            platform,
+            site_id_or_domain: 'novel.wordpress.com',
+            access_token: 'token',
+          };
+      mockBytes.set('/project/inside.png', [1, 2, 3]);
+      uploadState.failingPlatform = platform;
+      const { dispatchPublish } = await import('$lib/services/publish');
 
-    await expect(dispatchPublish(
-      channel as never,
-      { title: 'Guarded', tags: [], status: 'draft' },
-      {
-        dir: '/project',
-        projectDir: '/project',
-        filePath: '/project/chapter.md',
-        text: '![](./inside.png)',
-      },
-      {
-        remote: {
-          post_id: platform === 'wordpress_self_hosted' ? '42' : '7',
-          provider_revision: {
-            provider: 'wordpress',
-            modified: 'old',
-            modified_gmt: null,
-          },
-          capability: { kind: 'updatable' },
+      await expect.soft(dispatchPublish(
+        channel as never,
+        { title: 'Guarded', tags: [], status: 'draft' },
+        {
+          dir: '/project',
+          projectDir: '/project',
+          filePath: '/project/chapter.md',
+          text: '![](./inside.png)',
         },
-        intent: { kind: 'default' },
-      },
-    )).rejects.toThrow(/Image upload failed.*inside\.png.*media upload rejected/);
+        {
+          remote: {
+            post_id: platform === 'wordpress_self_hosted' ? '42' : '7',
+            provider_revision: {
+              provider: 'wordpress',
+              modified: 'old',
+              modified_gmt: null,
+            },
+            capability: { kind: 'updatable' },
+          },
+          intent: { kind: 'default' },
+        },
+      ), platform).rejects.toThrow(/Image upload failed.*inside\.png.*media upload rejected/);
 
-    expect(calls.map(call => call.name)).toEqual([
-      `verifyUpdate_${platform}`,
-      'readImageBytes',
-      uploadCall,
-    ]);
-    expect(calls.filter(call => call.name.startsWith('publish_'))).toHaveLength(0);
-    expect(calls.filter(call => call.name === 'persistPublishResult')).toHaveLength(0);
+      expect.soft(calls.map(call => call.name), platform).toEqual([
+        `verifyUpdate_${platform}`,
+        'readImageBytes',
+        uploadCall,
+      ]);
+      expect.soft(calls.filter(call => call.name.startsWith('publish_')), platform).toHaveLength(0);
+      expect.soft(calls.filter(call => call.name === 'persistPublishResult'), platform).toHaveLength(0);
+    }
   });
 
-  it.each([
-    ['wordpress_self_hosted', 'wp', 'uploadPostImage_wordpress_self_hosted'],
-    ['wordpress_com', 'wp-com', 'uploadPostImage_wordpress_com'],
-  ] as const)('stops tracked %s after a cover upload failure without publish or persistence', async (
-    platform,
-    channelId,
-    uploadCall,
-  ) => {
-    const channel = platform === 'wordpress_self_hosted'
-      ? {
-          id: channelId,
-          name: 'WP',
-          platform,
-          site_url: 'https://wordpress.example.com',
-          username: 'u',
-          app_password: 'p',
-        }
-      : {
-          id: channelId,
-          name: 'WP.com',
-          platform,
-          site_id_or_domain: 'novel.wordpress.com',
-          access_token: 'token',
-        };
-    uploadState.failingPlatform = platform;
-    const { dispatchPublish } = await import('$lib/services/publish');
+  it('stops tracked WordPress targets after a cover upload failure without publish or persistence', async () => {
+    for (const [platform, channelId, uploadCall] of [
+      ['wordpress_self_hosted', 'wp', 'uploadPostImage_wordpress_self_hosted'],
+      ['wordpress_com', 'wp-com', 'uploadPostImage_wordpress_com'],
+    ] as const) {
+      resetPublishMocks();
+      const channel = platform === 'wordpress_self_hosted'
+        ? {
+            id: channelId,
+            name: 'WP',
+            platform,
+            site_url: 'https://wordpress.example.com',
+            username: 'u',
+            app_password: 'p',
+          }
+        : {
+            id: channelId,
+            name: 'WP.com',
+            platform,
+            site_id_or_domain: 'novel.wordpress.com',
+            access_token: 'token',
+          };
+      uploadState.failingPlatform = platform;
+      const { dispatchPublish } = await import('$lib/services/publish');
 
-    await expect(dispatchPublish(
-      channel as never,
-      {
-        title: 'Guarded',
-        tags: [],
-        status: 'draft',
-        coverImage: {
-          bytes: new Uint8Array([4, 5, 6]),
-          filename: '封面.png',
-          mime: 'image/png',
-        },
-      },
-      {
-        dir: '/project',
-        projectDir: '/project',
-        filePath: '/project/chapter.md',
-        text: 'body',
-      },
-      {
-        remote: {
-          post_id: platform === 'wordpress_self_hosted' ? '42' : '7',
-          provider_revision: {
-            provider: 'wordpress',
-            modified: 'old',
-            modified_gmt: null,
+      await expect.soft(dispatchPublish(
+        channel as never,
+        {
+          title: 'Guarded',
+          tags: [],
+          status: 'draft',
+          coverImage: {
+            bytes: new Uint8Array([4, 5, 6]),
+            filename: '封面.png',
+            mime: 'image/png',
           },
-          capability: { kind: 'updatable' },
         },
-        intent: { kind: 'default' },
-      },
-    )).rejects.toBeInstanceOf(Error);
+        {
+          dir: '/project',
+          projectDir: '/project',
+          filePath: '/project/chapter.md',
+          text: 'body',
+        },
+        {
+          remote: {
+            post_id: platform === 'wordpress_self_hosted' ? '42' : '7',
+            provider_revision: {
+              provider: 'wordpress',
+              modified: 'old',
+              modified_gmt: null,
+            },
+            capability: { kind: 'updatable' },
+          },
+          intent: { kind: 'default' },
+        },
+      ), platform).rejects.toBeInstanceOf(Error);
 
-    expect(calls.map(call => call.name)).toEqual([
-      `verifyUpdate_${platform}`,
-      uploadCall,
-    ]);
-    expect(calls.filter(call => call.name.startsWith('publish_'))).toHaveLength(0);
-    expect(calls.filter(call => call.name === 'persistPublishResult')).toHaveLength(0);
+      expect.soft(calls.map(call => call.name), platform).toEqual([
+        `verifyUpdate_${platform}`,
+        uploadCall,
+      ]);
+      expect.soft(calls.filter(call => call.name.startsWith('publish_')), platform).toHaveLength(0);
+      expect.soft(calls.filter(call => call.name === 'persistPublishResult'), platform).toHaveLength(0);
+    }
   });
 
   it('retries verification after conflict and uploads a changed cover exactly once', async () => {

@@ -57,7 +57,7 @@ describe('[contract] wireMenuEvents', () => {
     expect(hoisted.listeners.has('menu-command')).toBe(true);
   });
 
-  it('dispatches the payload command ID through commandRegistry.execute as a menu source', async () => {
+  it('dispatches every payload command ID, known or unknown, through commandRegistry.execute as a menu source', async () => {
     const { wireMenuEvents } = await import('$lib/composables/menu-events.svelte');
     wireMenuEvents({ onOpenRecent });
     await Promise.resolve();
@@ -66,11 +66,17 @@ describe('[contract] wireMenuEvents', () => {
     handler({ payload: 'new-file' });
     handler({ payload: 'open-settings' });
     handler({ payload: 'toggle-zen' });
+    // Unknown IDs pass through unchanged. The bridge must not filter —
+    // commandRegistry.execute is a no-op for unknown IDs (tested in
+    // stores/commands.test), and we don't want to centralise "known
+    // commands" in a second place.
+    handler({ payload: 'does-not-exist' });
 
-    expect(hoisted.execute).toHaveBeenCalledTimes(3);
+    expect(hoisted.execute).toHaveBeenCalledTimes(4);
     expect(hoisted.execute).toHaveBeenNthCalledWith(1, 'new-file', 'menu');
     expect(hoisted.execute).toHaveBeenNthCalledWith(2, 'open-settings', 'menu');
     expect(hoisted.execute).toHaveBeenNthCalledWith(3, 'toggle-zen', 'menu');
+    expect(hoisted.execute).toHaveBeenNthCalledWith(4, 'does-not-exist', 'menu');
     expect(onOpenRecent).not.toHaveBeenCalled();
   });
 
@@ -83,20 +89,6 @@ describe('[contract] wireMenuEvents', () => {
 
     teardown();
     expect(hoisted.unlisten).toHaveBeenCalledOnce();
-  });
-
-  it('unknown command IDs pass through unchanged (registry.execute is tolerant)', async () => {
-    const { wireMenuEvents } = await import('$lib/composables/menu-events.svelte');
-    wireMenuEvents({ onOpenRecent });
-    await Promise.resolve();
-
-    const handler = hoisted.listeners.get('menu-command')!;
-    handler({ payload: 'does-not-exist' });
-
-    // The bridge must not filter — commandRegistry.execute is a no-op
-    // for unknown IDs (tested in stores/commands.test), and we don't
-    // want to centralise "known commands" in a second place.
-    expect(hoisted.execute).toHaveBeenCalledWith('does-not-exist', 'menu');
   });
 
   it('routes `open-recent:<path>` IDs to ctx.onOpenRecent, bypassing registry', async () => {
