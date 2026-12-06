@@ -71,9 +71,13 @@ pub struct SyncStatus {
 /// Per-file common content established only by a successful transfer or equality.
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct SyncState {
-    /// Once set, losing the encryption policy must never downgrade this project.
+    /// Once set, losing the encryption policy must never downgrade this project
+    /// in `encryption_required_for`.
     #[serde(default)]
     pub encryption_required: bool,
+    /// Scope (`encryption_scope`: folder URL and user) that synced encrypted.
+    #[serde(default)]
+    pub encryption_required_for: Option<String>,
     pub last_sync_iso: Option<String>,
     /// Map of relative path -> last known modification time (as seconds since epoch)
     pub file_mod_times: HashMap<String, u64>,
@@ -262,7 +266,7 @@ fn publish_identity(parent: &Dir, bytes: &[u8], replace: bool) -> Result<(), App
 /// Get the sync data directory for a project: ~/.novelist/sync/{key-hash}/,
 /// keyed by the project storage key (path on desktop, library-relative path
 /// on mobile, so iOS app-container relocation keeps config and baselines).
-fn sync_dir_for_project(project_dir: &str) -> Result<PathBuf, AppError> {
+pub(crate) fn sync_dir_for_project(project_dir: &str) -> Result<PathBuf, AppError> {
     let key = crate::services::portable::project_storage_key(project_dir);
     let hash = blake3::hash(key.as_bytes()).to_hex();
     let dir = data_root().join("sync").join(&hash[..16]);
@@ -297,7 +301,33 @@ pub fn read_sync_config(project_dir: &str) -> Result<SyncConfig, AppError> {
     if directory != config.remote_directory {
         config.remote_directory = directory.to_owned();
     }
-    if config.enabled && read_sync_state(project_dir)?.encryption_required {
+    Ok(config)
+}
+
+/// The WebDAV folder and account an encryption requirement applies to.
+fn encryption_scope(config: &SyncConfig) -> Result<String, AppError> {
+    let endpoint = webdav::application_url(&config.webdav_url, &config.remote_directory)?;
+    Ok(format!("{endpoint}\n{}", config.username))
+}
+
+/// The sync config for a transfer. A project that once synced encrypted to
+/// this folder and account never falls back to plaintext there: a missing
+/// policy stops every transfer. Settings, disabling and unlinking read the
+/// config with `read_sync_config`, so such a project can still be changed,
+/// turned off, or pointed elsewhere.
+pub(crate) fn read_transfer_config(project_dir: &str) -> Result<SyncConfig, AppError> {
+    let config = read_sync_config(project_dir)?;
+    if !config.enabled {
+        return Ok(config);
+    }
+    let state = read_sync_state(project_dir)?;
+    // A requirement recorded before scopes were kept applies to any scope.
+    let applies = state.encryption_required
+        && state
+            .encryption_required_for
+            .as_deref()
+            .is_none_or(|scope| encryption_scope(&config).is_ok_and(|current| current == scope));
+    if applies {
         let endpoint = webdav::application_url(&config.webdav_url, &config.remote_directory)?;
         if crate::services::project_encryption::binding_id(&endpoint, &config.username)?.is_none() {
             return Err(AppError::Custom("This project requires end-to-end encryption; restore its encryption key and policy before syncing".into()));
@@ -385,6 +415,10 @@ impl SyncData {
         for name in ["config.json", "sync-state.json"] {
             std::fs::rename(self.0.join(name), to.join(name))?;
         }
+        // Merge bases are an optimization: losing them only disables merging.
+        let bases = to.join(MERGE_BASES_DIR);
+        let _ = std::fs::remove_dir_all(&bases);
+        let _ = std::fs::rename(self.0.join(MERGE_BASES_DIR), &bases);
         self.discard()
     }
 
@@ -577,6 +611,11 @@ fn collect_local_files(root: &Dir) -> Result<(BTreeSet<String>, Vec<String>), Ap
     Ok((files, skipped))
 }
 
+/// Folder listings requested at once during discovery. Kept low: consumer
+/// WebDAV hosts (TeraCloud/InfiniCLOUD) throttle bursts of parallel PROPFINDs
+/// by stalling them, and one stalled listing fails the whole discovery.
+const DISCOVERY_CONCURRENCY: usize = 4;
+
 /// Remote content files with the strong ETag each listing entry reported.
 async fn collect_remote_files(
     client: &Client,
@@ -589,7 +628,7 @@ async fn collect_remote_files(
     let mut visited = HashSet::new();
     while !pending.is_empty() {
         let mut batch = Vec::new();
-        while batch.len() < 8 {
+        while batch.len() < DISCOVERY_CONCURRENCY {
             let Some(prefix) = pending.pop() else {
                 break;
             };
@@ -843,6 +882,12 @@ fn optional_local(root: &Dir, relative: &str) -> Result<Option<Vec<u8>>, AppErro
     }
 }
 
+const LOCAL_FILE_CHANGED_MESSAGE: &str = "Local file changed while syncing";
+
+fn is_local_file_changed(error: &AppError) -> bool {
+    matches!(error, AppError::Custom(message) if message == LOCAL_FILE_CHANGED_MESSAGE)
+}
+
 fn assert_local_unchanged(
     root: &Dir,
     relative: &str,
@@ -850,9 +895,12 @@ fn assert_local_unchanged(
 ) -> Result<(), AppError> {
     let actual = optional_local(root, relative)?.as_deref().map(hash);
     if actual.as_deref() != expected {
-        return Err(AppError::Custom(
-            "Conflict: local file changed during transfer".into(),
-        ));
+        let message = if relative == LOCAL_IDENTITY_PATH {
+            "Sync project identity changed during sync"
+        } else {
+            LOCAL_FILE_CHANGED_MESSAGE
+        };
+        return Err(AppError::Custom(message.into()));
     }
     Ok(())
 }
@@ -1157,8 +1205,153 @@ enum Transfer {
     Downloaded,
     DeletedRemote,
     DeletedLocal,
+    /// Both sides edited different parts of a text file since the common
+    /// version; the merged text was written to both sides.
+    Merged,
     /// Both sides changed since the common version; neither was touched.
     Conflict,
+}
+
+/// Folder (inside the project's app-data sync directory) that keeps the text
+/// of each file's common version, so two edits made since then can be merged.
+const MERGE_BASES_DIR: &str = "bases";
+/// Larger text files are not kept as merge bases; they still sync normally.
+const MAX_MERGE_BASE_BYTES: usize = 4 * 1024 * 1024;
+
+/// Prose files that may be merged line by line when both devices edited them.
+/// Structured files (JSON, canvas, kanban, settings) are never merged.
+fn mergeable_text(relative: &str) -> bool {
+    let lower = relative.to_ascii_lowercase();
+    [".md", ".markdown", ".txt"]
+        .iter()
+        .any(|extension| lower.ends_with(extension))
+}
+
+fn merge_base_path(sync_dir: &Path, relative: &str) -> PathBuf {
+    sync_dir
+        .join(MERGE_BASES_DIR)
+        .join(&blake3::hash(relative.as_bytes()).to_hex()[..32])
+}
+
+/// Keep `bytes` as the merge base of `relative` once they became the common
+/// version. Best effort: a missing or stale base only disables merging,
+/// because `load_merge_base` verifies it against the baseline hash.
+/// `changed`: the common version differs from the previous baseline, so an
+/// existing base file is stale and must be replaced.
+fn mergeable_sidecar_or_text(relative: &str) -> bool {
+    mergeable_text(relative) || crate::services::file_tree_meta::is_crdt_json_sidecar(relative)
+}
+
+fn remember_merge_base(sync_dir: &Path, relative: &str, bytes: &[u8], changed: bool) {
+    if !mergeable_sidecar_or_text(relative) || bytes.len() > MAX_MERGE_BASE_BYTES {
+        return;
+    }
+    let path = merge_base_path(sync_dir, relative);
+    if !changed && path.exists() {
+        return;
+    }
+    let result = std::fs::create_dir_all(sync_dir.join(MERGE_BASES_DIR))
+        .map_err(AppError::from)
+        .and_then(|()| atomic_write_state(&path, bytes));
+    if let Err(error) = result {
+        tracing::warn!(%error, "Cannot keep the sync merge base");
+    }
+}
+
+/// The stored text of the common version, only if it is exactly `baseline`.
+fn load_merge_base(sync_dir: &Path, relative: &str, baseline: &str) -> Option<Vec<u8>> {
+    let bytes = std::fs::read(merge_base_path(sync_dir, relative)).ok()?;
+    (hash(&bytes) == baseline).then_some(bytes)
+}
+
+/// Line-based three-way merge of UTF-8 text. `None` when both sides changed
+/// the same lines (or a version is not UTF-8): that stays a conflict.
+pub(crate) fn merge_text(base: &[u8], ours: &[u8], theirs: &[u8]) -> Option<String> {
+    let base = std::str::from_utf8(base).ok()?;
+    let ours = std::str::from_utf8(ours).ok()?;
+    let theirs = std::str::from_utf8(theirs).ok()?;
+    diffy::merge(base, ours, theirs).ok()
+}
+
+/// One replacement in an editor document; offsets are UTF-16 code units
+/// (CodeMirror positions) into the document the edits were computed from.
+#[derive(Serialize, Deserialize, Clone, Type, Debug, PartialEq, Eq)]
+pub struct TextEdit {
+    pub from: u32,
+    pub to: u32,
+    pub insert: String,
+}
+
+fn utf16_len(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+fn apply_text_edits(text: &str, edits: &[TextEdit]) -> Option<String> {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let mut out: Vec<u16> = Vec::with_capacity(units.len());
+    let mut cursor = 0usize;
+    for edit in edits {
+        let (from, to) = (edit.from as usize, edit.to as usize);
+        if from < cursor || to < from || to > units.len() {
+            return None;
+        }
+        out.extend_from_slice(&units[cursor..from]);
+        out.extend(edit.insert.encode_utf16());
+        cursor = to;
+    }
+    out.extend_from_slice(&units[cursor..]);
+    String::from_utf16(&out).ok()
+}
+
+/// Merge a remote version (`theirs`) into an editor that holds unsaved text
+/// (`ours`) on top of `base`, the version it was loaded from. Returns the
+/// minimal edits that turn `ours` into the merged text, so the caret and the
+/// rest of the editor state survive; `None` when the edits overlap.
+pub fn editor_merge_edits(base: &str, ours: &str, theirs: &str) -> Option<Vec<TextEdit>> {
+    let merged = merge_text(base.as_bytes(), ours.as_bytes(), theirs.as_bytes())?;
+    if merged == ours {
+        return Some(Vec::new());
+    }
+    // Whole-file context yields one hunk that starts at the first line, so
+    // offsets can be accumulated from the top without interpreting ranges.
+    let patch = diffy::DiffOptions::new()
+        .set_context_len(usize::MAX / 4)
+        .create_patch(ours, &merged);
+    let mut edits = Vec::new();
+    let mut pending: Option<TextEdit> = None;
+    let mut offset = 0usize;
+    for hunk in patch.hunks() {
+        for line in hunk.lines() {
+            match line {
+                diffy::Line::Context(text) => {
+                    edits.extend(pending.take());
+                    offset += utf16_len(text);
+                }
+                diffy::Line::Delete(text) => {
+                    let edit = pending.get_or_insert_with(|| TextEdit {
+                        from: offset as u32,
+                        to: offset as u32,
+                        insert: String::new(),
+                    });
+                    offset += utf16_len(text);
+                    edit.to = offset as u32;
+                }
+                diffy::Line::Insert(text) => {
+                    pending
+                        .get_or_insert_with(|| TextEdit {
+                            from: offset as u32,
+                            to: offset as u32,
+                            insert: String::new(),
+                        })
+                        .insert
+                        .push_str(text);
+                }
+            }
+        }
+    }
+    edits.extend(pending);
+    // Never hand the editor edits that do not reproduce the merge exactly.
+    (apply_text_edits(ours, &edits).as_deref() == Some(merged.as_str())).then_some(edits)
 }
 
 /// Version both sides hold after a file is reconciled.
@@ -1171,6 +1364,9 @@ struct Common {
 struct RemoteVersion {
     hash: String,
     etag: Option<String>,
+    /// True when `GET` observed a weak `W/…` validator (e.g. Apache `mod_dav`
+    /// within the 1-second `mtime` window right after an upload).
+    weak_etag: bool,
     /// `None` when the listing ETag proved the remote equals the baseline.
     bytes: Option<Vec<u8>>,
 }
@@ -1184,6 +1380,8 @@ struct SyncSession<'a> {
     identity_hash: &'a str,
     auth: &'a WebDavAuth,
     deleted_dir: &'a Path,
+    /// The project's app-data sync directory (merge bases, merge backups).
+    sync_dir: &'a Path,
 }
 
 async fn settings_guard(
@@ -1193,6 +1391,8 @@ async fn settings_guard(
     if matches!(
         relative,
         ".novelist/project.toml"
+            | ".novelist/view.json"
+            | ".novelist/file-meta.json"
             | ".novelist/literary-study.json"
             | ".novelist/book-translation.json"
     ) {
@@ -1231,6 +1431,7 @@ async fn sync_file(
         identity_hash,
         auth,
         deleted_dir,
+        sync_dir,
     } = *session;
     let local_hash = local.as_deref().map(hash);
     let remote_path = format!("{remote_base}/{relative}");
@@ -1244,6 +1445,7 @@ async fn sync_file(
                 Some(RemoteVersion {
                     hash: common.to_owned(),
                     etag: Some(etag.to_owned()),
+                    weak_etag: false,
                     bytes: None,
                 })
             }
@@ -1252,6 +1454,7 @@ async fn sync_file(
                 Some(RemoteVersion {
                     hash: hash(&file.bytes),
                     etag: file.etag,
+                    weak_etag: file.weak_etag,
                     bytes: Some(file.bytes),
                 })
             }
@@ -1261,6 +1464,10 @@ async fn sync_file(
     if let (Some(local_hash), Some(remote)) = (local_hash.as_deref(), remote.as_ref()) {
         if local_hash == remote.hash {
             assert_local_unchanged(root, relative, Some(local_hash))?;
+            // Also seeds bases for files synced before bases were kept.
+            if let Some(bytes) = local.as_deref() {
+                remember_merge_base(sync_dir, relative, bytes, baseline != Some(local_hash));
+            }
             let common = Common {
                 hash: local_hash.to_owned(),
                 etag: remote.etag.clone(),
@@ -1276,6 +1483,8 @@ async fn sync_file(
             let _settings_guard = settings_guard(project, relative).await?;
             assert_local_unchanged(root, LOCAL_IDENTITY_PATH, Some(identity_hash))?;
             retire_local(root, relative, &bytes, &local_hash, deleted_dir)?;
+            drop(_settings_guard);
+            crate::services::file_tree_meta::remove_deleted_rel_path(project, relative).await;
             Ok((Transfer::DeletedLocal, None))
         }
         // Deleted here and unchanged remotely since the common version.
@@ -1315,6 +1524,7 @@ async fn sync_file(
             }
             assert_local_unchanged(root, relative, Some(&local_hash))?;
             assert_local_unchanged(root, LOCAL_IDENTITY_PATH, Some(identity_hash))?;
+            let base = mergeable_sidecar_or_text(relative).then(|| bytes.clone());
             let etag = webdav::put_bytes(
                 client,
                 &config.webdav_url,
@@ -1324,7 +1534,15 @@ async fn sync_file(
                 condition,
             )
             .await?;
-            assert_local_unchanged(root, relative, Some(&local_hash))?;
+            if let Some(base) = base {
+                remember_merge_base(sync_dir, relative, &base, true);
+            }
+            // The remote now holds exactly these bytes: they are the common
+            // version even if the file was saved again during the PUT (the
+            // usual case while typing). A newer local edit is simply ahead of
+            // it and uploads next. Failing here instead left the remote
+            // advanced but the baseline behind, so the next run saw "edited on
+            // both devices" and raised a conflict against this device itself.
             Ok((
                 Transfer::Uploaded,
                 Some(Common {
@@ -1343,6 +1561,7 @@ async fn sync_file(
             let _settings_guard = settings_guard(project, relative).await?;
             assert_local_unchanged(root, LOCAL_IDENTITY_PATH, Some(identity_hash))?;
             commit_download(root, relative, &bytes, local_hash.as_deref())?;
+            remember_merge_base(sync_dir, relative, &bytes, true);
             Ok((
                 Transfer::Downloaded,
                 Some(Common {
@@ -1351,8 +1570,119 @@ async fn sync_file(
                 }),
             ))
         }
+        // Both sides edited a text file: merge when the edits do not overlap.
+        (Some(bytes), Some(local_hash), Some(remote)) => {
+            merge_both_edits(session, relative, bytes, local_hash, remote, baseline).await
+        }
         _ => Ok((Transfer::Conflict, None)),
     }
+}
+
+/// Both devices edited `relative` since `baseline`. With the stored text of
+/// the baseline, a line-based three-way merge settles edits to different
+/// parts of the file; overlapping edits stay a conflict with nothing written.
+///
+/// Both originals are backed up first. The merged text is committed locally
+/// only while the file still holds `local`, then uploaded only while the
+/// remote still holds the merged-from version (strong ETag). If the upload
+/// is rejected, the local file already contains this device's edits plus the
+/// remote ones, so the next run simply merges again.
+async fn merge_both_edits(
+    session: &SyncSession<'_>,
+    relative: &str,
+    local: Vec<u8>,
+    local_hash: String,
+    remote: RemoteVersion,
+    baseline: Option<&str>,
+) -> Result<(Transfer, Option<Common>), AppError> {
+    let SyncSession {
+        root,
+        project,
+        client,
+        config,
+        remote_base,
+        identity_hash,
+        auth,
+        sync_dir,
+        ..
+    } = *session;
+    let is_crdt_sidecar = crate::services::file_tree_meta::is_crdt_json_sidecar(relative);
+    if !mergeable_text(relative) && !is_crdt_sidecar {
+        return Ok((Transfer::Conflict, None));
+    }
+    let (Some(remote_bytes), Some(remote_etag)) = (remote.bytes.as_deref(), remote.etag.as_deref())
+    else {
+        return Ok((Transfer::Conflict, None));
+    };
+    // The stored base is a version this device's file held (uploaded,
+    // downloaded or merged), and the file has since changed only by local
+    // edits. When the remote is still exactly that text, the remote change is
+    // this device's own unrecorded upload (e.g. an interrupted run) and the
+    // local edits extend it: the merge fast-forwards to the local text.
+    let base = baseline
+        .and_then(|common| load_merge_base(sync_dir, relative, common))
+        .or_else(|| load_merge_base(sync_dir, relative, &remote.hash));
+    let merged = if is_crdt_sidecar {
+        let Some(merged) = crate::services::file_tree_meta::merge_crdt_sidecar(
+            relative,
+            base.as_deref(),
+            &local,
+            remote_bytes,
+        ) else {
+            return Ok((Transfer::Conflict, None));
+        };
+        merged
+    } else {
+        let Some(base) = base else {
+            return Ok((Transfer::Conflict, None));
+        };
+        let Some(merged) = merge_text(&base, &local, remote_bytes) else {
+            return Ok((Transfer::Conflict, None));
+        };
+        merged.into_bytes()
+    };
+    let merged_hash = hash(&merged);
+    let backup = sync_dir.join("merged").join(run_id());
+    save_backup(&backup.join("local"), relative, &local)?;
+    save_backup(&backup.join("remote"), relative, remote_bytes)?;
+    let _settings_guard = settings_guard(project, relative).await?;
+    assert_local_unchanged(root, LOCAL_IDENTITY_PATH, Some(identity_hash))?;
+    if merged_hash == remote.hash {
+        // This device's edits are already part of the remote version.
+        commit_download(root, relative, &merged, Some(&local_hash))?;
+        remember_merge_base(sync_dir, relative, &merged, true);
+        return Ok((
+            Transfer::Downloaded,
+            Some(Common {
+                hash: merged_hash,
+                etag: remote.etag,
+            }),
+        ));
+    }
+    if merged_hash != local_hash {
+        commit_download(root, relative, &merged, Some(&local_hash))?;
+    }
+    drop(_settings_guard);
+    assert_local_unchanged(root, LOCAL_IDENTITY_PATH, Some(identity_hash))?;
+    let etag = webdav::put_bytes(
+        client,
+        &config.webdav_url,
+        &format!("{remote_base}/{relative}"),
+        merged.clone(),
+        auth,
+        webdav::PutCondition::Matches(remote_etag),
+    )
+    .await?;
+    // The remote now holds exactly `merged`, whatever happened locally since:
+    // a newer local edit is simply ahead of this common version.
+    remember_merge_base(sync_dir, relative, &merged, true);
+    Ok((
+        Transfer::Merged,
+        Some(Common {
+            hash: merged_hash,
+            etag,
+        }),
+    ))
 }
 
 const CONFLICT_MESSAGE: &str = "Conflict: local and remote differ without a common unchanged version; both copies were left untouched. Choose which version to keep";
@@ -1365,8 +1695,12 @@ pub(crate) fn webdav_client() -> Result<Client, AppError> {
     static CLIENT: LazyLock<Result<Client, String>> = LazyLock::new(|| {
         Client::builder()
             .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(webdav::REQUEST_TIMEOUT)
+            .connect_timeout(webdav::CONNECT_TIMEOUT)
             .timeout(webdav::REQUEST_TIMEOUT)
+            // Servers drop idle keep-alive sockets after a few seconds
+            // (Apache defaults to 5 s); reusing one fails the next request
+            // with "connection closed before message completed".
+            .pool_idle_timeout(webdav::POOL_IDLE_TIMEOUT)
             .build()
             .map_err(|_| "Cannot create WebDAV client".to_owned())
     });
@@ -1416,9 +1750,10 @@ async fn webdav_session(
     config: &SyncConfig,
     held: Option<&cloud::AccountLease>,
 ) -> Result<(Client, WebDavAuth, Option<cloud::AccountLease>), AppError> {
-    webdav::application_url(&config.webdav_url, &config.remote_directory)?;
+    let endpoint = webdav::application_url(&config.webdav_url, &config.remote_directory)?;
     let client = webdav_client()?;
     let (auth, lease) = project_auth(config, held).await?;
+    crate::services::project_encryption::prepare(&endpoint, &auth).await?;
     Ok((client, auth, lease))
 }
 
@@ -1478,8 +1813,112 @@ fn baseline_version(state: &SyncState, relative: &str) -> Option<RemoteVersion> 
     Some(RemoteVersion {
         hash: state.common_hashes.get(relative)?.clone(),
         etag: Some(state.remote_etags.get(relative)?.clone()),
+        weak_etag: false,
         bytes: None,
     })
+}
+
+#[cfg(not(test))]
+const WEAK_ETAG_RETRY_DELAYS: [std::time::Duration; 3] = [
+    std::time::Duration::from_millis(250),
+    std::time::Duration::from_millis(450),
+    std::time::Duration::from_millis(500),
+];
+#[cfg(test)]
+const WEAK_ETAG_RETRY_DELAYS: [std::time::Duration; 3] = [
+    std::time::Duration::from_millis(15),
+    std::time::Duration::from_millis(30),
+    std::time::Duration::from_millis(45),
+];
+
+/// Apache `mod_dav` marks `ETag` weak (`W/"…"`) while `request_time == mtime`
+/// (the remainder of the upload second) and serves the exact same validator
+/// strong once the wall-clock second ticks over. Wait across that boundary
+/// only when a weak ETag was actually observed and a conditional write/delete
+/// needs `If-Match`.
+async fn await_strong_etag(
+    client: &Client,
+    base_url: &str,
+    remote_path: &str,
+    auth: &WebDavAuth,
+    expected_hash: &str,
+) -> Result<Option<String>, AppError> {
+    for delay in WEAK_ETAG_RETRY_DELAYS {
+        tokio::time::sleep(delay).await;
+        let Some(file) =
+            webdav::get_file_if_exists(client, base_url, remote_path, auth, webdav::MAX_FILE_BYTES)
+                .await?
+        else {
+            return Err(AppError::Custom(
+                "Remote file disappeared while waiting for a strong ETag".into(),
+            ));
+        };
+        if hash(&file.bytes) != expected_hash {
+            return Err(AppError::Custom(
+                "Remote file changed while waiting for a strong ETag".into(),
+            ));
+        }
+        if file.etag.is_some() {
+            return Ok(file.etag);
+        }
+        if !file.weak_etag {
+            break;
+        }
+    }
+    Ok(None)
+}
+
+/// Reconcile one path whose remote state has already been fetched.
+///
+/// Reading `optional_local` *after* the remote fetch avoids holding a stale
+/// local snapshot across a multi-second WebDAV `GET` while auto-save writes
+/// new keystrokes to disk. When the server returned a same-second weak ETag
+/// (`W/"…"`) and local bytes differ from remote, promote it to a strong ETag
+/// before taking the authoritative local snapshot. If an auto-save still lands
+/// in the narrow window before a pre-write check, retry once with fresh local
+/// bytes (no remote write has been sent yet).
+async fn reconcile_prefetched_file(
+    session: &SyncSession<'_>,
+    relative: &str,
+    mut remote: Option<RemoteVersion>,
+    baseline: Option<&str>,
+    baseline_etag: Option<&str>,
+) -> Result<(Transfer, Option<Common>), AppError> {
+    if let Some(version) = remote.as_mut() {
+        if version.etag.is_none() && version.weak_etag {
+            let local_hash = optional_local(session.root, relative)?.as_deref().map(hash);
+            if local_hash.as_deref() != Some(version.hash.as_str()) {
+                let remote_path = format!("{}/{relative}", session.remote_base);
+                version.etag = await_strong_etag(
+                    session.client,
+                    &session.config.webdav_url,
+                    &remote_path,
+                    session.auth,
+                    &version.hash,
+                )
+                .await?;
+                version.weak_etag = false;
+            }
+        }
+    }
+    for attempt in 0..2 {
+        let local = optional_local(session.root, relative)?;
+        let result = sync_file(
+            session,
+            relative,
+            local,
+            None,
+            baseline,
+            baseline_etag,
+            Some(remote.clone()),
+        )
+        .await;
+        if attempt == 0 && result.as_ref().is_err_and(is_local_file_changed) {
+            continue;
+        }
+        return result;
+    }
+    unreachable!()
 }
 
 /// Release the project lock so a waiting editor request runs, then queue for
@@ -1505,7 +1944,7 @@ fn resume_full_scan(
     binding: &str,
 ) -> Result<SyncState, AppError> {
     // Also fails closed when a required E2EE policy disappeared meanwhile.
-    let config = read_sync_config(project_dir)?;
+    let config = read_transfer_config(project_dir)?;
     if !config.enabled || remote_binding(&config, &identity.project_id)? != binding {
         return Err(AppError::Custom(
             "Project sync settings changed during sync".into(),
@@ -1538,7 +1977,7 @@ pub(crate) async fn perform_sync_with(
     let project = std::fs::canonicalize(project_dir)?;
     let priority = editor_priority(&project);
     let mut guard = sync_guard(&project).await?;
-    let mut config = read_sync_config(project_dir)?;
+    let mut config = read_transfer_config(project_dir)?;
     let mut state = read_sync_state(project_dir)?;
     let mut status = SyncStatus {
         last_sync: state.last_sync_iso.clone(),
@@ -1553,15 +1992,18 @@ pub(crate) async fn perform_sync_with(
         status.errors.push("Sync is not enabled".into());
         return Ok(status);
     }
+    let (client, auth, owned) = webdav_session(&config, held).await?;
     let encrypted_endpoint = webdav::application_url(&config.webdav_url, &config.remote_directory)?;
     if crate::services::project_encryption::binding_id(&encrypted_endpoint, &config.username)?
         .is_some()
-        && !state.encryption_required
     {
-        state.encryption_required = true;
-        write_sync_state(project_dir, &state)?;
+        let scope = encryption_scope(&config)?;
+        if !state.encryption_required || state.encryption_required_for.as_deref() != Some(&scope) {
+            state.encryption_required = true;
+            state.encryption_required_for = Some(scope);
+            write_sync_state(project_dir, &state)?;
+        }
     }
-    let (client, auth, owned) = webdav_session(&config, held).await?;
     let lease = owned.as_ref().or(held);
     let account_revoked = || lease.is_some_and(cloud::AccountLease::revoked);
     let project_name = project_name(&project)?;
@@ -1668,9 +2110,8 @@ pub(crate) async fn perform_sync_with(
         }),
     );
     let timing_file_count = remote_files.len();
-    let deleted_dir = sync_dir_for_project(project_dir)?
-        .join("deleted")
-        .join(run_id());
+    let sync_dir = sync_dir_for_project(project_dir)?;
+    let deleted_dir = sync_dir.join("deleted").join(run_id());
     let session = SyncSession {
         root: &root,
         project: &project,
@@ -1680,6 +2121,7 @@ pub(crate) async fn perform_sync_with(
         identity_hash: &identity_hash,
         auth: &auth,
         deleted_dir: &deleted_dir,
+        sync_dir: &sync_dir,
     };
     let timing_transfer_start = timing_start.elapsed();
     let paths: Vec<&String> = local_files
@@ -1728,60 +2170,73 @@ pub(crate) async fn perform_sync_with(
             }
             continue;
         }
-        // One local snapshot decides whether this transfer may write the
-        // remote and is the exact content `sync_file` reconciles.
-        let local = match optional_local(&root, relative) {
-            Ok(local) => local,
-            Err(error) => {
-                status.errors.push(format!("Sync {relative}: {error}"));
-                next += 1;
-                progressed = true;
-                continue;
-            }
-        };
         let baseline = state.common_hashes.get(relative).cloned();
         let baseline_etag = state.remote_etags.get(relative).cloned();
-        let writes_remote = local.as_deref().map(hash) != baseline;
         // The journal catches mutations that left an identical baseline
         // behind (delete + re-create with a reused strong ETag); the baseline
         // comparison stays as a second, independent guard.
         let listing_current = basis.current(&state, relative) && !watch.mutated(relative);
         let known = baseline_version(&state, relative);
-        // A transfer that may PUT or DELETE always completes: abandoning it
-        // could leave a committed remote write unrecorded. A read-only one
-        // (snapshot equals the baseline) commits nothing before its last
-        // await, so it can make way and is simply redone afterwards.
-        let cancellable = cooperative && progressed && !writes_remote;
-        let result = tokio::select! {
-            biased;
-            _ = priority.requested(), if cancellable => continue,
-            result = async {
-                let prefetched = if listing_current {
-                    None
-                } else {
-                    Some(
-                        current_remote_version(
-                            &client,
-                            &config,
-                            &remote_base,
-                            relative,
-                            &auth,
-                            known,
-                        )
-                        .await?,
-                    )
-                };
-                sync_file(
+        // Remote inspection commits nothing locally or remotely, so any network
+        // GET here can make way for a waiting editor request and rerun once the
+        // lock returns. Conditional PUT/DELETE below always runs to completion.
+        let cancellable = cooperative && progressed;
+        let remote = match (
+            listing_current,
+            remote_files.get(relative).map(Option::as_deref),
+            baseline.as_deref(),
+        ) {
+            (true, None, _) => Ok(None),
+            (true, Some(Some(etag)), Some(common)) if baseline_etag.as_deref() == Some(etag) => {
+                Ok(Some(RemoteVersion {
+                    hash: common.to_owned(),
+                    etag: Some(etag.to_owned()),
+                    weak_etag: false,
+                    bytes: None,
+                }))
+            }
+            (true, Some(_), _) => {
+                let remote_path = format!("{remote_base}/{relative}");
+                tokio::select! {
+                    biased;
+                    _ = priority.requested(), if cancellable => continue,
+                    fetched = webdav::get_file(&client, &config.webdav_url, &remote_path, &auth) => {
+                        fetched.map(|file| Some(RemoteVersion {
+                            hash: hash(&file.bytes),
+                            etag: file.etag,
+                            weak_etag: file.weak_etag,
+                            bytes: Some(file.bytes),
+                        }))
+                    }
+                }
+            }
+            (false, _, _) => {
+                tokio::select! {
+                    biased;
+                    _ = priority.requested(), if cancellable => continue,
+                    fetched = current_remote_version(
+                        &client,
+                        &config,
+                        &remote_base,
+                        relative,
+                        &auth,
+                        known,
+                    ) => fetched,
+                }
+            }
+        };
+        let result = match remote {
+            Ok(remote) => {
+                reconcile_prefetched_file(
                     &session,
                     relative,
-                    local,
-                    remote_files.get(relative).map(Option::as_deref),
+                    remote,
                     baseline.as_deref(),
                     baseline_etag.as_deref(),
-                    prefetched,
                 )
                 .await
-            } => result,
+            }
+            Err(error) => Err(error),
         };
         next += 1;
         progressed = true;
@@ -1822,6 +2277,11 @@ pub(crate) async fn perform_sync_with(
                 match transfer {
                     Transfer::Uploaded | Transfer::DeletedRemote => status.files_uploaded += 1,
                     Transfer::Downloaded | Transfer::DeletedLocal => status.files_downloaded += 1,
+                    // Counted as a download too, so open editors reload it.
+                    Transfer::Merged => {
+                        status.files_uploaded += 1;
+                        status.files_downloaded += 1;
+                    }
                     Transfer::Unchanged | Transfer::Conflict => {}
                 }
             }
@@ -1831,6 +2291,9 @@ pub(crate) async fn perform_sync_with(
     // Each completed transfer established its baseline; keep those even when a
     // later identity check, request or account change ends this run.
     write_sync_state(project_dir, &state)?;
+    if status.files_downloaded > 0 {
+        crate::services::file_tree_meta::apply_file_meta_times_to_disk_sync(&project);
+    }
     if stopped {
         return Ok(status);
     }
@@ -1904,6 +2367,7 @@ async fn current_remote_version(
             webdav::ConditionalFile::Present(file) => Some(RemoteVersion {
                 hash: hash(&file.bytes),
                 etag: file.etag,
+                weak_etag: file.weak_etag,
                 bytes: Some(file.bytes),
             }),
         },
@@ -1912,6 +2376,39 @@ async fn current_remote_version(
 
 /// Most paths one editor request may name (visible panes plus recent saves).
 const MAX_EDITOR_PATHS: usize = 32;
+
+/// Without a strong ETag a remote check cannot be conditional: it downloads
+/// (and decrypts) the whole file. The per-second receive poll checks such a
+/// file at most this often; local saves still upload at once, and the full
+/// scan is unaffected.
+const UNVALIDATED_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// (project, path) → when its last unconditional receive check ran.
+static UNVALIDATED_POLLS: LazyLock<Mutex<HashMap<(PathBuf, String), std::time::Instant>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Whether the receive poll may check `relative` now. Paths with a strong
+/// ETag baseline are always checked (a 304 costs no body).
+fn unvalidated_poll_due(project: &Path, relative: &str, has_etag: bool) -> bool {
+    if has_etag {
+        return true;
+    }
+    let mut polls = UNVALIDATED_POLLS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let key = (project.to_path_buf(), relative.to_owned());
+    if polls
+        .get(&key)
+        .is_some_and(|at| at.elapsed() < UNVALIDATED_POLL_INTERVAL)
+    {
+        return false;
+    }
+    if polls.len() > 4096 {
+        polls.retain(|_, at| at.elapsed() < UNVALIDATED_POLL_INTERVAL);
+    }
+    polls.insert(key, std::time::Instant::now());
+    true
+}
 
 /// Foreground editor reconciliation. Discovery/initial transfer remain the full
 /// scan's responsibility; this path never creates or claims a remote namespace.
@@ -1940,7 +2437,7 @@ pub async fn sync_editor_files(
             accepted.insert(path);
         }
     }
-    let paths = accepted;
+    let mut paths = accepted;
     let mut status = SyncStatus {
         last_sync: None,
         files_uploaded: 0,
@@ -1954,7 +2451,13 @@ pub async fn sync_editor_files(
         return Ok(status);
     }
     let project = std::fs::canonicalize(project_dir)?;
-    let config = read_sync_config(project_dir)?;
+    if project
+        .join(crate::services::file_tree_meta::FILE_META_SIDECAR_REL)
+        .is_file()
+    {
+        paths.insert(crate::services::file_tree_meta::FILE_META_SIDECAR_REL.to_owned());
+    }
+    let config = read_transfer_config(project_dir)?;
     let state = read_sync_state(project_dir)?;
     status.last_sync = state.last_sync_iso.clone();
     if !config.enabled {
@@ -1994,6 +2497,13 @@ pub async fn sync_editor_files(
             changed = true;
             break;
         }
+        if !unvalidated_poll_due(
+            &project,
+            relative,
+            state.remote_etags.contains_key(relative),
+        ) {
+            continue;
+        }
         let remote = match current_remote_version(
             &client,
             &config,
@@ -2029,7 +2539,7 @@ pub async fn sync_editor_files(
     // without the lock). Everything is re-read and re-validated under the
     // lock; the probe above authorizes no write.
     let lock = editor_lock(&project).await?;
-    let config_now = read_sync_config(project_dir)?;
+    let config_now = read_transfer_config(project_dir)?;
     if !config_now.enabled || remote_binding(&config_now, &identity.project_id)? != binding {
         return Err(AppError::Custom(
             "Project sync binding changed; editor sync stopped".into(),
@@ -2073,9 +2583,8 @@ pub async fn sync_editor_files(
         ));
     }
     let mut first_version = Some(first_version);
-    let deleted_dir = sync_dir_for_project(project_dir)?
-        .join("deleted")
-        .join(run_id());
+    let sync_dir = sync_dir_for_project(project_dir)?;
+    let deleted_dir = sync_dir.join("deleted").join(run_id());
     let session = SyncSession {
         root: &root,
         project: &project,
@@ -2085,6 +2594,7 @@ pub async fn sync_editor_files(
         identity_hash: &identity_hash,
         auth: &auth,
         deleted_dir: &deleted_dir,
+        sync_dir: &sync_dir,
     };
     for relative in &paths {
         if lease.as_ref().is_some_and(cloud::AccountLease::revoked) {
@@ -2111,22 +2621,12 @@ pub async fn sync_editor_files(
                 continue;
             }
         };
-        // The same snapshot the three-way decision is made from.
-        let local = match optional_local(&root, relative) {
-            Ok(local) => local,
-            Err(error) => {
-                status.errors.push(format!("Sync {relative}: {error}"));
-                continue;
-            }
-        };
-        let result = sync_file(
+        let result = reconcile_prefetched_file(
             &session,
             relative,
-            local,
-            None,
+            remote,
             state.common_hashes.get(relative).map(String::as_str),
             state.remote_etags.get(relative).map(String::as_str),
-            Some(remote),
         )
         .await;
         if may_have_mutated(&result) {
@@ -2161,6 +2661,11 @@ pub async fn sync_editor_files(
                 match transfer {
                     Transfer::Uploaded | Transfer::DeletedRemote => status.files_uploaded += 1,
                     Transfer::Downloaded | Transfer::DeletedLocal => status.files_downloaded += 1,
+                    // Counted as a download too, so open editors reload it.
+                    Transfer::Merged => {
+                        status.files_uploaded += 1;
+                        status.files_downloaded += 1;
+                    }
                     _ => {}
                 }
             }
@@ -2170,6 +2675,9 @@ pub async fn sync_editor_files(
         write_sync_state(project_dir, &state)?;
     }
     // Hand the lock back before the closing check: it only reports.
+    if status.files_downloaded > 0 {
+        crate::services::file_tree_meta::apply_file_meta_times_to_disk_sync(&project);
+    }
     drop(lock);
     if remote_identity(&client, &config, &remote_base, &auth)
         .await?
@@ -2189,7 +2697,7 @@ pub async fn sync_editor_files(
 pub async fn adopt_legacy_identity(project_dir: &str, project_id: &str) -> Result<(), AppError> {
     let project = std::fs::canonicalize(project_dir)?;
     let _guard = sync_guard(&project).await?;
-    let mut config = read_sync_config(project_dir)?;
+    let mut config = read_transfer_config(project_dir)?;
     let (client, auth, _lease) = webdav_session(&config, None).await?;
     config.webdav_url = webdav::application_url(&config.webdav_url, &config.remote_directory)?;
     let project_name = project_name(&project)?;
@@ -2326,7 +2834,7 @@ pub async fn resolve_conflict(
     }
     let project = std::fs::canonicalize(project_dir)?;
     let _guard = sync_guard(&project).await?;
-    let mut config = read_sync_config(project_dir)?;
+    let mut config = read_transfer_config(project_dir)?;
     if !config.enabled {
         return Err(AppError::Custom("Sync is not enabled".into()));
     }
@@ -2354,7 +2862,7 @@ pub async fn resolve_conflict(
         ));
     }
     let remote_path = format!("{remote_base}/{relative}");
-    let remote = webdav::get_file_if_exists(
+    let mut remote = webdav::get_file_if_exists(
         &client,
         &config.webdav_url,
         &remote_path,
@@ -2362,6 +2870,29 @@ pub async fn resolve_conflict(
         webdav::MAX_FILE_BYTES,
     )
     .await?;
+    if resolution != ConflictResolution::Remote {
+        if let Some(file) = remote.as_mut() {
+            if file.etag.is_none() && file.weak_etag {
+                let remote_hash = hash(&file.bytes);
+                if optional_local(&root, relative)?
+                    .as_deref()
+                    .map(hash)
+                    .as_deref()
+                    != Some(remote_hash.as_str())
+                {
+                    file.etag = await_strong_etag(
+                        &client,
+                        &config.webdav_url,
+                        &remote_path,
+                        &auth,
+                        &remote_hash,
+                    )
+                    .await?;
+                    file.weak_etag = false;
+                }
+            }
+        }
+    }
     // A change of account stops here, before anything is written.
     if lease.as_ref().is_some_and(cloud::AccountLease::revoked) {
         return Err(cloud::account_changed());
@@ -2376,12 +2907,16 @@ pub async fn resolve_conflict(
     let priority = editor_priority(&project);
     priority.record_mutation(relative);
     let mut copy = None;
+    let common_bytes: Option<Vec<u8>>;
     let common = match (local, local_hash, remote) {
         // Already identical: only the baseline was missing.
-        (Some(_), Some(local_hash), Some(remote)) if local_hash == hash(&remote.bytes) => Common {
-            hash: local_hash,
-            etag: remote.etag,
-        },
+        (Some(_), Some(local_hash), Some(remote)) if local_hash == hash(&remote.bytes) => {
+            common_bytes = Some(remote.bytes);
+            Common {
+                hash: local_hash,
+                etag: remote.etag,
+            }
+        }
         (local, local_hash, Some(remote)) if resolution == ConflictResolution::Remote => {
             if let Some(bytes) = &local {
                 save_backup(&backup.join("local"), relative, bytes)?;
@@ -2389,10 +2924,12 @@ pub async fn resolve_conflict(
             let _settings_guard = settings_guard(&project, relative).await?;
             assert_local_unchanged(&root, LOCAL_IDENTITY_PATH, Some(&identity_hash))?;
             commit_download(&root, relative, &remote.bytes, local_hash.as_deref())?;
-            Common {
+            let common = Common {
                 hash: hash(&remote.bytes),
                 etag: remote.etag,
-            }
+            };
+            common_bytes = Some(remote.bytes);
+            common
         }
         (_, _, None) if resolution == ConflictResolution::Remote => {
             return Err(AppError::Custom(
@@ -2417,6 +2954,7 @@ pub async fn resolve_conflict(
             ensure_remote_parents(&client, &config.webdav_url, &remote_path, &auth).await?;
             assert_local_unchanged(&root, relative, Some(&local_hash))?;
             assert_local_unchanged(&root, LOCAL_IDENTITY_PATH, Some(&identity_hash))?;
+            common_bytes = Some(bytes.clone());
             let etag = webdav::put_bytes(
                 &client,
                 &config.webdav_url,
@@ -2440,6 +2978,10 @@ pub async fn resolve_conflict(
     if let Some(copy) = &copy {
         priority.record_mutation(copy);
     }
+    if let Some(bytes) = common_bytes {
+        let sync_dir = sync_dir_for_project(project_dir)?;
+        remember_merge_base(&sync_dir, relative, &bytes, true);
+    }
     state.common_hashes.insert(relative.to_owned(), common.hash);
     match common.etag {
         Some(etag) => state.remote_etags.insert(relative.to_owned(), etag),
@@ -2447,11 +2989,17 @@ pub async fn resolve_conflict(
     };
     state.file_mod_times.remove(relative);
     write_sync_state(project_dir, &state)?;
+    crate::services::file_tree_meta::apply_file_meta_times_to_disk_sync(&project);
     Ok(copy)
 }
 
 /// Get current time as ISO 8601 string (without external chrono crate)
 #[allow(clippy::manual_is_multiple_of)]
+/// Current UTC time as an ISO 8601 string (`2026-11-30T04:34:16Z`).
+pub(crate) fn now_iso() -> String {
+    chrono_now_iso()
+}
+
 fn chrono_now_iso() -> String {
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -2513,6 +3061,299 @@ mod tests {
     use super::*;
     use crate::services::webdav::test_server::DavServer;
     use serial_test::serial;
+
+    const CHAPTER: &str = "第一段：城外的沙漠。\n\n第二段：黄尘千尺。\n\n第三段：雪落北京。\n";
+
+    #[test]
+    fn merge_text_combines_edits_to_different_cjk_paragraphs() {
+        let ours = CHAPTER.replace("城外的沙漠", "城外的沙漠，风很大");
+        let theirs = CHAPTER.replace("雪落北京", "大雪落满北京");
+        let merged = merge_text(CHAPTER.as_bytes(), ours.as_bytes(), theirs.as_bytes()).unwrap();
+        assert_eq!(
+            merged,
+            "第一段：城外的沙漠，风很大。\n\n第二段：黄尘千尺。\n\n第三段：大雪落满北京。\n"
+        );
+        // The same paragraph edited differently on both sides is a conflict.
+        let theirs = CHAPTER.replace("城外的沙漠", "城外的荒漠");
+        assert!(merge_text(CHAPTER.as_bytes(), ours.as_bytes(), theirs.as_bytes()).is_none());
+        // Identical edits on both sides merge to that edit.
+        assert_eq!(
+            merge_text(CHAPTER.as_bytes(), ours.as_bytes(), ours.as_bytes()).as_deref(),
+            Some(ours.as_str())
+        );
+        assert!(merge_text(b"a", b"\xff", b"b").is_none());
+    }
+
+    #[test]
+    fn editor_merge_edits_touch_only_the_remote_paragraphs_in_utf16_offsets() {
+        // A surrogate pair before the remote edit checks UTF-16 offsets.
+        let base = "😀 开头\n\n用户正在写的段落\n\n远端段落\n\n结尾";
+        let ours = base.replace("用户正在写的段落", "用户正在写的段落，还在继续");
+        let theirs = base
+            .replace("远端段落", "远端改过的段落")
+            .replace("结尾", "新的结尾");
+        let edits = editor_merge_edits(base, &ours, &theirs).unwrap();
+        let caret = utf16_len("😀 开头\n\n用户正在写的段落，还在继续") as u32;
+        assert!(edits.iter().all(|edit| edit.from > caret), "{edits:?}");
+        assert_eq!(
+            apply_text_edits(&ours, &edits).unwrap(),
+            "😀 开头\n\n用户正在写的段落，还在继续\n\n远端改过的段落\n\n新的结尾"
+        );
+        assert_eq!(editor_merge_edits(base, &ours, base), Some(vec![]));
+        let clash = base.replace("用户正在写的段落", "远端也改了这一段");
+        assert_eq!(editor_merge_edits(base, &ours, &clash), None);
+    }
+
+    /// [regression] A project that once synced encrypted stays changeable:
+    /// a lost policy blocks transfers to that folder and account only, never
+    /// reading the settings (so sync can still be turned off or relinked).
+    #[tokio::test]
+    #[serial(sync_data_dir)]
+    async fn encryption_requirement_blocks_only_transfers_in_its_own_scope() {
+        let fixture = SyncFixture::new();
+        let config = read_sync_config(&fixture.project).unwrap();
+        let mut state = read_sync_state(&fixture.project).unwrap();
+        state.encryption_required = true;
+        state.encryption_required_for = Some(encryption_scope(&config).unwrap());
+        write_sync_state(&fixture.project, &state).unwrap();
+        assert!(read_transfer_config(&fixture.project).is_err());
+        assert!(read_sync_config(&fixture.project).is_ok());
+        assert!(sync_editor_files(&fixture.project, vec!["a.md".into()])
+            .await
+            .is_err());
+        // Pointed at another server or account: not this requirement's scope.
+        state.encryption_required_for = Some("https://elsewhere.example/dav/\nsomeone".into());
+        write_sync_state(&fixture.project, &state).unwrap();
+        assert!(read_transfer_config(&fixture.project).is_ok());
+    }
+
+    /// [regression] Without strong ETags every receive check downloads the
+    /// whole file; the per-second poll must not do that every second.
+    #[tokio::test]
+    #[serial(sync_data_dir)]
+    async fn receive_poll_without_etags_checks_at_most_every_thirty_seconds() {
+        let fixture = SyncFixture::new();
+        fixture.local_write("北京.md", CHAPTER.as_bytes());
+        clean_sync(&fixture.project).await;
+        fixture.server.state.lock().unwrap().no_etags = true;
+        let mut state = read_sync_state(&fixture.project).unwrap();
+        state.remote_etags.clear();
+        write_sync_state(&fixture.project, &state).unwrap();
+        let get = ("GET".to_owned(), fixture.remote_path("北京.md"));
+        let before = fixture.received(&get);
+        for _ in 0..3 {
+            let result = sync_editor_files(&fixture.project, vec!["北京.md".into()])
+                .await
+                .unwrap();
+            assert!(result.errors.is_empty(), "{:?}", result.errors);
+        }
+        assert_eq!(
+            fixture.received(&get),
+            before + 1,
+            "one full download, not three"
+        );
+    }
+
+    /// [regression] Typing continuously saves the file while its upload is in
+    /// flight. That must not leave the remote advanced and the baseline
+    /// behind (a conflict "edited on both devices" against itself).
+    #[tokio::test]
+    #[serial(sync_data_dir)]
+    async fn saving_again_during_an_upload_is_not_a_conflict() {
+        let fixture = SyncFixture::new();
+        fixture.local_write("北京.md", CHAPTER.as_bytes());
+        clean_sync(&fixture.project).await;
+        let first = CHAPTER.replace("雪落北京", "雪落北京，");
+        let second = CHAPTER.replace("雪落北京", "雪落北京，城门");
+        fixture.local_write("北京.md", first.as_bytes());
+        let put = ("PUT".to_owned(), fixture.remote_path("北京.md"));
+        fixture
+            .server
+            .state
+            .lock()
+            .unwrap()
+            .stall
+            .insert(put.clone());
+        let project = fixture.project.clone();
+        let editor =
+            tokio::spawn(async move { sync_editor_files(&project, vec!["北京.md".into()]).await });
+        // The first sync's upload was the first PUT.
+        fixture.wait_received(&put, 2).await;
+        fixture.local_write("北京.md", second.as_bytes());
+        fixture.server.state.lock().unwrap().stall.remove(&put);
+        let result = editor.await.unwrap().unwrap();
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        assert_eq!(result.files_uploaded, 1);
+        assert_eq!(fixture.remote("北京.md").unwrap(), first.as_bytes());
+        assert_eq!(
+            read_sync_state(&fixture.project).unwrap().common_hashes["北京.md"],
+            hash(first.as_bytes())
+        );
+        // The newer save is simply ahead of the common version.
+        let result = sync_editor_files(&fixture.project, vec!["北京.md".into()])
+            .await
+            .unwrap();
+        assert!(result.conflicts.is_empty(), "{:?}", result.errors);
+        assert_eq!(result.files_uploaded, 1);
+        assert_eq!(fixture.remote("北京.md").unwrap(), second.as_bytes());
+    }
+
+    /// [regression] A project already stuck by the bug above: the remote holds
+    /// this device's own unrecorded upload (it matches the stored base), the
+    /// baseline is older, and the file has been edited further. That is a
+    /// fast-forward, not a conflict.
+    #[tokio::test]
+    #[serial(sync_data_dir)]
+    async fn own_unrecorded_upload_fast_forwards_instead_of_conflicting() {
+        let fixture = SyncFixture::new();
+        fixture.local_write("北京.md", CHAPTER.as_bytes());
+        clean_sync(&fixture.project).await;
+        let stale = read_sync_state(&fixture.project).unwrap();
+        let uploaded = CHAPTER.replace("雪落北京", "雪落北京，");
+        fixture.local_write("北京.md", uploaded.as_bytes());
+        let result = sync_editor_files(&fixture.project, vec!["北京.md".into()])
+            .await
+            .unwrap();
+        assert_eq!(result.files_uploaded, 1, "{:?}", result.errors);
+        // Lose the record of that upload, as the failed run did.
+        write_sync_state(&fixture.project, &stale).unwrap();
+        let typed = CHAPTER.replace("雪落北京", "雪落北京，城门大开");
+        fixture.local_write("北京.md", typed.as_bytes());
+        let result = sync_editor_files(&fixture.project, vec!["北京.md".into()])
+            .await
+            .unwrap();
+        assert!(result.conflicts.is_empty(), "{:?}", result.errors);
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        assert_eq!(fixture.remote("北京.md").unwrap(), typed.as_bytes());
+        let path = Path::new(&fixture.project).join("北京.md");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), typed);
+        assert_eq!(
+            read_sync_state(&fixture.project).unwrap().common_hashes["北京.md"],
+            hash(typed.as_bytes())
+        );
+    }
+
+    #[tokio::test]
+    #[serial(sync_data_dir)]
+    async fn concurrent_edits_to_different_paragraphs_merge_on_both_sides() {
+        let fixture = SyncFixture::new();
+        fixture.local_write("北京.md", CHAPTER.as_bytes());
+        let result = perform_sync(&fixture.project).await.unwrap();
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        let local = CHAPTER.replace("城外的沙漠", "城外的沙漠，风很大");
+        let remote = CHAPTER.replace("雪落北京", "大雪落满北京");
+        let merged =
+            "第一段：城外的沙漠，风很大。\n\n第二段：黄尘千尺。\n\n第三段：大雪落满北京。\n";
+        fixture.local_write("北京.md", local.as_bytes());
+        fixture.remote_write("北京.md", remote.as_bytes());
+        let result = sync_editor_files(&fixture.project, vec!["北京.md".into()])
+            .await
+            .unwrap();
+        assert!(result.conflicts.is_empty(), "{:?}", result.errors);
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        assert_eq!((result.files_uploaded, result.files_downloaded), (1, 1));
+        let path = Path::new(&fixture.project).join("北京.md");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), merged);
+        let url = webdav::remote_url(
+            &fixture.server.url,
+            &format!("{}/北京.md", fixture.remote_base),
+        )
+        .unwrap();
+        assert_eq!(
+            fixture.server.state.lock().unwrap().files[url.path()],
+            merged.as_bytes()
+        );
+        // Both originals are recoverable from the app-data backups.
+        let backups = sync_dir_for_project(&fixture.project)
+            .unwrap()
+            .join("merged");
+        let run = std::fs::read_dir(&backups)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(
+            std::fs::read_to_string(run.join("local/北京.md")).unwrap(),
+            local
+        );
+        assert_eq!(
+            std::fs::read_to_string(run.join("remote/北京.md")).unwrap(),
+            remote
+        );
+
+        // The merged text is the new common version: the full scan merges the
+        // next pair of non-overlapping edits as well.
+        let local = merged.replace("黄尘千尺", "黄尘千尺雪");
+        let remote = merged.replace("第一段", "序章");
+        fixture.local_write("北京.md", local.as_bytes());
+        fixture.remote_write("北京.md", remote.as_bytes());
+        let result = perform_sync(&fixture.project).await.unwrap();
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "序章：城外的沙漠，风很大。\n\n第二段：黄尘千尺雪。\n\n第三段：大雪落满北京。\n"
+        );
+
+        // Overlapping edits still stop with both copies untouched.
+        let before = std::fs::read_to_string(&path).unwrap();
+        fixture.local_write("北京.md", before.replace("序章", "楔子").as_bytes());
+        fixture.remote_write("北京.md", before.replace("序章", "引子").as_bytes());
+        let result = sync_editor_files(&fixture.project, vec!["北京.md".into()])
+            .await
+            .unwrap();
+        assert_eq!(result.conflicts, vec!["北京.md"]);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            before.replace("序章", "楔子")
+        );
+        assert_eq!(
+            fixture.server.state.lock().unwrap().files[url.path()],
+            before.replace("序章", "引子").as_bytes()
+        );
+    }
+
+    #[tokio::test]
+    #[serial(sync_data_dir)]
+    async fn merge_bases_are_seeded_for_files_synced_before_they_existed() {
+        let fixture = SyncFixture::new();
+        fixture.local_write("chapter.md", CHAPTER.as_bytes());
+        clean_sync(&fixture.project).await;
+        let bases = sync_dir_for_project(&fixture.project)
+            .unwrap()
+            .join(MERGE_BASES_DIR);
+        std::fs::remove_dir_all(&bases).unwrap();
+        // An ordinary sync with nothing to transfer re-creates the base.
+        clean_sync(&fixture.project).await;
+        assert!(merge_base_path(
+            &sync_dir_for_project(&fixture.project).unwrap(),
+            "chapter.md"
+        )
+        .exists());
+        fixture.local_write("chapter.md", CHAPTER.replace("第一段", "一").as_bytes());
+        fixture.remote_write("chapter.md", CHAPTER.replace("第三段", "三").as_bytes());
+        let result = perform_sync(&fixture.project).await.unwrap();
+        assert!(result.conflicts.is_empty(), "{:?}", result.errors);
+        assert_eq!(
+            std::fs::read_to_string(Path::new(&fixture.project).join("chapter.md")).unwrap(),
+            CHAPTER.replace("第一段", "一").replace("第三段", "三")
+        );
+        // A stale base (not the baseline's bytes) is never used for a merge.
+        std::fs::write(
+            merge_base_path(
+                &sync_dir_for_project(&fixture.project).unwrap(),
+                "chapter.md",
+            ),
+            b"stale",
+        )
+        .unwrap();
+        let current =
+            std::fs::read_to_string(Path::new(&fixture.project).join("chapter.md")).unwrap();
+        fixture.local_write("chapter.md", current.replace("一", "壹").as_bytes());
+        fixture.remote_write("chapter.md", current.replace("三", "叁").as_bytes());
+        let result = perform_sync(&fixture.project).await.unwrap();
+        assert_eq!(result.conflicts, vec!["chapter.md"]);
+    }
 
     #[tokio::test]
     #[serial(sync_data_dir)]
@@ -2969,6 +3810,7 @@ mod tests {
             identity_hash: &identity_hash,
             auth: &auth,
             deleted_dir: deleted.path(),
+            sync_dir: deleted.path(),
         };
         let baseline = state.common_hashes.get("chapter.md").map(String::as_str);
         let etag = state.remote_etags.get("chapter.md").map(String::as_str);
@@ -3854,14 +4696,13 @@ mod tests {
             Path::new(&fixture.project).join("chapter.md"),
             b"edited during transfer".to_vec(),
         ));
-        assert!(!perform_sync(&fixture.project)
-            .await
-            .unwrap()
-            .errors
-            .is_empty());
+        // The uploaded bytes become the baseline; the edit made meanwhile is
+        // not blessed, it is ahead of that version and uploads next time.
+        let result = perform_sync(&fixture.project).await.unwrap();
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
         assert_eq!(
             read_sync_state(&fixture.project).unwrap().common_hashes["chapter.md"],
-            hash(b"baseline")
+            hash(b"to upload")
         );
         assert_eq!(
             fixture.server.state.lock().unwrap().files[&remote],
@@ -3871,11 +4712,13 @@ mod tests {
             std::fs::read(Path::new(&fixture.project).join("chapter.md")).unwrap(),
             b"edited during transfer"
         );
-        assert!(!perform_sync(&fixture.project)
-            .await
-            .unwrap()
-            .errors
-            .is_empty());
+        let result = perform_sync(&fixture.project).await.unwrap();
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        assert!(result.conflicts.is_empty());
+        assert_eq!(
+            fixture.server.state.lock().unwrap().files[&remote],
+            b"edited during transfer"
+        );
     }
 
     #[tokio::test]
@@ -4374,6 +5217,89 @@ mod tests {
         );
     }
 
+    /// [regression] After an Apache `mod_dav` upload that returned a weak ETag
+    /// (`state.remote_etags` empty), the next background full scan must fetch
+    /// the remote file before snapshotting local bytes, so a 1 s auto-save
+    /// during that `GET` uploads cleanly instead of failing with a self-conflict.
+    #[tokio::test]
+    #[serial(sync_data_dir)]
+    async fn autosaving_during_unvalidated_full_scan_get_uploads_instead_of_conflicting() {
+        let fixture = SyncFixture::new();
+        let chapter = "《北京战争》：十丈黄尘千尺雪.md";
+        fixture.local_write(chapter, CHAPTER.as_bytes());
+        clean_sync(&fixture.project).await;
+
+        let mut state = read_sync_state(&fixture.project).unwrap();
+        state.remote_etags.remove(chapter);
+        write_sync_state(&fixture.project, &state).unwrap();
+
+        let typed = CHAPTER.replace(
+            "雪落北京",
+            "死于现实的幻想，到底算什么。与那些靠金手指一键清",
+        );
+        fixture.server.state.lock().unwrap().edit_local = Some((
+            "GET".into(),
+            fixture.remote_path(chapter),
+            Path::new(&fixture.project).join(chapter),
+            typed.as_bytes().to_vec(),
+        ));
+
+        let status = perform_sync(&fixture.project).await.unwrap();
+        assert!(status.errors.is_empty(), "{:?}", status.errors);
+        assert!(status.conflicts.is_empty());
+        assert_eq!(status.files_uploaded, 1);
+        assert_eq!(fixture.remote(chapter).unwrap(), typed.as_bytes());
+        let saved = read_sync_state(&fixture.project).unwrap();
+        assert_eq!(saved.common_hashes[chapter], hash(typed.as_bytes()));
+        assert!(saved.remote_etags.contains_key(chapter));
+    }
+
+    /// [regression] Back-to-back saves within Apache `mod_dav`'s 1-second
+    /// `mtime` window see `W/"…"` on the first `PUT` and the immediate next
+    /// `GET`, then promote to the strong validator once the second ticks over.
+    #[tokio::test]
+    #[serial(sync_data_dir)]
+    async fn apache_same_second_weak_etag_after_put_promotes_and_replaces_cleanly() {
+        let fixture = SyncFixture::new();
+        let chapter = "《北京战争》：十丈黄尘千尺雪.md";
+        fixture.local_write(chapter, CHAPTER.as_bytes());
+        clean_sync(&fixture.project).await;
+
+        let remote_path = fixture.remote_path(chapter);
+        {
+            let mut srv = fixture.server.state.lock().unwrap();
+            srv.weak_etag_responses
+                .insert(("PUT".into(), remote_path.clone()), 1);
+            srv.weak_etag_responses
+                .insert(("GET".into(), remote_path.clone()), 1);
+        }
+
+        let edit_1 = CHAPTER.replace("雪落北京", "雪落北京，十丈黄尘");
+        fixture.local_write(chapter, edit_1.as_bytes());
+        let first = sync_editor_files(&fixture.project, vec![chapter.into()])
+            .await
+            .unwrap();
+        assert!(first.errors.is_empty(), "{:?}", first.errors);
+        assert_eq!(first.files_uploaded, 1);
+        assert!(
+            !read_sync_state(&fixture.project)
+                .unwrap()
+                .remote_etags
+                .contains_key(chapter),
+            "weak PUT ETag must not be stored as strong"
+        );
+
+        let edit_2 = CHAPTER.replace("雪落北京", "雪落北京，十丈黄尘千尺雪");
+        fixture.local_write(chapter, edit_2.as_bytes());
+        let second = sync_editor_files(&fixture.project, vec![chapter.into()])
+            .await
+            .unwrap();
+        assert!(second.errors.is_empty(), "{:?}", second.errors);
+        assert!(second.conflicts.is_empty());
+        assert_eq!(second.files_uploaded, 1);
+        assert_eq!(fixture.remote(chapter).unwrap(), edit_2.as_bytes());
+    }
+
     #[cfg(unix)]
     #[test]
     #[serial(sync_data_dir)]
@@ -4387,5 +5313,105 @@ mod tests {
             std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
             0o600
         );
+    }
+
+    #[tokio::test]
+    #[serial(sync_data_dir)]
+    #[serial(settings_data_dir)]
+    async fn folder_view_and_file_meta_sync_and_crdt_merge_across_devices() {
+        use crate::commands::file::list_directory;
+        use crate::commands::settings::{
+            get_effective_settings, write_directory_view, SettingsDataDirGuard,
+        };
+        use crate::services::file_tree_meta::{
+            read_file_meta_sync, LogicalFileTimes, ProjectFileMeta, FILE_META_SIDECAR_REL,
+        };
+
+        let settings_tmp = tempfile::tempdir().unwrap();
+        let _settings_guard = SettingsDataDirGuard::set(settings_tmp.path());
+
+        let mac = SyncFixture::new();
+        mac.local_write("a.md", b"# A\n");
+        mac.local_write("b.md", b"# B\n");
+        write_directory_view(
+            mac.project.clone(),
+            Some("mtime-desc".into()),
+            None,
+            Some(vec!["b.md".into(), "a.md".into()]),
+        )
+        .await
+        .unwrap();
+
+        let mut seeded = ProjectFileMeta::default();
+        seeded.files.insert(
+            "a.md".into(),
+            LogicalFileTimes {
+                created_at: 1_700_000_000_000,
+                modified_at: 1_700_000_100_000,
+            },
+        );
+        seeded.files.insert(
+            "b.md".into(),
+            LogicalFileTimes {
+                created_at: 1_700_000_050_000,
+                modified_at: 1_700_000_900_000,
+            },
+        );
+        std::fs::write(
+            Path::new(&mac.project).join(FILE_META_SIDECAR_REL),
+            serde_json::to_vec_pretty(&seeded).unwrap(),
+        )
+        .unwrap();
+
+        clean_sync(&mac.project).await;
+
+        let phone_dir = tempfile::tempdir().unwrap();
+        let phone = phone_dir.path().to_str().unwrap().to_owned();
+        let id = local_project_id(Path::new(&mac.project)).unwrap().unwrap();
+        write_project_identity(phone_dir.path(), &id).unwrap();
+        save_sync_config_to_disk(&phone, &read_sync_config(&mac.project).unwrap()).unwrap();
+
+        let dl = perform_sync(&phone).await.unwrap();
+        assert!(dl.errors.is_empty(), "{:?}", dl.errors);
+        assert!(dl.conflicts.is_empty());
+
+        let eff = get_effective_settings(Some(phone.clone())).await.unwrap();
+        assert_eq!(eff.view.sort_mode, "mtime-desc");
+        assert_eq!(eff.custom_order, vec!["b.md", "a.md"]);
+
+        let listed = list_directory(phone.clone(), None).await.unwrap();
+        let b_entry = listed.iter().find(|e| e.name == "b.md").unwrap();
+        assert_eq!(b_entry.mtime, Some(1_700_000_900_000));
+        assert_eq!(b_entry.ctime, Some(1_700_000_050_000));
+
+        // Concurrent edits to file-meta.json on Mac and Phone CRDT-merge without conflict.
+        let mut mac_meta = read_file_meta_sync(Path::new(&mac.project));
+        mac_meta.files.get_mut("a.md").unwrap().modified_at = 1_700_001_500_000;
+        std::fs::write(
+            Path::new(&mac.project).join(FILE_META_SIDECAR_REL),
+            serde_json::to_vec_pretty(&mac_meta).unwrap(),
+        )
+        .unwrap();
+        clean_sync(&mac.project).await;
+
+        let mut phone_meta = read_file_meta_sync(Path::new(&phone));
+        phone_meta.files.get_mut("b.md").unwrap().modified_at = 1_700_002_000_000;
+        std::fs::write(
+            Path::new(&phone).join(FILE_META_SIDECAR_REL),
+            serde_json::to_vec_pretty(&phone_meta).unwrap(),
+        )
+        .unwrap();
+
+        let merged = perform_sync(&phone).await.unwrap();
+        assert!(merged.errors.is_empty(), "{:?}", merged.errors);
+        assert!(merged.conflicts.is_empty());
+
+        let converged = perform_sync(&mac.project).await.unwrap();
+        assert!(converged.errors.is_empty(), "{:?}", converged.errors);
+        assert!(converged.conflicts.is_empty());
+
+        let final_mac = read_file_meta_sync(Path::new(&mac.project));
+        assert_eq!(final_mac.files["a.md"].modified_at, 1_700_001_500_000);
+        assert_eq!(final_mac.files["b.md"].modified_at, 1_700_002_000_000);
     }
 }

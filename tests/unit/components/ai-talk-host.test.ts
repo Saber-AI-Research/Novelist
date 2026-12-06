@@ -6,10 +6,10 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
  * glue around `commands` and `listen`.
  */
 
-const { aiFetchStreamStart, aiFetchStreamCancel, listen, tabsState, editorViewMap } = vi.hoisted(() => {
+const { invoke, aiFetchStreamCancel, listen, tabsState, editorViewMap } = vi.hoisted(() => {
   const editorViewMap = new Map<string, any>();
   return {
-    aiFetchStreamStart: vi.fn(),
+    invoke: vi.fn(),
     aiFetchStreamCancel: vi.fn(),
     listen: vi.fn(),
     tabsState: {
@@ -21,8 +21,9 @@ const { aiFetchStreamStart, aiFetchStreamCancel, listen, tabsState, editorViewMa
 });
 
 vi.mock('$lib/ipc/commands', () => ({
-  commands: { aiFetchStreamStart, aiFetchStreamCancel },
+  commands: { aiFetchStreamCancel },
 }));
+vi.mock('@tauri-apps/api/core', () => ({ invoke }));
 
 vi.mock('@tauri-apps/api/event', () => ({ listen }));
 
@@ -40,12 +41,13 @@ import {
   startAiStream,
   cancelAiStream,
   aiStream,
+  PREPARED_STREAM_TTL_MS,
 } from '$lib/components/ai-talk/host';
 
 beforeEach(() => {
-  aiFetchStreamStart.mockReset();
+  invoke.mockReset();
   aiFetchStreamCancel.mockReset();
-  listen.mockReset();
+  listen.mockReset().mockResolvedValue(() => {});
   tabsState.activeTab = null;
   tabsState.updateContent.mockClear();
   editorViewMap.clear();
@@ -118,16 +120,74 @@ describe('[contract] replaceEditorRange', () => {
 });
 
 describe('[contract] startAiStream / cancelAiStream', () => {
-  it('startAiStream returns the Rust-side stream id on ok', async () => {
-    aiFetchStreamStart.mockResolvedValue({ status: 'ok', data: 'stream-42' });
+  it('subscribes before starting the native request and uses that channel id', async () => {
+    invoke.mockResolvedValue(null);
     const id = await startAiStream({ url: 'https://x', headers: [], body: '{}', sse: true });
-    expect(id).toBe('stream-42');
-    expect(aiFetchStreamStart).toHaveBeenCalledWith({ url: 'https://x', headers: [], body: '{}', sse: true });
+    expect(invoke).toHaveBeenCalledWith('ai_fetch_stream_start_ready', { streamId: id, req: { url: 'https://x', headers: [], body: '{}', sse: true } });
+    expect(listen.mock.invocationCallOrder[0]).toBeLessThan(invoke.mock.invocationCallOrder[0]);
+    await cancelAiStream(id).catch(() => {});
   });
 
   it('startAiStream throws on error', async () => {
-    aiFetchStreamStart.mockResolvedValue({ status: 'error', error: 'timeout' });
+    const unlisten = vi.fn();
+    listen.mockResolvedValue(unlisten);
+    invoke.mockRejectedValue(new Error('timeout'));
     await expect(startAiStream({ url: '', headers: [], body: '', sse: false })).rejects.toThrow('timeout');
+    expect(unlisten).toHaveBeenCalledOnce();
+  });
+
+  it('retains chunks and completion emitted before start returns', async () => {
+    let emit: (event: { payload: unknown }) => void = () => {};
+    const unlisten = vi.fn();
+    listen.mockImplementation(async (_channel, callback) => { emit = callback; return unlisten; });
+    invoke.mockImplementation(async () => {
+      emit({ payload: { kind: 'chunk', data: 'immediate response' } });
+      emit({ payload: { kind: 'done' } });
+    });
+    const id = await startAiStream({ url: 'https://x', headers: [], body: '{}', sse: true });
+    const events = [];
+    for await (const event of aiStream(id)) events.push(event);
+    expect(events).toEqual([{ kind: 'chunk', data: 'immediate response' }, { kind: 'done' }]);
+    expect(unlisten).toHaveBeenCalledOnce();
+  });
+
+  it('releases a started stream nobody consumes after the TTL', async () => {
+    vi.useFakeTimers();
+    try {
+      const unlisten = vi.fn();
+      listen.mockResolvedValue(unlisten);
+      invoke.mockResolvedValue(null);
+      aiFetchStreamCancel.mockResolvedValue({ status: 'ok', data: null });
+      const id = await startAiStream({ url: 'https://x', headers: [], body: '{}', sse: true });
+      await vi.advanceTimersByTimeAsync(PREPARED_STREAM_TTL_MS - 1);
+      expect(unlisten).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(unlisten).toHaveBeenCalledOnce();
+      expect(aiFetchStreamCancel).toHaveBeenCalledWith(id);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a consumed stream is not released by the TTL', async () => {
+    vi.useFakeTimers();
+    try {
+      let emit: (event: { payload: unknown }) => void = () => {};
+      const unlisten = vi.fn();
+      listen.mockImplementation(async (_channel, callback) => { emit = callback; return unlisten; });
+      invoke.mockResolvedValue(null);
+      const id = await startAiStream({ url: 'https://x', headers: [], body: '{}', sse: true });
+      const it = aiStream(id);
+      const first = it.next();
+      await vi.advanceTimersByTimeAsync(PREPARED_STREAM_TTL_MS * 2);
+      expect(unlisten).not.toHaveBeenCalled();
+      expect(aiFetchStreamCancel).not.toHaveBeenCalled();
+      emit({ payload: { kind: 'done' } });
+      await expect(first).resolves.toEqual({ value: { kind: 'done' }, done: false });
+      await it.return(undefined);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('cancelAiStream resolves on ok, throws on error', async () => {

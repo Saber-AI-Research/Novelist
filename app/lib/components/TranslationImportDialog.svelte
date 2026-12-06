@@ -453,7 +453,7 @@
   .submit-button {
     border-color: var(--novelist-accent);
     background: var(--novelist-accent);
-    color: #fff;
+    color: var(--novelist-on-accent);
   }
   button:disabled {
     opacity: 0.5;

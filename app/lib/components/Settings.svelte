@@ -1,9 +1,12 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
+  import { syncCurrentProject, resolveProjectSyncConflict } from '$lib/services/project-sync';
+  import { projectSync } from '$lib/stores/project-sync.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { builtinThemes, loadCustomThemes, addCustomTheme, removeCustomTheme } from '$lib/themes';
-  import { commands, type SyncConfigMasked } from '$lib/ipc/commands';
+  import { commands, type ConflictResolution, type SyncConfigMasked } from '$lib/ipc/commands';
+  import { nonConflictErrors } from '$lib/services/cloud-sync-status';
   import { aiTalkSettings } from '$lib/components/ai-talk/settings.svelte';
   import { decodeConfigTransfer, encodeConfigTransfer, isTransferSyncConfig } from '$lib/services/config-transfer';
   import { DEFAULT_WEBDAV_DIRECTORY, normalizeWebdavDirectory, webdavDirectoryUrl } from '$lib/services/webdav-directory';
@@ -22,6 +25,7 @@
   import SettingsImageHostsPanel from './SettingsImageHostsPanel.svelte';
   import SettingsPublishPanel from './SettingsPublishPanel.svelte';
   import SettingsSwitch from './SettingsSwitch.svelte';
+  import SyncConflicts from './SyncConflicts.svelte';
   import CloudAccountPanel from '$lib/components/CloudAccountPanel.svelte';
   import AccountPanel from '$lib/components/AccountPanel.svelte';
   import MacroHint from './MacroHint.svelte';
@@ -576,6 +580,22 @@
     };
   }
   let syncConfig = $state<SyncConfigMasked>(emptySyncConfig());
+  /** Keep optional account configuration separate from project file sync. */
+  type SyncPane = 'cloud' | 'project' | 'account';
+  const SYNC_PANES: readonly { id: SyncPane; labelKey: string }[] = [
+    { id: 'cloud', labelKey: 'settings.sync.pane.cloud' },
+    { id: 'project', labelKey: 'settings.sync.pane.project' },
+    { id: 'account', labelKey: 'settings.sync.pane.account' },
+  ];
+  function syncPaneKeydown(event: KeyboardEvent, index: number) {
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? SYNC_PANES.length - 1
+      : event.key === 'ArrowRight' ? (index + 1) % SYNC_PANES.length
+      : event.key === 'ArrowLeft' ? (index + SYNC_PANES.length - 1) % SYNC_PANES.length : null;
+    if (next === null) return;
+    event.preventDefault();
+    uiStore.syncSettingsPane = SYNC_PANES[next].id;
+    (event.currentTarget as HTMLElement).parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
+  }
   let syncDirectoryInput = $state(DEFAULT_WEBDAV_DIRECTORY);
   let syncUseEndpointFolder = $state(false);
   let syncConfigError = $state<string | null>(null);
@@ -609,8 +629,18 @@
   let syncInProgress = $state(false);
   let lastSyncTime = $state<string | null>(null);
   let syncErrors = $state<string[]>([]);
+  let syncConflicts = $state<string[]>([]);
+  let syncResolving = $state(false);
+  let syncResolutionNotice = $state<string | null>(null);
+  let syncResolutionError = $state<string | null>(null);
   /** Set when another device already migrated this project's legacy sync folder. */
   let adoptableProjectId = $state<string | null>(null);
+  const latestManualStatus = $derived(projectSync.projectDir === projectStore.dirPath ? projectSync.lastStatus : null);
+  const shownSyncErrors = $derived(latestManualStatus ? nonConflictErrors(latestManualStatus) : syncErrors);
+  const shownSyncConflicts = $derived(latestManualStatus?.conflicts ?? syncConflicts);
+  const shownLastSyncTime = $derived(latestManualStatus?.last_sync ?? lastSyncTime);
+  const shownAdoptableProjectId = $derived(latestManualStatus?.adoptable_project_id ?? adoptableProjectId);
+
 
   async function loadSyncConfig(projectDir: string) {
     syncLoadingFor = projectDir;
@@ -618,6 +648,9 @@
     invalidateSyncTest();
     lastSyncTime = null;
     syncErrors = [];
+    syncConflicts = [];
+    syncResolutionNotice = null;
+    syncResolutionError = null;
     syncConfigError = null;
     syncDirectoryNotice = null;
     adoptableProjectId = null;
@@ -695,39 +728,53 @@
 
   async function syncNow() {
     const projectDir = projectStore.dirPath;
-    if (!projectDir) return;
+    if (!projectDir || projectSync.busy) return;
     if (!await saveSyncConfig()) return;
     if (syncLoadedFor !== projectDir || projectStore.dirPath !== projectDir) return;
     syncInProgress = true;
     syncErrors = [];
+    syncConflicts = [];
+    syncResolutionNotice = null;
+    syncResolutionError = null;
     adoptableProjectId = null;
     try {
-      const status = await invoke('sync_now', { projectDir }) as {
-        last_sync: string | null;
-        files_uploaded: number;
-        files_downloaded: number;
-        errors: string[];
-        conflicts?: string[];
-        in_progress: boolean;
-        adoptable_project_id: string | null;
-      };
+      await syncCurrentProject({ onResult(status) {
       if (projectStore.dirPath === projectDir) {
         lastSyncTime = status.last_sync;
-        syncErrors = [
-          ...status.errors,
-          ...(status.conflicts ?? []).map((path) => t('settings.sync.conflict', { path })),
-        ];
+        syncErrors = nonConflictErrors(status);
+        syncConflicts = status.conflicts;
         adoptableProjectId = status.adoptable_project_id ?? null;
       }
+      } });
     } catch (e) {
       if (projectStore.dirPath === projectDir) syncErrors = [String(e)];
     }
     syncInProgress = false;
   }
 
+  async function resolveSyncConflict(path: string, resolution: ConflictResolution) {
+    const dir = projectStore.dirPath;
+    if (!dir || syncResolving || projectSync.busy) return;
+    syncResolving = true;
+    syncResolutionNotice = null;
+    syncResolutionError = null;
+    syncErrors = [];
+    try {
+      const copy = await resolveProjectSyncConflict(dir, path, resolution);
+      if (projectStore.dirPath !== dir) return;
+      if (copy) syncResolutionNotice = t('cloud.conflict.copySaved', { path: copy });
+      syncConflicts = [];
+      await syncCurrentProject();
+    } catch (error) {
+      if (projectStore.dirPath === dir) syncResolutionError = error instanceof Error ? error.message : String(error);
+    } finally {
+      syncResolving = false;
+    }
+  }
+
   async function adoptSyncIdentity() {
     const projectDir = projectStore.dirPath;
-    const projectId = adoptableProjectId;
+    const projectId = shownAdoptableProjectId;
     if (!projectDir || !projectId) return;
     try {
       await invoke('adopt_sync_identity', { projectDir, projectId });
@@ -783,6 +830,9 @@
       await invoke('import_sync_config', { projectDir, config: payload.sync });
       aiTalkSettings.update(payload.aiTalk);
       await loadSyncConfig(projectDir);
+      // Re-arm background sync; without this an imported config stays idle
+      // until the project is reopened.
+      window.dispatchEvent(new CustomEvent('novelist-sync-config-changed', { detail: { projectDir, source: 'settings' } }));
       configTransferStatus = 'success';
     } catch (error) {
       configTransferStatus = 'error';
@@ -1466,7 +1516,7 @@
                 <span class="text-sm" style="color: var(--novelist-text);">{shortcutsStore.labels[cmdId]}</span>
                 <div class="flex items-center gap-2">
                   {#if isRecording}
-                    <span class="text-xs px-2 py-1 rounded" style="background: var(--novelist-accent); color: #fff; animation: pulse 1s infinite;">{t('settings.shortcuts.pressKeys')}</span>
+                    <span class="text-xs px-2 py-1 rounded" style="background: var(--novelist-accent); color: var(--novelist-on-accent); animation: pulse 1s infinite;">{t('settings.shortcuts.pressKeys')}</span>
                   {:else}
                     <!-- svelte-ignore a11y_click_events_have_key_events -->
                     <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -1505,7 +1555,7 @@
                 <span class="text-sm" style="color: var(--novelist-text);">{shortcutsStore.labels[cmdId]}</span>
                 <div class="flex items-center gap-2">
                   {#if isRecording}
-                    <span class="text-xs px-2 py-1 rounded" style="background: var(--novelist-accent); color: #fff; animation: pulse 1s infinite;">{t('settings.shortcuts.pressKeys')}</span>
+                    <span class="text-xs px-2 py-1 rounded" style="background: var(--novelist-accent); color: var(--novelist-on-accent); animation: pulse 1s infinite;">{t('settings.shortcuts.pressKeys')}</span>
                   {:else}
                     <!-- svelte-ignore a11y_click_events_have_key_events -->
                     <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -1591,7 +1641,7 @@
                 />
                 <button
                   class="text-xs px-3 py-1 rounded cursor-pointer"
-                  style="background: var(--novelist-accent); color: #fff; border: none;"
+                  style="background: var(--novelist-accent); color: var(--novelist-on-accent); border: none;"
                   onclick={handleSaveAsTemplate}
                   disabled={savingTemplate || !saveTemplateName.trim()}
                 >{savingTemplate ? t('settings.templates.saving') : t('settings.templates.save')}</button>
@@ -1609,7 +1659,7 @@
           </div>
 
           {#if templateError}
-            <div class="rounded p-2 mb-2 text-xs" style="background: color-mix(in srgb, #ef4444 10%, transparent); color: #ef4444; border: 1px solid #ef4444;">
+            <div class="rounded p-2 mb-2 text-xs" style="background: color-mix(in srgb, var(--novelist-error) 10%, transparent); color: var(--novelist-error); border: 1px solid var(--novelist-error);">
               {templateError}
             </div>
           {/if}
@@ -1674,7 +1724,7 @@
             <button
               type="button"
               class="shrink-0 rounded px-2.5 py-1 text-xs font-medium cursor-pointer"
-              style="background: var(--novelist-accent); color: white; border: none;"
+              style="background: var(--novelist-accent); color: var(--novelist-on-accent); border: none;"
               onclick={reloadApp}
             >{t('settings.plugins.reloadApp')}</button>
           </div>
@@ -1750,25 +1800,59 @@
       {:else if activeSection === 'publish'}
         <SettingsPublishPanel />
       {:else if activeSection === 'sync'}
-        <div class="mb-5 pb-5" data-testid="settings-sync-account" style="border-bottom: 1px solid var(--novelist-border);">
-          <AccountPanel />
-        </div>
+          <div class="sync-pane-tabs" role="tablist" aria-label={t('settings.sync')} data-testid="settings-sync-panes">
+            {#each SYNC_PANES as pane, index (pane.id)}
+              <button
+                type="button"
+                role="tab"
+                class="sync-pane-tab"
+                aria-selected={uiStore.syncSettingsPane === pane.id}
+                aria-controls={`sync-panel-${pane.id}`}
+                id={`sync-tab-${pane.id}`}
+                tabindex={uiStore.syncSettingsPane === pane.id ? 0 : -1}
+                data-testid={`settings-sync-pane-${pane.id}`}
+                onclick={() => { uiStore.syncSettingsPane = pane.id; }}
+                onkeydown={(event) => syncPaneKeydown(event, index)}
+              >{t(pane.labelKey)}</button>
+            {/each}
+          </div>
 
-        <div class="mb-5 pb-5" data-testid="settings-sync-cloud" style="border-bottom: 1px solid var(--novelist-border);">
-          <CloudAccountPanel projectDir={projectStore.dirPath} {onOpenProject} />
-        </div>
+        {#if uiStore.syncSettingsPane === 'account'}
+          <div class="sync-group" id="sync-panel-account" role="tabpanel" aria-labelledby="sync-tab-account" data-testid="settings-sync-account">
+            <AccountPanel compact={phoneLayout} />
+          </div>
+        {/if}
 
+        {#if uiStore.syncSettingsPane === 'cloud'}
+          <div class="sync-group" id="sync-panel-cloud" role="tabpanel" aria-labelledby="sync-tab-cloud" data-testid="settings-sync-cloud">
+            <CloudAccountPanel projectDir={projectStore.dirPath} {onOpenProject} compact={phoneLayout} />
+          </div>
+        {/if}
+
+        {#if uiStore.syncSettingsPane === 'project'}
+        <div id="sync-panel-project" role="tabpanel" aria-labelledby="sync-tab-project">
         <h3 class="text-xs font-semibold uppercase tracking-wide mb-4" style="color: var(--novelist-text-secondary);">{t('settings.sync.webdav')}</h3>
 
         {#if !projectStore.dirPath}
           <p class="text-sm" style="color: var(--novelist-text-secondary);">{t('settings.sync.openProject')}</p>
         {:else if !syncLoaded}
           {#if syncConfigError}
-            <p class="text-xs" role="alert" data-testid="sync-config-error" style="color: #ef4444;">{syncConfigError}</p>
+            <p class="text-xs" role="alert" data-testid="sync-config-error" style="color: var(--novelist-error);">{syncConfigError}</p>
           {:else}
             <p class="text-sm" style="color: var(--novelist-text-secondary);">{t('settings.plugins.loading')}</p>
           {/if}
         {:else}
+          <SyncConflicts
+            paths={shownSyncConflicts}
+            busy={syncResolving || syncInProgress || projectSync.busy}
+            onResolve={resolveSyncConflict}
+          />
+          {#if syncResolutionNotice}
+            <p class="text-xs mb-2" role="status">{syncResolutionNotice}</p>
+          {/if}
+          {#if syncResolutionError}
+            <p class="text-xs mb-2" role="alert" style="color: var(--novelist-error);">{syncResolutionError}</p>
+          {/if}
           <div class="flex items-center justify-between mb-3">
             <label for="sync-enabled" class="text-sm">{t('settings.sync.enabled')}</label>
             <SettingsSwitch
@@ -1786,6 +1870,7 @@
             <label for="sync-webdav-url" class="text-sm block mb-1">{t('settings.sync.url')}</label>
             <input
               id="sync-webdav-url"
+              data-testid="sync-webdav-url"
               type="text"
               class="text-sm px-2 py-1 rounded w-full"
               style="background: var(--novelist-bg-secondary); color: var(--novelist-text); border: 1px solid var(--novelist-border);"
@@ -1796,6 +1881,144 @@
               onblur={saveSyncConfig}
             />
           </div>
+          {#if !phoneLayout}{@render syncDirectoryFields()}{/if}
+
+          {#if syncConfigError}
+            <p class="text-xs mb-3" role="alert" data-testid="sync-config-error" style="color: var(--novelist-error);">{syncConfigError}</p>
+          {/if}
+          {#if syncDirectoryNotice}
+            <p class="text-xs mb-3" role="status" data-testid="sync-directory-notice" style="color: var(--novelist-text-secondary);">{syncDirectoryNotice}</p>
+          {/if}
+
+          <div class="mb-3">
+            <label for="sync-username" class="text-sm block mb-1">{t('settings.sync.username')}</label>
+            <input
+              id="sync-username"
+              type="text"
+              class="text-sm px-2 py-1 rounded w-full"
+              style="background: var(--novelist-bg-secondary); color: var(--novelist-text); border: 1px solid var(--novelist-border);"
+              value={syncConfig.username}
+              readonly={syncConfig.cloud_account}
+              oninput={(e) => { syncConfig.username = (e.target as HTMLInputElement).value; invalidateSyncTest(); }}
+              onblur={saveSyncConfig}
+            />
+          </div>
+
+          <div class="mb-3">
+            <label for="sync-password" class="text-sm block mb-1">{t('settings.sync.password')}</label>
+            <input
+              id="sync-password"
+              type="password"
+              class="text-sm px-2 py-1 rounded w-full"
+              style="background: var(--novelist-bg-secondary); color: var(--novelist-text); border: 1px solid var(--novelist-border);"
+              value={syncConfig.password}
+              readonly={syncConfig.cloud_account}
+              oninput={(e) => { syncConfig.password = (e.target as HTMLInputElement).value; invalidateSyncTest(); }}
+              onblur={saveSyncConfig}
+            />
+          </div>
+
+          {#if !phoneLayout}{@render syncCadenceFields()}{/if}
+
+          <div class="flex gap-2 mb-3">
+            <button
+              class="text-xs px-3 py-1.5 rounded cursor-pointer"
+              style="background: var(--novelist-bg-secondary); color: var(--novelist-text); border: 1px solid var(--novelist-border);"
+              onclick={testConnection}
+              disabled={syncTestResult === 'testing'}
+            >{syncTestResult === 'testing' ? t('settings.sync.testing') : t('settings.sync.testConnection')}</button>
+            <button
+              class="text-xs px-3 py-1.5 rounded cursor-pointer"
+              style="background: var(--novelist-accent); color: var(--novelist-on-accent); border: none;"
+              onclick={syncNow}
+              disabled={syncInProgress || projectSync.busy}
+            >{syncInProgress ? t('settings.sync.syncing') : t('settings.sync.syncNow')}</button>
+          </div>
+
+          {#if !phoneLayout}{@render syncConfigTransfer()}{/if}
+
+          {#if syncTestResult === 'success'}
+            <div class="text-xs mb-2" style="color: var(--novelist-success);">{t('settings.sync.connectionSuccess')}</div>
+          {:else if syncTestResult === 'fail'}
+            <div class="text-xs mb-2" style="color: var(--novelist-error);">{t('settings.sync.connectionFailed')}</div>
+          {/if}
+
+          {#if shownLastSyncTime}
+            <div class="text-xs mb-2" style="color: var(--novelist-text-secondary);">{t('settings.sync.lastSync', { time: shownLastSyncTime })}</div>
+          {/if}
+
+          {#if shownSyncErrors.length > 0}
+            <div class="rounded p-2 mb-2 text-xs" style="background: color-mix(in srgb, var(--novelist-error) 10%, transparent); color: var(--novelist-error); border: 1px solid var(--novelist-error);">
+              {#each shownSyncErrors as err}
+                <div>{err}</div>
+              {/each}
+            </div>
+          {/if}
+
+
+
+          {#if shownAdoptableProjectId}
+            <div class="rounded p-2 mb-2 text-xs flex items-center justify-between gap-3" data-testid="sync-adopt-notice" style="background: color-mix(in srgb, var(--novelist-accent) 10%, var(--novelist-bg)); border: 1px solid color-mix(in srgb, var(--novelist-accent) 40%, var(--novelist-border));">
+              <span>{t('settings.sync.adoptPrompt')}</span>
+              <button
+                type="button"
+                class="shrink-0 rounded px-2.5 py-1 text-xs font-medium cursor-pointer"
+                style="background: var(--novelist-accent); color: var(--novelist-on-accent); border: none;"
+                data-testid="sync-adopt-button"
+                disabled={syncInProgress || projectSync.busy}
+                onclick={adoptSyncIdentity}
+              >{t('settings.sync.adoptButton')}</button>
+            </div>
+          {/if}
+
+          {#if phoneLayout}
+            <details class="sync-advanced" open={!!syncConfigError} data-testid="sync-advanced">
+              <summary>{t('settings.sync.advanced')}</summary>
+              {@render syncDirectoryFields()}
+              {@render syncCadenceFields()}
+              {@render syncConfigTransfer()}
+              {@render syncPathNote()}
+            </details>
+          {:else}
+            {@render syncPathNote()}
+          {/if}
+        {/if}
+        </div>
+        {/if}
+
+      {:else if activeSection.startsWith('plugin:')}
+        {@const pluginId = activeSection.slice('plugin:'.length)}
+        {@const entry = pluginSettings.get(pluginId)}
+        {@const headerLabel = entry?.labelKey ? t(entry.labelKey) : (entry?.label ?? pluginId)}
+        <div class="flex items-center gap-3 mb-4">
+          <h3 class="text-xs font-semibold uppercase tracking-wide flex-1" style="color: var(--novelist-text-secondary);">
+            {headerLabel}
+          </h3>
+          {#if entry?.panelId}
+            <button
+              type="button"
+              class="text-xs px-2 py-1 rounded cursor-pointer"
+              style="border: 1px solid var(--novelist-border); background: var(--novelist-bg-secondary); color: var(--novelist-text);"
+              data-testid="open-in-panel-{pluginId}"
+              onclick={() => { if (entry?.panelId) { extensionStore.openPanel(entry.panelId); onClose(); } }}
+              title={t('settings.plugins.section.openInPanelTooltip')}
+            >{t('settings.plugins.section.openInPanel')}</button>
+          {/if}
+        </div>
+        {#if pluginSettingsComponents[pluginId]}
+          {@const Comp = pluginSettingsComponents[pluginId]}
+          <Comp />
+        {:else}
+          <div class="text-xs" style="color: var(--novelist-text-secondary);">{t('settings.plugins.section.loading')}</div>
+        {/if}
+      {/if}
+    </div>
+    {/if}
+    </div>
+  </div>
+</div>
+
+{#snippet syncDirectoryFields()}
           <div class="mb-3">
             <label for="sync-remote-directory" class="text-sm block mb-1">{t('webdav.directory.label')}</label>
             <input
@@ -1832,41 +2055,9 @@
             <p class="text-xs mt-1" style="color: var(--novelist-text-secondary);">{t('webdav.directory.saveHint')}</p>
           </div>
 
-          {#if syncConfigError}
-            <p class="text-xs mb-3" role="alert" data-testid="sync-config-error" style="color: #ef4444;">{syncConfigError}</p>
-          {/if}
-          {#if syncDirectoryNotice}
-            <p class="text-xs mb-3" role="status" data-testid="sync-directory-notice" style="color: var(--novelist-text-secondary);">{syncDirectoryNotice}</p>
-          {/if}
+{/snippet}
 
-          <div class="mb-3">
-            <label for="sync-username" class="text-sm block mb-1">{t('settings.sync.username')}</label>
-            <input
-              id="sync-username"
-              type="text"
-              class="text-sm px-2 py-1 rounded w-full"
-              style="background: var(--novelist-bg-secondary); color: var(--novelist-text); border: 1px solid var(--novelist-border);"
-              value={syncConfig.username}
-              readonly={syncConfig.cloud_account}
-              oninput={(e) => { syncConfig.username = (e.target as HTMLInputElement).value; invalidateSyncTest(); }}
-              onblur={saveSyncConfig}
-            />
-          </div>
-
-          <div class="mb-3">
-            <label for="sync-password" class="text-sm block mb-1">{t('settings.sync.password')}</label>
-            <input
-              id="sync-password"
-              type="password"
-              class="text-sm px-2 py-1 rounded w-full"
-              style="background: var(--novelist-bg-secondary); color: var(--novelist-text); border: 1px solid var(--novelist-border);"
-              value={syncConfig.password}
-              readonly={syncConfig.cloud_account}
-              oninput={(e) => { syncConfig.password = (e.target as HTMLInputElement).value; invalidateSyncTest(); }}
-              onblur={saveSyncConfig}
-            />
-          </div>
-
+{#snippet syncCadenceFields()}
           <!-- Every enabled open project uses the foreground reconciler.
                Keep interval_minutes in stored configs for compatibility. -->
           <div class="mb-3" data-testid="sync-interval-realtime">
@@ -1887,21 +2078,9 @@
             <span>{t('settings.sync.legacyAcknowledged')}</span>
           </label>
 
-          <div class="flex gap-2 mb-3">
-            <button
-              class="text-xs px-3 py-1.5 rounded cursor-pointer"
-              style="background: var(--novelist-bg-secondary); color: var(--novelist-text); border: 1px solid var(--novelist-border);"
-              onclick={testConnection}
-              disabled={syncTestResult === 'testing'}
-            >{syncTestResult === 'testing' ? t('settings.sync.testing') : t('settings.sync.testConnection')}</button>
-            <button
-              class="text-xs px-3 py-1.5 rounded cursor-pointer"
-              style="background: var(--novelist-accent); color: #fff; border: none;"
-              onclick={syncNow}
-              disabled={syncInProgress}
-            >{syncInProgress ? t('settings.sync.syncing') : t('settings.sync.syncNow')}</button>
-          </div>
+{/snippet}
 
+{#snippet syncConfigTransfer()}
           <div class="settings-config-transfer" data-testid="settings-config-transfer">
             <button type="button" class="text-xs px-3 py-1.5 rounded cursor-pointer" onclick={copyConfigToClipboard} aria-busy={configTransferStatus === 'copying'} disabled={configTransferStatus === 'copying' || configTransferStatus === 'pasting'}>
               {configTransferStatus === 'copying' ? t('settings.sync.configWorking') : t('settings.sync.copyConfig')}
@@ -1912,82 +2091,21 @@
           </div>
           <p class="settings-config-transfer-hint">{t('settings.sync.configHint')}</p>
           {#if configTransferStatus === 'success'}
-            <div class="text-xs mb-2" role="status" aria-live="polite" style="color: #22c55e;">{t('settings.sync.configSuccess')}</div>
+            <div class="text-xs mb-2" role="status" aria-live="polite" style="color: var(--novelist-success);">{t('settings.sync.configSuccess')}</div>
           {:else if configTransferStatus === 'error'}
-            <div class="text-xs mb-2" role="alert" aria-live="assertive" style="color: #ef4444;">{t('settings.sync.configError', { error: configTransferError })}</div>
+            <div class="text-xs mb-2" role="alert" aria-live="assertive" style="color: var(--novelist-error);">{t('settings.sync.configError', { error: configTransferError })}</div>
           {/if}
 
-          {#if syncTestResult === 'success'}
-            <div class="text-xs mb-2" style="color: #22c55e;">{t('settings.sync.connectionSuccess')}</div>
-          {:else if syncTestResult === 'fail'}
-            <div class="text-xs mb-2" style="color: #ef4444;">{t('settings.sync.connectionFailed')}</div>
-          {/if}
+{/snippet}
 
-          {#if lastSyncTime}
-            <div class="text-xs mb-2" style="color: var(--novelist-text-secondary);">{t('settings.sync.lastSync', { time: lastSyncTime })}</div>
-          {/if}
-
-          {#if syncErrors.length > 0}
-            <div class="rounded p-2 mb-2 text-xs" style="background: color-mix(in srgb, #ef4444 10%, transparent); color: #ef4444; border: 1px solid #ef4444;">
-              {#each syncErrors as err}
-                <div>{err}</div>
-              {/each}
-            </div>
-          {/if}
-
-          {#if adoptableProjectId}
-            <div class="rounded p-2 mb-2 text-xs flex items-center justify-between gap-3" data-testid="sync-adopt-notice" style="background: color-mix(in srgb, var(--novelist-accent) 10%, var(--novelist-bg)); border: 1px solid color-mix(in srgb, var(--novelist-accent) 40%, var(--novelist-border));">
-              <span>{t('settings.sync.adoptPrompt')}</span>
-              <button
-                type="button"
-                class="shrink-0 rounded px-2.5 py-1 text-xs font-medium cursor-pointer"
-                style="background: var(--novelist-accent); color: white; border: none;"
-                data-testid="sync-adopt-button"
-                disabled={syncInProgress}
-                onclick={adoptSyncIdentity}
-              >{t('settings.sync.adoptButton')}</button>
-            </div>
-          {/if}
-
+{#snippet syncPathNote()}
           <div class="mt-3 text-xs" style="color: var(--novelist-text-secondary);">
             {t('settings.sync.syncPath')}
             {#if syncFolderPreview}
               <code class="break-all" data-testid="sync-final-path" style="background: var(--novelist-code-bg); padding: 1px 4px; border-radius: 3px;">{syncFolderPreview}novelist-sync/&lt;project-id&gt;/</code>
             {/if}
           </div>
-        {/if}
-
-      {:else if activeSection.startsWith('plugin:')}
-        {@const pluginId = activeSection.slice('plugin:'.length)}
-        {@const entry = pluginSettings.get(pluginId)}
-        {@const headerLabel = entry?.labelKey ? t(entry.labelKey) : (entry?.label ?? pluginId)}
-        <div class="flex items-center gap-3 mb-4">
-          <h3 class="text-xs font-semibold uppercase tracking-wide flex-1" style="color: var(--novelist-text-secondary);">
-            {headerLabel}
-          </h3>
-          {#if entry?.panelId}
-            <button
-              type="button"
-              class="text-xs px-2 py-1 rounded cursor-pointer"
-              style="border: 1px solid var(--novelist-border); background: var(--novelist-bg-secondary); color: var(--novelist-text);"
-              data-testid="open-in-panel-{pluginId}"
-              onclick={() => { if (entry?.panelId) { extensionStore.openPanel(entry.panelId); onClose(); } }}
-              title={t('settings.plugins.section.openInPanelTooltip')}
-            >{t('settings.plugins.section.openInPanel')}</button>
-          {/if}
-        </div>
-        {#if pluginSettingsComponents[pluginId]}
-          {@const Comp = pluginSettingsComponents[pluginId]}
-          <Comp />
-        {:else}
-          <div class="text-xs" style="color: var(--novelist-text-secondary);">{t('settings.plugins.section.loading')}</div>
-        {/if}
-      {/if}
-    </div>
-    {/if}
-    </div>
-  </div>
-</div>
+{/snippet}
 
 <style>
 :global(.settings-search-flash) {
@@ -2045,6 +2163,58 @@
 }
 
 /* Phone: full-screen sheet, section list → section page. */
+.sync-group {
+  margin-bottom: 1.25rem;
+  padding-bottom: 1.25rem;
+  border-bottom: 1px solid var(--novelist-border);
+}
+.settings-dialog-phone .sync-group {
+  margin-bottom: 0;
+  padding-bottom: 0;
+  border-bottom: none;
+}
+.sync-pane-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 2px;
+  padding: 2px;
+  margin-bottom: 1rem;
+  border-radius: 0.5rem;
+  background: var(--novelist-bg-secondary);
+  border: 1px solid var(--novelist-border);
+}
+.sync-pane-tab {
+  min-height: 2.25rem;
+  padding: 0.25rem 0.5rem;
+  border: none;
+  border-radius: 0.375rem;
+  background: transparent;
+  color: var(--novelist-text-secondary);
+  font-size: 0.8125rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  /* Skip the global 0.3s theme fade so the selected segment switches instantly. */
+  transition: none;
+}
+.sync-pane-tab[aria-selected="true"] {
+  background: var(--novelist-bg);
+  color: var(--novelist-accent);
+  font-weight: 600;
+  box-shadow: 0 0 0 1px var(--novelist-border), 0 1px 2px rgb(0 0 0 / 0.08);
+}
+.sync-advanced {
+  margin-top: 0.75rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--novelist-border);
+}
+.sync-advanced > summary {
+  cursor: pointer;
+  font-size: 0.8125rem;
+  color: var(--novelist-text-secondary);
+  padding: 0.25rem 0 0.75rem;
+}
 .settings-dialog-phone {
   max-width: none;
   height: 100%;
@@ -2079,8 +2249,8 @@
 .settings-phone-icon-btn,
 .settings-phone-icon-spacer {
   flex: 0 0 auto;
-  width: 44px;
-  height: 44px;
+  width: var(--novelist-touch-target);
+  height: var(--novelist-touch-target);
 }
 .settings-phone-icon-btn {
   display: inline-flex;
@@ -2159,12 +2329,12 @@
 
 @media (pointer: coarse) {
   .settings-dialog-touch :global(button:not(.settings-theme-delete)) {
-    min-width: 44px;
-    min-height: 44px;
+    min-width: var(--novelist-touch-target);
+    min-height: var(--novelist-touch-target);
   }
   .settings-dialog-touch :global(select),
   .settings-dialog-touch :global(input:not([type='checkbox']):not([type='radio'])) {
-    min-height: 44px;
+    min-height: var(--novelist-touch-target);
   }
   .settings-dialog-touch :global(input[type='checkbox']),
   .settings-dialog-touch :global(input[type='radio']) {
@@ -2173,14 +2343,14 @@
     height: 22px;
   }
   .settings-dialog-touch .settings-row {
-    min-height: 44px;
+    min-height: var(--novelist-touch-target);
   }
   .settings-dialog-touch .settings-shortcut-badge {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-width: 44px;
-    min-height: 44px;
+    min-width: var(--novelist-touch-target);
+    min-height: var(--novelist-touch-target);
   }
   /* Keep the small visual badge; widen only the hit area. */
   .settings-dialog-touch .settings-theme-delete::after {
@@ -2366,7 +2536,7 @@
 @media (pointer: coarse) {
   .settings-config-transfer button {
     flex: 1 1 180px;
-    min-height: 44px;
+    min-height: var(--novelist-touch-target);
   }
 }
 </style>

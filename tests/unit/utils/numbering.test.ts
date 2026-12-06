@@ -55,6 +55,17 @@ describe('parseNumber — Chinese lower', () => {
     expect(parseNumber('一百二十三')?.value).toBe(123);
     expect(parseNumber('九百九十九')?.value).toBe(999);
   });
+  it('parses 一千 to 九千九百九十九', () => {
+    expect(parseNumber('一千')?.value).toBe(1000);
+    expect(parseNumber('一千零一')?.value).toBe(1001);
+    expect(parseNumber('一千零一十')?.value).toBe(1010);
+    expect(parseNumber('一千零一十二')?.value).toBe(1012);
+    expect(parseNumber('一千零二十三')?.value).toBe(1023);
+    expect(parseNumber('一千一百')?.value).toBe(1100);
+    expect(parseNumber('一千一百零一')?.value).toBe(1101);
+    expect(parseNumber('一千二百三十四')?.value).toBe(1234);
+    expect(parseNumber('九千九百九十九')?.value).toBe(9999);
+  });
   it('returns chinese-lower style', () => {
     expect(parseNumber('五')?.style).toEqual({ kind: 'chinese-lower' });
   });

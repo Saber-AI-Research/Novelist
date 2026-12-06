@@ -45,6 +45,8 @@
   import { OPEN_MOVE_PALETTE_EVENT, type OpenMovePaletteDetail } from '$lib/components/move-file-palette';
   import { platform } from '$lib/stores/platform.svelte';
   import { pickAndStageFile } from '$lib/services/mobile-files';
+  import { dismissTopBackLayer } from '$lib/services/back-layers';
+  import { focusOpenedEditor } from '$lib/editor/focus-after-open';
   import { updaterState } from '$lib/stores/updater-state.svelte';
   import { consumeWindowSeed } from '$lib/services/cli-open';
   import {
@@ -320,6 +322,8 @@
    * the top-most layer. `false` lets Android leave the app as usual.
    */
   function handleSystemBack(): boolean {
+    if (editorCtxMenu) { closeEditorCtxMenu(); return true; }
+    if (dismissTopBackLayer()) return true;
     if (paletteOpen) { paletteOpen = false; return true; }
     if (movePaletteOpen) { movePaletteOpen = false; return true; }
     if (projectSearchOpen) { projectSearchOpen = false; return true; }
@@ -416,19 +420,30 @@
 
   // External-change conflicts awaiting the user's choice, one dialog at a time.
   let conflictQueue = $state<string[]>([]);
-  let conflictFilePath = $derived(conflictQueue[0] ?? null);
+  let conflictDeferred = $state(false);
+  function reviewExternalConflicts() { conflictDeferred = false; }
+  let conflictFilePath = $derived(conflictDeferred ? null : conflictQueue[0] ?? null);
+  // A postponed choice remains blocked. Tab-owned flags follow renames and
+  // disappear only after resolution or an explicit discard/close of the tab.
+  $effect(() => {
+    const pending = [...new Set(tabsStore.allTabs.filter(tab => tab.externalConflict).map(tab => tab.filePath))];
+    const ordered = [...conflictQueue.filter(path => pending.includes(path)), ...pending.filter(path => !conflictQueue.includes(path))];
+    if (ordered.length !== conflictQueue.length || ordered.some((path, i) => path !== conflictQueue[i])) conflictQueue = ordered;
+    if (!ordered.length && conflictDeferred) conflictDeferred = false;
+  });
   // Files whose Keep mine / Load theirs is still running after the dialog closed.
   const resolvingConflicts = new Set<string>();
-  function resolveConflict(path: string, choice: (path: string) => Promise<void>) {
+  async function resolveConflict(path: string, choice: (path: string) => Promise<void>) {
     resolvingConflicts.add(path);
-    void choice(path).finally(() => resolvingConflicts.delete(path));
+    try { await choice(path); }
+    finally { resolvingConflicts.delete(path); }
   }
 
   // Auto-save every dirty tab on the configured interval, but never a file
   // whose conflict is unresolved: that would overwrite the external edit
   // before the user chooses.
   const autoSave = createAutoSave({
-    isBlocked: (path) => conflictQueue.includes(path) || resolvingConflicts.has(path),
+    isBlocked: (path) => tabsStore.hasExternalConflict(path) || resolvingConflicts.has(path),
   });
   $effect(() => {
     autoSave.setInterval(uiStore.editorSettings.autoSaveMinutes);
@@ -980,6 +995,7 @@
       }
     };
     window.addEventListener('novelist-operation-error', handleOperationError);
+    window.addEventListener('novelist-review-external-conflicts', reviewExternalConflicts);
     // Kick off global settings load so reactive consumers see real values
     // as soon as IPC answers. Safe if no project is open — falls back to
     // ~/.novelist/settings.json defaults.
@@ -1126,6 +1142,7 @@
       // Async event listeners — consolidated in $lib/composables/app-events.
       unlistenAppEvents = wireAppEvents({
         onConflict: (path) => {
+          tabsStore.markExternalConflict(path);
           if (!conflictQueue.includes(path)) conflictQueue = [...conflictQueue, path];
         },
         onRecentProjectsUpdated: (list) => { recentProjects = list; },
@@ -1170,6 +1187,7 @@
       unlistenMenu?.();
       unlistenScrollAutoHide();
       window.removeEventListener('novelist-operation-error', handleOperationError);
+      window.removeEventListener('novelist-review-external-conflicts', reviewExternalConflicts);
       window.removeEventListener(OPEN_MOVE_PALETTE_EVENT, handleOpenMovePalette);
       document.removeEventListener('focusin', handleFocusIn);
       document.removeEventListener('focusout', handleFocusOut);
@@ -1180,6 +1198,11 @@
 <svelte:window
   onkeydown={(e) => {
     if (editorCtxMenu && e.key === 'Escape') { closeEditorCtxMenu(); e.preventDefault(); return; }
+    if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && e.keyCode !== 229 && dismissTopBackLayer()) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
+    }
     handleKeydown(e);
   }}
   ondragend={clearSidebarDragState}
@@ -1432,8 +1455,16 @@
   >
   {#if platform.touchShell}
     {#await loadMobileToolbar() then { default: MobileToolbar }}
-      <MobileToolbar onSave={saveActiveFile} />
+      <MobileToolbar />
     {/await}
+  {/if}
+  {#if conflictDeferred && conflictQueue.length}
+    <div class="external-conflict-notice" role="status" data-testid="external-conflict-notice">
+      <span>{t('conflict.deferred')}</span>
+      <button type="button" data-testid="external-conflict-review" onclick={() => { conflictDeferred = false; }}>
+        {t('conflict.review')}
+      </button>
+    </div>
   {/if}
   <div class="app-body flex w-full">
     {#if uiStore.sidebarIsDrawer}
@@ -1686,12 +1717,15 @@
 
 {#if conflictFilePath}
   {#await loadConflictDialog() then { default: ConflictDialog }}
+    {#key conflictFilePath}
     <ConflictDialog
       filePath={conflictFilePath}
-      onKeepMine={() => resolveConflict(conflictFilePath!, handleKeepMine)}
-      onLoadTheirs={() => resolveConflict(conflictFilePath!, handleLoadTheirs)}
-      onClose={() => { conflictQueue = conflictQueue.slice(1); }}
+      onKeepMine={(path) => resolveConflict(path, handleKeepMine)}
+      onLoadTheirs={(path) => resolveConflict(path, handleLoadTheirs)}
+      onClose={(path) => { conflictQueue = conflictQueue.filter(p => p !== path); }}
+      onCancel={() => { conflictDeferred = true; }}
     />
+    {/key}
   {/await}
 {/if}
 
@@ -1710,7 +1744,7 @@
       // a manual click. rAF waits for the palette's input to unmount first.
       // Mobile skips it: focusing would pop the on-screen keyboard.
       const tabId = tabsStore.activeTab?.id;
-      if (tabId && !platform.isMobile) requestAnimationFrame(() => getEditorView(tabId)?.focus());
+      if (tabId && !platform.isMobile) requestAnimationFrame(() => focusOpenedEditor(getEditorView(tabId)));
     }} />
   {/await}
 {/if}
@@ -1815,6 +1849,30 @@
 {/if}
 
 <style>
+  .external-conflict-notice {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--novelist-border);
+    background: var(--novelist-bg-secondary);
+    color: var(--novelist-text);
+    font-size: 0.875rem;
+  }
+  .external-conflict-notice button {
+    padding: 4px 10px;
+    border: 1px solid var(--novelist-border);
+    border-radius: var(--novelist-control-radius);
+    background: var(--novelist-bg);
+    color: var(--novelist-accent);
+    cursor: pointer;
+  }
+  @media (pointer: coarse) {
+    .external-conflict-notice button { min-height: var(--novelist-touch-target); min-width: var(--novelist-touch-target); }
+  }
   .operation-error-toast {
     position: fixed;
     right: 16px;
@@ -2074,9 +2132,9 @@
   }
   @media (pointer: coarse) {
     .operation-error-dismiss {
-      flex-basis: 44px;
-      width: 44px;
-      height: 44px;
+      flex-basis: var(--novelist-touch-target);
+      width: var(--novelist-touch-target);
+      height: var(--novelist-touch-target);
     }
   }
 
@@ -2153,7 +2211,7 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    min-height: 44px;
+    min-height: var(--novelist-touch-target);
     padding: 0 4px 0 14px;
     border-bottom: 1px solid var(--novelist-border-subtle, var(--novelist-border));
     background: var(--novelist-bg-secondary);
@@ -2170,9 +2228,9 @@
     color: var(--novelist-text);
   }
   .panel-sheet-close {
-    flex: 0 0 44px;
-    width: 44px;
-    height: 44px;
+    flex: 0 0 var(--novelist-touch-target);
+    width: var(--novelist-touch-target);
+    height: var(--novelist-touch-target);
     display: inline-flex;
     align-items: center;
     justify-content: center;

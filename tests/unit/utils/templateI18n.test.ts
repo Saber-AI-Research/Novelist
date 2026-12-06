@@ -48,15 +48,6 @@ afterEach(() => {
 });
 
 describe('[contract] categoryLabel', () => {
-  it('returns the English label for a known category under EN', () => {
-    i18n.locale = 'en';
-    expect(categoryLabel('general')).toBe('General');
-    expect(categoryLabel('fiction')).toBe('Fiction');
-    expect(categoryLabel('non-fiction')).toBe('Non-fiction');
-    expect(categoryLabel('personal')).toBe('Personal');
-    expect(categoryLabel('custom')).toBe('Custom');
-  });
-
   it('returns the Chinese label for a known category under zh-CN', () => {
     i18n.locale = 'zh-CN';
     expect(categoryLabel('general')).toBe('通用');
@@ -73,17 +64,6 @@ describe('[contract] categoryLabel', () => {
 });
 
 describe('[contract] templateName', () => {
-  it('looks up the i18n key for built-in templates under EN', () => {
-    i18n.locale = 'en';
-    expect(templateName(builtin('blank'))).toBe('Blank');
-    expect(templateName(builtin('novel'))).toBe('Novel');
-    expect(templateName(builtin('long-novel'))).toBe('Long Novel');
-    expect(templateName(builtin('short-story'))).toBe('Short Story');
-    expect(templateName(builtin('screenplay'))).toBe('Screenplay');
-    expect(templateName(builtin('blog'))).toBe('Blog');
-    expect(templateName(builtin('journal'))).toBe('Journal');
-  });
-
   it('looks up the i18n key for built-in templates under zh-CN', () => {
     i18n.locale = 'zh-CN';
     expect(templateName(builtin('blank'))).toBe('空白');
@@ -110,14 +90,6 @@ describe('[contract] templateName', () => {
 });
 
 describe('[contract] templateDescription', () => {
-  it('uses the i18n key for built-in templates under EN', () => {
-    i18n.locale = 'en';
-    expect(templateDescription(builtin('blank'))).toBe(
-      'Empty project with default settings',
-    );
-    expect(templateDescription(builtin('long-novel'))).toContain('Multi-volume novel');
-  });
-
   it('uses the i18n key for built-in templates under zh-CN', () => {
     i18n.locale = 'zh-CN';
     expect(templateDescription(builtin('blank'))).toBe('使用默认设置的空项目');

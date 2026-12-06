@@ -103,6 +103,10 @@ pub struct GlobalSettings {
     /// without it installed are pointed at https://pandoc.org/installing.html.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pandoc_path: Option<String>,
+    /// Parent folder browsed on the Welcome screen ("projects folder", e.g.
+    /// `~/Documents/Writing`). Absolute path; `None` until the user picks one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projects_folder: Option<String>,
 }
 
 /// Fully resolved settings handed to the frontend — no `Option`s.
@@ -144,6 +148,9 @@ pub struct EffectiveSettings {
     pub snapshot: ResolvedSnapshot,
     /// True when a project is open — lets the UI show project-vs-global affordances.
     pub is_project_scoped: bool,
+    /// Synced per-project custom file/folder order (project-relative paths).
+    #[serde(default)]
+    pub custom_order: Vec<String>,
 }
 
 fn clamp_sidebar_font_size(value: u16) -> u16 {
@@ -237,6 +244,7 @@ pub fn resolve(
             || project_new_file.is_some()
             || project_plugins.is_some()
             || project_snapshot.is_some(),
+        custom_order: Vec::new(),
     }
 }
 
@@ -280,6 +288,7 @@ mod tests {
             image_hosts: Default::default(),
             publish: Default::default(),
             pandoc_path: None,
+            projects_folder: None,
         };
         let eff = resolve(&global, None, None, None, None);
         assert_eq!(eff.view.sort_mode, "name-asc");
@@ -424,6 +433,7 @@ mod tests {
             image_hosts: Default::default(),
             publish: Default::default(),
             pandoc_path: None,
+            projects_folder: None,
         };
         let json = serde_json::to_string(&original).unwrap();
         let back: GlobalSettings = serde_json::from_str(&json).unwrap();

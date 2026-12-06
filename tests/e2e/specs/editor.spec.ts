@@ -32,6 +32,30 @@ test.describe('Editor', () => {
     await expect(app.getByTestId('status-cursor-pos')).toContainText(`Ln ${cursorLine}`);
   });
 
+  test('Command-Shift vertical arrows extend selection to document boundaries on Mac', async ({ app }) => {
+    test.skip(!(await app.evaluate(() => /Mac/.test(navigator.platform))), 'macOS shortcut');
+    const doc = 'aaaa\nbbbb\ncccc\ndddd\neeee';
+    const anchor = 12;
+    await app.evaluate(async ({ doc, anchor }) => {
+      await (window as any).__test_api__.setActiveEditorDocument(doc, { anchor, head: anchor });
+      (window as any).__novelist_view.focus();
+    }, { doc, anchor });
+
+    const selection = () => app.evaluate(() => {
+      const { anchor, head } = (window as any).__novelist_view.state.selection.main;
+      return { anchor, head };
+    });
+
+    await app.keyboard.press('Shift+ArrowUp');
+    await expect.poll(selection).toEqual({ anchor, head: 7 });
+    await app.keyboard.press('Shift+ArrowDown');
+    await expect.poll(selection).toEqual({ anchor, head: anchor });
+    await app.keyboard.press('Meta+Shift+ArrowUp');
+    await expect.poll(selection).toEqual({ anchor, head: 0 });
+    await app.keyboard.press('Meta+Shift+ArrowDown');
+    await expect.poll(selection).toEqual({ anchor, head: doc.length });
+  });
+
   test('typing inserts text at cursor position', async ({ app }) => {
     const cmEditor = app.locator('.cm-editor');
     await cmEditor.click();

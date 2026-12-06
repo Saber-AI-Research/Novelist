@@ -60,6 +60,15 @@ export function buildTauriMockScript(config: TauriMockConfig): string {
       const MOCK_SYNC_CONFIGS_KEY = '__novelist_mock_sync_configs__';
       const MOCK_WEBDAV_KEY = '__novelist_mock_webdav__';
       let syncConfigs = readJsonKey(MOCK_SYNC_CONFIGS_KEY, {});
+      // Projects folder browsing (Welcome) and the Sync settings project list.
+      // Tests seed these keys before a reload: the folder path, a map of
+      // parent folder -> FolderProject[], the cloud listing
+      // ({ projects, local_projects, page_size? }) and the directory picker result.
+      const MOCK_PROJECTS_FOLDER_KEY = '__novelist_mock_projects_folder__';
+      const MOCK_FOLDER_PROJECTS_KEY = '__novelist_mock_folder_projects__';
+      const MOCK_CLOUD_PROJECTS_KEY = '__novelist_mock_cloud_projects__';
+      const MOCK_DIALOG_OPEN_KEY = '__novelist_mock_dialog_open__';
+      let projectsFolder = readJsonKey(MOCK_PROJECTS_FOLDER_KEY, null);
       let webdavConfiguration = readJsonKey(MOCK_WEBDAV_KEY, null);
       function defaultSyncConfig() {
         return { enabled: false, webdav_url: '', remote_directory: 'Novelist', username: '', password: '', interval_minutes: 30, legacy_remote_acknowledged: false, cloud_account: false };
@@ -139,6 +148,7 @@ export function buildTauriMockScript(config: TauriMockConfig): string {
       const mockWindowLabel = 'main';
       let nextEventListenerId = 1;
       let aiStreamCounter = 0;
+      const aiStreamIds = new Map();
       let blockedReadPath = null;
       const blockedReadWaiters = [];
        const MOCK_PUBLISH_CHANNELS_KEY = '__novelist_mock_publish_channels__';
@@ -335,16 +345,20 @@ export function buildTauriMockScript(config: TauriMockConfig): string {
       function resolveMockEffective(dir) {
         const g = readMockGlobal();
         const p = dir ? (readMockProject(dir) || { view: {}, new_file: {}, plugins: { enabled: {} } }) : null;
-        const pick = (k, d) => (p && p.view && p.view[k] != null) ? p.view[k] : (g.view && g.view[k] != null ? g.view[k] : d);
+        const pickSyncedView = (k, d) => (p && p.view && p.view[k] != null) ? p.view[k] : (g.view && g.view[k] != null ? g.view[k] : d);
+        const pickLocalView = (k, d) => (g.view && g.view[k] != null) ? g.view[k] : d;
         const pickNF = (k, d) => (p && p.new_file && p.new_file[k] != null) ? p.new_file[k] : (g.new_file && g.new_file[k] != null ? g.new_file[k] : d);
         const enabled = { ...(g.plugins?.enabled || {}) };
         if (p && p.plugins?.enabled) Object.assign(enabled, p.plugins.enabled);
+        const baseOutline = (projectConfig && typeof projectConfig === 'object' && Array.isArray(projectConfig.outline?.order))
+          ? projectConfig.outline.order
+          : [];
         return {
           view: {
-            sort_mode: pick('sort_mode', 'numeric-asc'),
-            show_hidden_files: pick('show_hidden_files', false),
-            wrap_file_names: pick('wrap_file_names', false),
-            sidebar_font_size: pick('sidebar_font_size', 14),
+            sort_mode: pickSyncedView('sort_mode', 'numeric-asc'),
+            show_hidden_files: pickSyncedView('show_hidden_files', false),
+            wrap_file_names: pickLocalView('wrap_file_names', false),
+            sidebar_font_size: pickLocalView('sidebar_font_size', 14),
           },
           new_file: {
             // Mirror the production default (core/src/models/settings.rs
@@ -361,6 +375,7 @@ export function buildTauriMockScript(config: TauriMockConfig): string {
             min_interval_minutes: snapshotMinIntervalMinutes,
           },
           is_project_scoped: dir != null,
+          custom_order: Array.isArray(p?.custom_order) ? p.custom_order : baseOutline,
         };
       }
       function documentKey(project, filePath) {
@@ -666,12 +681,16 @@ export function buildTauriMockScript(config: TauriMockConfig): string {
             }
             return read();
           }
+          case 'write_file_if_unchanged':
           case 'write_file': {
+            const conditional = cmd === 'write_file_if_unchanged';
             const finish = () => {
+              const disk = writtenFiles[args.path] ?? fileContents[args.path];
+              if (conditional && disk !== args.expectedContent && disk !== args.content) return false;
               writtenFiles[args.path] = args.content;
               fileContents[args.path] = args.content;
               persistMockContents();
-              return null;
+              return conditional ? true : null;
             };
             if (exportCssWriteBlocked && String(args.path).includes('novelist-export-theme-')) {
               return new Promise(resolve => exportCssWriteWaiters.push(() => resolve(finish())));
@@ -695,10 +714,19 @@ export function buildTauriMockScript(config: TauriMockConfig): string {
               .map(f => ensureMtime({ ...f }));
           }
           case 'create_file': {
-            const p = args.parentDir + '/' + args.filename;
+            let name = args.filename;
+            const dot = name.lastIndexOf('.');
+            const stem = dot > 0 ? name.slice(0, dot) : name;
+            const ext = dot > 0 ? name.slice(dot) : '';
+            let p = args.parentDir + '/' + name;
+            let n = 2;
+            while (files.some(f => f.path === p) || fileContents[p] !== undefined) {
+              name = stem + ' ' + n++ + ext;
+              p = args.parentDir + '/' + name;
+            }
             createdFiles.push(p);
             fileContents[p] = '';
-            files.push({ name: args.filename, path: p, is_dir: false, size: 0, mtime: Date.now() });
+            files.push({ name, path: p, is_dir: false, size: 0, mtime: Date.now() });
             persistMockFiles(); persistMockContents();
             return p;
           }
@@ -708,14 +736,16 @@ export function buildTauriMockScript(config: TauriMockConfig): string {
             return p;
           }
           case 'create_directory': {
-            const p = args.parentDir + '/' + args.name;
-            // Persist in the mock tree so list_directory picks the new folder
-            // up — keeps E2E consistent with the real backend.
-            if (!files.some(f => f.path === p)) {
-              files.push({ name: args.name, path: p, is_dir: true, size: 0, mtime: Date.now() });
-              createdFiles.push(p);
-              persistMockFiles();
+            let name = args.name;
+            let p = args.parentDir + '/' + name;
+            let n = 2;
+            while (files.some(f => f.path === p) || fileContents[p] !== undefined) {
+              name = args.name + ' ' + n++;
+              p = args.parentDir + '/' + name;
             }
+            files.push({ name, path: p, is_dir: true, size: 0, mtime: Date.now() });
+            createdFiles.push(p);
+            persistMockFiles();
             return p;
           }
           case 'rename_item': {
@@ -1449,6 +1479,15 @@ export function buildTauriMockScript(config: TauriMockConfig): string {
           case 'sync_now': return { last_sync: null, files_uploaded: 0, files_downloaded: 0, errors: [], in_progress: false, adoptable_project_id: null, conflicts: [] };
           case 'test_sync_connection': return true;
           case 'adopt_sync_identity': return null;
+          // The line merge itself is tested in Rust. The mock only settles
+          // one-sided changes and reports every two-sided edit as overlapping,
+          // so conflict-dialog scenarios keep exercising the dialog.
+          case 'merge_editor_text': {
+            const { base, ours, theirs } = args;
+            if (theirs === base || theirs === ours) return [];
+            if (ours === base) return [{ from: 0, to: ours.length, insert: theirs }];
+            return null;
+          }
           // Optional Novelist account startup must stay quiet when signed out.
           case 'account_status':
           case 'account_load_state':
@@ -1498,7 +1537,35 @@ export function buildTauriMockScript(config: TauriMockConfig): string {
             persistWebdav();
             return { unlinked_projects: unlinked };
           }
-          case 'list_cloud_projects': return { projects: [], truncated: false, skipped: 0 };
+          case 'list_cloud_projects': {
+            const seeded = readJsonKey(MOCK_CLOUD_PROJECTS_KEY, null);
+            const all = seeded?.projects ?? [];
+            const pageSize = seeded?.page_size ?? 200;
+            const offset = Math.min(Number(args?.offset ?? 0), all.length);
+            const page = all.slice(offset, offset + pageSize);
+            return {
+              projects: page,
+              truncated: offset + pageSize < all.length,
+              skipped: 0,
+              total: all.length,
+              offset,
+              local_parent: projectsFolder,
+              local_projects: offset === 0 ? (seeded?.local_projects ?? []) : [],
+            };
+          }
+          case 'get_projects_folder': return projectsFolder;
+          case 'set_projects_folder': {
+            projectsFolder = args?.path ?? null;
+            if (projectsFolder) localStorage.setItem(MOCK_PROJECTS_FOLDER_KEY, JSON.stringify(projectsFolder));
+            else localStorage.removeItem(MOCK_PROJECTS_FOLDER_KEY);
+            return projectsFolder;
+          }
+          case 'list_folder_projects': {
+            const folders = readJsonKey(MOCK_FOLDER_PROJECTS_KEY, {});
+            const listed = folders[args?.parent];
+            if (!listed) throw 'File not found: ' + args?.parent;
+            return { parent: args.parent, projects: listed, truncated: false };
+          }
           case 'download_cloud_project': throw 'No cloud account is connected on this device. Connect it in Settings → Sync.';
           case 'get_cloud_project_binding': return projectBinding(String(args?.projectDir));
           case 'unbind_cloud_project': {
@@ -1546,6 +1613,7 @@ export function buildTauriMockScript(config: TauriMockConfig): string {
              };
            }
            case 'plugin:dialog|message': return 'Ok';
+           case 'plugin:dialog|open': return readJsonKey(MOCK_DIALOG_OPEN_KEY, null);
            case 'plugin:dialog|save': return '/mock/export.html';
            case 'get_effective_settings':
             return resolveMockEffective(args.dirPath ?? null);
@@ -1566,6 +1634,15 @@ export function buildTauriMockScript(config: TauriMockConfig): string {
             if (args.newFile != null) current.new_file = args.newFile;
             if (args.plugins != null) current.plugins = args.plugins;
             if (args.snapshot != null) applySnapshotPatch(args.snapshot);
+            writeMockProject(args.dirPath, current);
+            return null;
+          }
+          case 'write_directory_view': {
+            const current = readMockProject(args.dirPath) || { view: {}, new_file: {}, plugins: { enabled: {} } };
+            current.view = current.view || {};
+            if (args.sortMode != null) current.view.sort_mode = args.sortMode;
+            if (args.showHiddenFiles != null) current.view.show_hidden_files = args.showHiddenFiles;
+            if (Array.isArray(args.customOrder)) current.custom_order = [...args.customOrder];
             writeMockProject(args.dirPath, current);
             return null;
           }
@@ -1610,6 +1687,13 @@ export function buildTauriMockScript(config: TauriMockConfig): string {
             writtenFiles[path] = args.bodyJson;
             return null;
           }
+          case 'delete_ai_session': {
+            delete aiSessions[aiSessionKey(args.projectDir, args.kind, args.id)];
+            const path = args.projectDir + '/.novelist/ai/sessions/' + args.kind + '-' + args.id + '.json';
+            delete fileContents[path];
+            delete writtenFiles[path];
+            return null;
+          }
           case 'list_ai_prompt_assets': {
             const root = args.projectDir + '/.novelist/ai/';
             const allContents = { ...fileContents, ...writtenFiles };
@@ -1634,6 +1718,10 @@ export function buildTauriMockScript(config: TauriMockConfig): string {
             fileContents[path] = args.body;
             writtenFiles[path] = args.body;
             return null;
+          }
+          case 'ai_fetch_stream_start_ready': {
+            aiStreamIds.set('mock-stream-' + (++aiStreamCounter), args.streamId);
+            return args.streamId;
           }
           case 'ai_fetch_stream_start': return 'mock-stream-' + (++aiStreamCounter);
           case 'ai_fetch_stream_cancel': return null;
@@ -1791,6 +1879,7 @@ export function buildTauriMockScript(config: TauriMockConfig): string {
            localStorage.removeItem(MOCK_WEBDAV_KEY);
 
            aiStreamCounter = 0;
+           aiStreamIds.clear();
             for (const key of Object.keys(aiSessions)) delete aiSessions[key];
              for (const key of Object.keys(watcherStartErrors)) delete watcherStartErrors[key];
 
@@ -2066,13 +2155,13 @@ export function buildTauriMockScript(config: TauriMockConfig): string {
          },
         // AI bridge test helpers — let specs simulate streamed AI Talk responses.
         emitAiChunk(streamId, text) {
-          this.emitEvent('ai-stream://' + streamId, { kind: 'chunk', data: JSON.stringify({ choices: [{ delta: { content: text } }] }) });
+          this.emitEvent('ai-stream://' + (aiStreamIds.get(streamId) ?? streamId), { kind: 'chunk', data: JSON.stringify({ choices: [{ delta: { content: text } }] }) });
         },
         emitAiDone(streamId) {
-          this.emitEvent('ai-stream://' + streamId, { kind: 'done' });
+          this.emitEvent('ai-stream://' + (aiStreamIds.get(streamId) ?? streamId), { kind: 'done' });
         },
         emitAiError(streamId, message, status) {
-          this.emitEvent('ai-stream://' + streamId, { kind: 'error', message, status });
+          this.emitEvent('ai-stream://' + (aiStreamIds.get(streamId) ?? streamId), { kind: 'error', message, status });
         },
       };
 

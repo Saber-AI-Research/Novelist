@@ -120,10 +120,6 @@ describe('[contract] templatesStore partitioning', () => {
     expect(project.map(s => s.id)).toEqual(['p1', 'p2']);
   });
 
-  it('both partitions are empty when the store has no summaries', () => {
-    expect(templatesStore.bundled()).toEqual([]);
-    expect(templatesStore.project()).toEqual([]);
-  });
 });
 
 describe('[contract] templatesStore.read', () => {

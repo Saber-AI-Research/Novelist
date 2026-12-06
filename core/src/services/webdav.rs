@@ -13,6 +13,15 @@ use std::time::Duration;
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 #[cfg(test)]
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(1);
+/// Bounds TCP + TLS setup separately: a connection that cannot be opened in
+/// this time is abandoned and retried (nothing was sent), instead of letting
+/// one unreachable socket use up the whole request budget.
+#[cfg(not(test))]
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+#[cfg(test)]
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
+/// Drop pooled connections before typical server keep-alive limits expire.
+pub(crate) const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(4);
 
 #[derive(Clone)]
 pub struct WebDavAuth {
@@ -33,6 +42,10 @@ pub struct DavEntry {
 fn strong_etag(value: &str) -> Option<String> {
     let value = value.trim();
     (!value.is_empty() && !value.starts_with("W/")).then(|| value.to_owned())
+}
+
+fn is_weak_etag(value: &str) -> bool {
+    value.trim().starts_with("W/")
 }
 
 pub(crate) const DEFAULT_REMOTE_DIRECTORY: &str = "Novelist";
@@ -196,31 +209,162 @@ pub(crate) fn relative_href(collection: &Url, href: &str) -> Result<String, AppE
 }
 
 fn request_error(method: &str, error: reqwest::Error) -> AppError {
-    AppError::Custom(format!("WebDAV {method} failed: {}", error.without_url()))
+    // reqwest's own text ("error decoding response body") hides the cause;
+    // append the source chain (timeout, reset, incomplete message, ...).
+    let error = error.without_url();
+    let mut message = format!("WebDAV {method} failed: {error}");
+    let mut source = std::error::Error::source(&error);
+    while let Some(cause) = source {
+        let text = cause.to_string();
+        if !message.ends_with(&text) {
+            message.push_str(": ");
+            message.push_str(&text);
+        }
+        source = cause.source();
+    }
+    AppError::Custom(message)
 }
 
 /// A send that failed before any response arrived, e.g. a pooled connection
-/// the OS closed while the app was in the background. Timeouts are excluded:
-/// the server may still be working on the first request.
+/// the OS closed while the app was in the background. A connection that could
+/// not be opened (even by timing out) never carried the request, so it is
+/// always retryable. Other timeouts are excluded: the server may still be
+/// working on the first request.
 fn retryable_send(error: &reqwest::Error) -> bool {
-    !error.is_timeout() && (error.is_connect() || error.is_request())
+    error.is_connect() || (!error.is_timeout() && error.is_request())
 }
 
-/// Send a read-only request (GET/PROPFIND), retrying one failed send of the
-/// identical request: same URL, same credentials and headers. Never use this
-/// for a mutation, and never retry an HTTP response or a timeout.
-async fn send_read_only(
+/// How a send may be repeated.
+#[derive(Clone, Copy, PartialEq)]
+enum Replay {
+    /// Only sends that never reached the server (see `retryable_send`).
+    Unsent,
+    /// Also one request that timed out waiting for the response. Only for
+    /// read-only requests (PROPFIND): providers such as TeraCloud sometimes
+    /// stall a single listing under load, and one stalled folder used to fail
+    /// the whole project discovery ("PROPFIND failed: operation timed out").
+    ReadOnly,
+}
+
+/// Send an idempotent request (GET, PROPFIND, PUT, DELETE, MKCOL), retrying
+/// a send that failed before any response (at most twice, each on a new
+/// connection) with the identical request: same URL, credentials, headers
+/// and body. The usual cause is a pooled keep-alive connection the server had
+/// already closed ("connection closed before message completed"). Replaying
+/// never overwrites anything, but an earlier attempt may have been applied:
+/// a repeated DELETE then answers 404 (success for both deletes), a repeated
+/// MKCOL 405 (checked), and a repeated conditional PUT 412, which
+/// `put_bytes` resolves by checking whether the remote holds the sent bytes.
+/// Never retry an HTTP response or a timeout.
+async fn send_idempotent(
     request: reqwest::RequestBuilder,
     method: &str,
 ) -> Result<reqwest::Response, AppError> {
-    let retry = request.try_clone();
-    match request.send().await {
-        Err(error) if retryable_send(&error) => match retry {
-            Some(retry) => retry.send().await.map_err(|e| request_error(method, e)),
-            None => Err(request_error(method, error)),
-        },
-        result => result.map_err(|e| request_error(method, e)),
+    send_retrying(request, method, Replay::Unsent)
+        .await
+        .map(|(response, _)| response)
+}
+
+/// `send_idempotent`, also reporting whether the response is from a retry.
+///
+/// Retries never reuse a pooled connection. After sleep, a network change
+/// or a server restart every idle socket in the pool is dead at once, and a
+/// directory scan keeps several of them; a retry that took the next pooled
+/// socket failed the same way ("connection closed before message
+/// completed") and surfaced a transient blip as a sync failure. The second
+/// attempt opens a new connection at once; a third waits briefly, for a
+/// network that is still coming back (Wi-Fi roaming, wake from sleep).
+async fn send_retrying(
+    request: reqwest::RequestBuilder,
+    method: &str,
+    replay: Replay,
+) -> Result<(reqwest::Response, bool), AppError> {
+    // At most one timed-out read is repeated: a server that stalls twice in a
+    // row is unlikely to answer a third time within the sync's patience.
+    let mut timeout_retries = usize::from(replay == Replay::ReadOnly);
+    let mut retryable = |error: &reqwest::Error| {
+        if retryable_send(error) {
+            return true;
+        }
+        if error.is_timeout() && timeout_retries > 0 {
+            timeout_retries -= 1;
+            return true;
+        }
+        false
+    };
+    let (client, request) = request.build_split();
+    let request = request.map_err(|e| request_error(method, e))?;
+    let mut retry = request.try_clone();
+    let mut error = match client.execute(request).await {
+        Err(error) if retryable(&error) => error,
+        result => {
+            return result
+                .map(|response| (response, false))
+                .map_err(|e| request_error(method, e))
+        }
+    };
+    for delay in RETRY_DELAYS {
+        let Some(request) = retry.take() else { break };
+        retry = request.try_clone();
+        tokio::time::sleep(delay).await;
+        match fresh_connection_client(method)?.execute(request).await {
+            Err(next) if retryable(&next) => error = next,
+            result => {
+                return result
+                    .map(|response| (response, true))
+                    .map_err(|e| request_error(method, e))
+            }
+        }
     }
+    Err(request_error(method, error))
+}
+
+/// Pauses before each retry of a send that failed without a response.
+const RETRY_DELAYS: [Duration; 2] = [Duration::ZERO, Duration::from_millis(500)];
+
+/// A client that keeps no idle connections, so every request it sends opens
+/// a new one. Like the shared sync client it never follows redirects, so
+/// credentials stay with the configured host.
+fn fresh_connection_client(method: &str) -> Result<Client, AppError> {
+    static CLIENT: std::sync::LazyLock<Option<Client>> = std::sync::LazyLock::new(|| {
+        Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(CONNECT_TIMEOUT)
+            .timeout(REQUEST_TIMEOUT)
+            .pool_max_idle_per_host(0)
+            .build()
+            .ok()
+    });
+    CLIENT
+        .clone()
+        .ok_or_else(|| AppError::Custom(format!("WebDAV {method} failed: cannot create client")))
+}
+
+/// After a retried conditional PUT failed its precondition: the first,
+/// unanswered attempt may have stored these exact bytes. A sealed body has a
+/// random nonce, so equal bytes can only be that attempt. Returns the
+/// stored version's strong ETag when so.
+async fn put_already_applied(
+    client: &Client,
+    url: reqwest::Url,
+    auth: &WebDavAuth,
+    sent: &[u8],
+) -> Result<Option<Option<String>>, AppError> {
+    let request = client
+        .get(url)
+        .timeout(REQUEST_TIMEOUT)
+        .basic_auth(&auth.username, Some(&auth.password));
+    let response = send_idempotent(request, "GET").await?;
+    if !response.status().is_success() {
+        return Ok(None);
+    }
+    let etag = response
+        .headers()
+        .get(reqwest::header::ETAG)
+        .and_then(|value| value.to_str().ok())
+        .and_then(strong_etag);
+    let stored = read_body_bounded(response, sent.len().saturating_add(1), "GET").await;
+    Ok(matches!(stored, Ok(stored) if stored == sent).then_some(etag))
 }
 
 /// Largest project file one sync download holds in memory.
@@ -231,35 +375,97 @@ pub(crate) const MAX_LISTING_BYTES: usize = 32 << 20;
 /// Read a response body, failing as soon as it would exceed `limit` bytes,
 /// so an untrusted server cannot exhaust memory.
 pub(crate) async fn read_body_bounded(
-    mut response: reqwest::Response,
+    response: reqwest::Response,
     limit: usize,
     method: &str,
 ) -> Result<Vec<u8>, AppError> {
-    let too_large =
-        || AppError::InvalidInput(format!("WebDAV {method} response exceeds its size limit"));
+    read_body(response, limit)
+        .await
+        .map_err(|error| error.into_app(method))
+}
+
+enum BodyError {
+    TooLarge,
+    /// The connection failed while the body was streaming (reset, timeout,
+    /// truncated message, HTTP/2 stream reset).
+    Transport(reqwest::Error),
+}
+
+impl BodyError {
+    fn into_app(self, method: &str) -> AppError {
+        match self {
+            Self::TooLarge => {
+                AppError::InvalidInput(format!("WebDAV {method} response exceeds its size limit"))
+            }
+            Self::Transport(error) => request_error(&format!("{method} body"), error),
+        }
+    }
+}
+
+async fn read_body(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>, BodyError> {
     if response
         .content_length()
         .is_some_and(|length| length > limit as u64)
     {
-        return Err(too_large());
+        return Err(BodyError::TooLarge);
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|error| request_error(&format!("{method} body"), error))?
-    {
+    while let Some(chunk) = response.chunk().await.map_err(BodyError::Transport)? {
         if chunk.len() > limit - bytes.len() {
-            return Err(too_large());
+            return Err(BodyError::TooLarge);
         }
         bytes.extend_from_slice(&chunk);
     }
     Ok(bytes)
 }
 
+/// Pauses before re-reading a listing whose body was cut off. Listings are
+/// read-only, so repeating the identical PROPFIND is safe; providers such as
+/// TeraCloud/InfiniCloud occasionally drop a stream under parallel discovery.
+#[cfg(not(test))]
+const LISTING_RETRY_DELAYS: [Duration; 2] =
+    [Duration::from_millis(300), Duration::from_millis(1500)];
+#[cfg(test)]
+const LISTING_RETRY_DELAYS: [Duration; 2] = [Duration::from_millis(1), Duration::from_millis(1)];
+
+/// Depth:1 PROPFIND of `url` returning its body, or `None` for 404. A body
+/// that fails mid-stream is re-requested (bounded); HTTP errors never are.
+async fn propfind_listing(
+    client: &Client,
+    url: Url,
+    auth: &WebDavAuth,
+    body: &'static str,
+    limit: usize,
+) -> Result<Option<Vec<u8>>, AppError> {
+    let mut attempt = 0;
+    loop {
+        let response = propfind(client, url.clone(), auth, "1", body).await?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !response.status().is_success() {
+            return Err(AppError::Custom(format!(
+                "WebDAV PROPFIND returned {}",
+                response.status()
+            )));
+        }
+        match read_body(response, limit).await {
+            Ok(bytes) => return Ok(Some(bytes)),
+            Err(BodyError::Transport(_)) if attempt < LISTING_RETRY_DELAYS.len() => {
+                tokio::time::sleep(LISTING_RETRY_DELAYS[attempt]).await;
+                attempt += 1;
+            }
+            Err(error) => return Err(error.into_app("PROPFIND")),
+        }
+    }
+}
+
 pub(crate) struct RemoteFile {
     pub bytes: Vec<u8>,
     pub etag: Option<String>,
+    /// True when the response carried a weak `W/…` validator (e.g. Apache
+    /// `mod_dav` during the same wall-clock second as the file's `mtime`).
+    pub weak_etag: bool,
 }
 
 pub(crate) async fn get_file(
@@ -321,7 +527,7 @@ pub(crate) async fn get_file_changed(
     if let Some(etag) = known_etag {
         request = request.header(reqwest::header::IF_NONE_MATCH, etag);
     }
-    let mut response = send_read_only(request, "GET").await?;
+    let mut response = send_idempotent(request, "GET").await?;
     if response.status() == reqwest::StatusCode::NOT_MODIFIED {
         let current = response
             .headers()
@@ -338,7 +544,7 @@ pub(crate) async fn get_file_changed(
             .get(request_url.clone())
             .timeout(REQUEST_TIMEOUT)
             .basic_auth(&auth.username, Some(&auth.password));
-        response = send_read_only(unconditional, "GET").await?;
+        response = send_idempotent(unconditional, "GET").await?;
         if response.status() == reqwest::StatusCode::NOT_MODIFIED {
             return Err(invalid_path());
         }
@@ -352,11 +558,12 @@ pub(crate) async fn get_file_changed(
             response.status()
         )));
     }
-    let etag = response
+    let raw_etag = response
         .headers()
         .get(reqwest::header::ETAG)
-        .and_then(|value| value.to_str().ok())
-        .and_then(strong_etag);
+        .and_then(|value| value.to_str().ok());
+    let etag = raw_etag.and_then(strong_etag);
+    let weak_etag = raw_etag.is_some_and(is_weak_etag);
     let wire_limit = limit
         .checked_add(if encryption.is_some() { 64 } else { 0 })
         .ok_or_else(invalid_path)?;
@@ -370,7 +577,11 @@ pub(crate) async fn get_file_changed(
             "Decrypted file exceeds its size limit".into(),
         ));
     }
-    Ok(ConditionalFile::Present(RemoteFile { bytes, etag }))
+    Ok(ConditionalFile::Present(RemoteFile {
+        bytes,
+        etag,
+        weak_etag,
+    }))
 }
 
 pub(crate) enum PutCondition<'a> {
@@ -389,7 +600,8 @@ pub(crate) async fn put_bytes(
     condition: PutCondition<'_>,
 ) -> Result<Option<String>, AppError> {
     let encryption =
-        crate::services::project_encryption::transport(base_url, remote_path, auth).await?;
+        crate::services::project_encryption::transport_for_write(base_url, remote_path, auth)
+            .await?;
     let request_url = match &encryption {
         Some(cipher) => cipher.url()?,
         None => remote_url(base_url, remote_path)?,
@@ -402,16 +614,26 @@ pub(crate) async fn put_bytes(
         .put(request_url.clone())
         .timeout(REQUEST_TIMEOUT)
         .basic_auth(&auth.username, Some(&auth.password));
+    let conditional = !matches!(condition, PutCondition::Unconditional);
     request = match condition {
         PutCondition::Unconditional => request,
         PutCondition::Absent => request.header(reqwest::header::IF_NONE_MATCH, "*"),
         PutCondition::Matches(etag) => request.header(reqwest::header::IF_MATCH, etag),
     };
-    let response = request
-        .body(bytes)
-        .send()
-        .await
-        .map_err(|error| request_error("PUT", error))?;
+    // Kept only to recognise our own first attempt after a retry.
+    let sent = conditional.then(|| bytes.clone());
+    let (response, retried) = send_retrying(request.body(bytes), "PUT", Replay::Unsent).await?;
+    if retried && response.status() == reqwest::StatusCode::PRECONDITION_FAILED {
+        if let Some(sent) = sent {
+            if let Some(etag) = put_already_applied(client, request_url, auth, &sent).await? {
+                return Ok(etag);
+            }
+        }
+    }
+    if response.status() == reqwest::StatusCode::CONFLICT {
+        // A missing parent: the next attempt must create it again.
+        forget_collections(base_url, &auth.username);
+    }
     if !response.status().is_success() {
         return Err(AppError::Custom(format!(
             "WebDAV PUT returned {}",
@@ -501,10 +723,11 @@ pub(crate) async fn propfind(
             .header("Content-Type", "application/xml")
             .body(body);
         // DAV servers may close a pooled connection before the next poll.
-        // PROPFIND only reads metadata: retry one failed send, at the exact
-        // same URL with the same credentials. Never retry an HTTP response,
-        // timeout, redirect or any mutating DAV method here.
-        let response = send_read_only(request, "PROPFIND").await?;
+        // PROPFIND only reads metadata: retry a failed send on a new
+        // connection, at the exact same URL with the same credentials, and
+        // repeat one stalled (timed-out) listing. Never retry an HTTP
+        // response or redirect.
+        let (response, _) = send_retrying(request, "PROPFIND", Replay::ReadOnly).await?;
         if attempt == 0
             && !url.path().ends_with('/')
             && matches!(response.status().as_u16(), 301 | 307 | 308)
@@ -547,14 +770,9 @@ pub async fn list_remote(
         Some(cipher) => cipher.url()?,
         None => remote_url(base_url, remote_path)?,
     };
-    let response = propfind(client, request_url, auth, "1", r#"<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:getlastmodified/><d:getcontentlength/><d:getetag/><d:resourcetype/></d:prop></d:propfind>"#).await?;
-    if !response.status().is_success() {
-        return Err(AppError::Custom(format!(
-            "WebDAV PROPFIND returned {}",
-            response.status()
-        )));
-    }
-    let xml = read_body_bounded(response, MAX_LISTING_BYTES, "PROPFIND").await?;
+    let xml = propfind_listing(client, request_url, auth, r#"<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:getlastmodified/><d:getcontentlength/><d:getetag/><d:resourcetype/></d:prop></d:propfind>"#, MAX_LISTING_BYTES)
+        .await?
+        .ok_or_else(|| AppError::Custom("WebDAV PROPFIND returned 404 Not Found".into()))?;
     let entries = parse_listing(&xml)?;
     match encryption {
         Some(cipher) => cipher.entries(entries),
@@ -593,17 +811,9 @@ pub(crate) async fn list_collection(
         Some(cipher) => cipher.url()?,
         None => remote_url(base_url, remote_path)?,
     };
-    let response = propfind(client, request_url, auth, "1", r#"<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>"#).await?;
-    if response.status() == reqwest::StatusCode::NOT_FOUND {
+    let Some(xml) = propfind_listing(client, request_url, auth, r#"<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>"#, limit).await? else {
         return Ok(None);
-    }
-    if !response.status().is_success() {
-        return Err(AppError::Custom(format!(
-            "WebDAV PROPFIND returned {}",
-            response.status()
-        )));
-    }
-    let xml = read_body_bounded(response, limit, "PROPFIND").await?;
+    };
     let entries = parse_listing(&xml)?;
     match encryption {
         Some(cipher) => cipher.entries(entries).map(Some),
@@ -618,7 +828,8 @@ pub async fn create_collection(
     auth: &WebDavAuth,
 ) -> Result<(), AppError> {
     let encryption =
-        crate::services::project_encryption::transport(base_url, remote_path, auth).await?;
+        crate::services::project_encryption::transport_for_write(base_url, remote_path, auth)
+            .await?;
     if let Some(cipher) = &encryption {
         // Only one fixed opaque namespace is created outside encrypted paths.
         let namespace = cipher.namespace();
@@ -655,10 +866,8 @@ async fn create_collection_at(
     let response = client
         .request(reqwest::Method::from_bytes(b"MKCOL").unwrap(), url.clone())
         .basic_auth(&auth.username, Some(&auth.password))
-        .timeout(REQUEST_TIMEOUT)
-        .send()
-        .await
-        .map_err(|e| request_error("MKCOL", e))?;
+        .timeout(REQUEST_TIMEOUT);
+    let response = send_idempotent(response, "MKCOL").await?;
     if response.status().is_success() {
         return Ok(());
     }
@@ -689,11 +898,23 @@ async fn create_collection_at(
 /// a folder deleted on the server is recreated within one session.
 const ENSURED_COLLECTION_TTL: Duration = Duration::from_secs(10 * 60);
 
-/// (endpoint, user name, folder) → when the folder was last confirmed.
+/// (endpoint, user name, folder) → when the folder was last confirmed. The
+/// folder of an `ensure_collections_cached` entry is prefixed with its
+/// encryption namespace, so a plain folder never stands in for its encrypted
+/// counterpart.
 type EnsuredCollections = std::collections::HashMap<(String, String, String), std::time::Instant>;
 
 static ENSURED_COLLECTIONS: std::sync::LazyLock<std::sync::Mutex<EnsuredCollections>> =
     std::sync::LazyLock::new(Default::default);
+
+/// Forget every folder confirmed for this endpoint and user: a write just
+/// proved one of them missing (e.g. removed by another device).
+fn forget_collections(endpoint: &str, username: &str) {
+    ENSURED_COLLECTIONS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .retain(|(url, user, _), _| !(url == endpoint && user == username));
+}
 
 /// Create each parent before its child, checking existing resources are folders.
 pub(crate) async fn ensure_collections(
@@ -725,10 +946,16 @@ pub(crate) async fn ensure_collections_cached(
     if directory.is_empty() {
         return validate_remote_path(directory);
     }
+    // The same logical folder is a different remote collection once the
+    // project is encrypted (or encrypted under another key).
+    let namespace = crate::services::project_encryption::transport(endpoint, directory, auth)
+        .await?
+        .map(|cipher| cipher.namespace())
+        .unwrap_or_default();
     let key = (
         endpoint.to_owned(),
         auth.username.clone(),
-        directory.to_owned(),
+        format!("{namespace}|{directory}"),
     );
     {
         let ensured = ENSURED_COLLECTIONS
@@ -764,10 +991,8 @@ pub async fn delete_remote(
     let response = client
         .delete(request_url.clone())
         .timeout(REQUEST_TIMEOUT)
-        .basic_auth(&auth.username, Some(&auth.password))
-        .send()
-        .await
-        .map_err(|error| request_error("DELETE", error))?;
+        .basic_auth(&auth.username, Some(&auth.password));
+    let response = send_idempotent(response, "DELETE").await?;
     if !response.status().is_success() && response.status().as_u16() != 404 {
         return Err(AppError::Custom(format!(
             "WebDAV DELETE returned {}",
@@ -796,10 +1021,8 @@ pub(crate) async fn delete_file_if_match(
         .delete(request_url.clone())
         .timeout(REQUEST_TIMEOUT)
         .basic_auth(&auth.username, Some(&auth.password))
-        .header(reqwest::header::IF_MATCH, etag)
-        .send()
-        .await
-        .map_err(|error| request_error("DELETE", error))?;
+        .header(reqwest::header::IF_MATCH, etag);
+    let response = send_idempotent(response, "DELETE").await?;
     match response.status() {
         status if status.is_success() || status == reqwest::StatusCode::NOT_FOUND => Ok(()),
         reqwest::StatusCode::PRECONDITION_FAILED => Err(AppError::Custom(
@@ -946,6 +1169,18 @@ pub(crate) mod test_server {
         pub not_modified: BTreeMap<String, Option<String>>,
         /// Close a matching connection once, before sending response headers.
         pub disconnect_once: HashSet<(String, String)>,
+        /// Send no ETag response headers (a server without strong validators).
+        pub no_etags: bool,
+        /// Answer the next N matching responses with a weak `W/…` ETag, then
+        /// promote later ones to the regular strong validator (Apache `mod_dav`
+        /// within and after the 1-second `mtime` window).
+        pub weak_etag_responses: BTreeMap<(String, String), usize>,
+        /// Apply a matching request once, then close without answering: the
+        /// response to a write that did reach the server is lost.
+        pub apply_then_disconnect_once: HashSet<(String, String)>,
+        /// Answer a matching request this many times with headers announcing
+        /// the full body, then only half of it before closing (a cut stream).
+        pub truncate_body: BTreeMap<(String, String), usize>,
         pub edit_local: Option<(String, String, PathBuf, Vec<u8>)>,
         /// When set, every request must carry these Basic credentials, else 401.
         pub credentials: Option<(String, String)>,
@@ -1010,6 +1245,9 @@ pub(crate) mod test_server {
                                     std::thread::sleep(Duration::from_millis(1));
                                 }
                                 let (code, body, etag) = respond(&mut shared.lock().unwrap(), &request);
+                                if shared.lock().unwrap().apply_then_disconnect_once.remove(&(request.method.clone(), request.path.clone())) {
+                                    return;
+                                }
                                 loop {
                                     if stopped.load(Ordering::Relaxed) { return; }
                                     let held = shared.lock().unwrap().stall_reply.contains(&(request.method.clone(), request.path.clone()));
@@ -1019,9 +1257,33 @@ pub(crate) mod test_server {
                                 let location=shared.lock().unwrap().redirects.get(&(request.method.clone(),request.path.clone())).cloned();
                                 let code=if location.is_some(){301}else{code};
                                 let location_header=location.map(|v|format!("Location: {v}\r\n")).unwrap_or_default();
+                                let etag = {
+                                    let mut state = shared.lock().unwrap();
+                                    if state.no_etags {
+                                        None
+                                    } else {
+                                        let key = (request.method.clone(), request.path.clone());
+                                        let weak = match state.weak_etag_responses.get_mut(&key) {
+                                            Some(left) if *left > 0 => {
+                                                *left -= 1;
+                                                true
+                                            }
+                                            _ => false,
+                                        };
+                                        etag.map(|value| if weak { format!("W/{value}") } else { value })
+                                    }
+                                };
                                 let etag_header = etag.map(|value| format!("ETag: {value}\r\n")).unwrap_or_default();
+                                let truncate = {
+                                    let mut state = shared.lock().unwrap();
+                                    match state.truncate_body.get_mut(&(request.method.clone(), request.path.clone())) {
+                                        Some(left) if *left > 0 => { *left -= 1; true }
+                                        _ => false,
+                                    }
+                                };
                                 if write!(stream, "HTTP/1.1 {code} Test\r\nContent-Length: {}\r\n{etag_header}{location_header}Connection: close\r\n\r\n", body.len()).is_ok() {
-                                    let _ = stream.write_all(&body);
+                                    let sent = if truncate { body.len() / 2 } else { body.len() };
+                                    let _ = stream.write_all(&body[..sent]);
                                 }
                             }));
                         }
@@ -1276,6 +1538,147 @@ mod tests {
         assert_eq!(server.state.lock().unwrap().received.len(), 3);
     }
 
+    /// Every pooled connection dead at once (wake from sleep, network
+    /// change): a request on a reused socket is dropped unanswered. Taking
+    /// the next pooled socket for the retry failed the same way, which
+    /// surfaced as "connection closed before message completed".
+    #[tokio::test]
+    async fn retry_opens_a_new_connection_when_every_pooled_one_is_dead() {
+        use std::io::{Read as _, Write as _};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/file", listener.local_addr().unwrap());
+        let served = Arc::new(AtomicUsize::new(0));
+        let counter = served.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let counter = counter.clone();
+                std::thread::spawn(move || {
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+                    let mut first = true;
+                    loop {
+                        let mut request = Vec::new();
+                        let mut byte = [0u8; 1];
+                        while !request.ends_with(b"\r\n\r\n") {
+                            match stream.read(&mut byte) {
+                                Ok(1) => request.push(byte[0]),
+                                _ => return,
+                            }
+                        }
+                        if !first {
+                            return; // a reused socket: closed, never answered
+                        }
+                        first = false;
+                        // Overlap concurrent requests so each opens a socket.
+                        std::thread::sleep(Duration::from_millis(100));
+                        counter.fetch_add(1, Ordering::SeqCst);
+                        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+                    }
+                });
+            }
+        });
+        let client = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let get = || send_idempotent(client.get(&url), "GET");
+        let warm = futures_util::future::join_all((0..3).map(|_| get())).await;
+        assert!(warm
+            .iter()
+            .all(|r| r.as_ref().is_ok_and(|r| r.status() == 200)));
+        let response = get()
+            .await
+            .expect("retry must not reuse a dead pooled socket");
+        assert_eq!(response.status(), 200);
+        assert_eq!(served.load(Ordering::SeqCst), 4);
+    }
+
+    /// A server that reads each request and answers it only after
+    /// `stall_first` requests have been left unanswered (they time out).
+    fn stalling_server(
+        stall_first: usize,
+    ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::io::{Read as _, Write as _};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/dav/", listener.local_addr().unwrap());
+        let seen = Arc::new(AtomicUsize::new(0));
+        let counter = seen.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let counter = counter.clone();
+                std::thread::spawn(move || {
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                    let mut request = Vec::new();
+                    let mut byte = [0u8; 1];
+                    while !request.ends_with(b"\r\n\r\n") {
+                        match stream.read(&mut byte) {
+                            Ok(1) => request.push(byte[0]),
+                            _ => return,
+                        }
+                    }
+                    if counter.fetch_add(1, Ordering::SeqCst) < stall_first {
+                        // Hold the socket open, unanswered, past the timeout.
+                        std::thread::sleep(REQUEST_TIMEOUT * 3);
+                        return;
+                    }
+                    let body = r#"<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"><d:response><d:href>/dav/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#;
+                    let _ = stream.write_all(
+                        format!(
+                            "HTTP/1.1 207 Multi-Status\r\nContent-Length: {}\r\n\r\n{body}",
+                            body.len()
+                        )
+                        .as_bytes(),
+                    );
+                });
+            }
+        });
+        (url, seen)
+    }
+
+    /// TeraCloud occasionally stalls one listing under load; that single
+    /// stall used to fail the whole discovery ("operation timed out").
+    #[tokio::test]
+    async fn propfind_repeats_one_stalled_listing_but_not_two() {
+        use std::sync::atomic::Ordering;
+        let auth = WebDavAuth {
+            username: "test".into(),
+            password: "test".into(),
+        };
+        let client = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let (url, seen) = stalling_server(1);
+        let response = propfind(&client, Url::parse(&url).unwrap(), &auth, "1", "")
+            .await
+            .expect("one stalled PROPFIND is repeated");
+        assert_eq!(response.status().as_u16(), 207);
+        assert_eq!(seen.load(Ordering::SeqCst), 2);
+
+        let (url, seen) = stalling_server(2);
+        let error = propfind(&client, Url::parse(&url).unwrap(), &auth, "1", "")
+            .await
+            .expect_err("a server that stalls twice is given up on");
+        assert!(error.to_string().contains("timed out"), "{error}");
+        assert_eq!(seen.load(Ordering::SeqCst), 2);
+    }
+
+    /// Writes and plain reads keep the old rule: a timeout is not replayed.
+    #[tokio::test]
+    async fn get_does_not_repeat_a_timed_out_request() {
+        use std::sync::atomic::Ordering;
+        let client = Client::builder().build().unwrap();
+        let (url, seen) = stalling_server(1);
+        let request = client.get(&url).timeout(REQUEST_TIMEOUT);
+        assert!(send_idempotent(request, "GET").await.is_err());
+        assert_eq!(seen.load(Ordering::SeqCst), 1);
+    }
+
     fn get_fixture() -> (DavServer, Client, WebDavAuth, String) {
         let server = DavServer::start();
         let client = Client::builder()
@@ -1340,6 +1743,170 @@ mod tests {
             .await
             .is_err());
         assert_eq!(gets(&server), 3);
+    }
+
+    /// [regression] A folder cached as existing but removed remotely: the PUT
+    /// into it fails with 409 once, and the next ensure recreates the folder
+    /// instead of trusting the cache for the rest of its lifetime.
+    #[tokio::test]
+    async fn missing_parent_conflict_forgets_cached_folders() {
+        let (server, client, auth, _) = get_fixture();
+        ensure_collections_cached(&client, &server.url, "第一卷", &auth)
+            .await
+            .unwrap();
+        let folder = remote_url(&server.url, "第一卷").unwrap().path().to_owned();
+        let mkcols = |server: &DavServer| {
+            server
+                .state
+                .lock()
+                .unwrap()
+                .received
+                .iter()
+                .filter(|(method, p)| method == "MKCOL" && *p == folder)
+                .count()
+        };
+        assert_eq!(mkcols(&server), 1);
+        server.state.lock().unwrap().collections.remove(&folder);
+        let put = || {
+            put_bytes(
+                &client,
+                &server.url,
+                "第一卷/章节.md",
+                "正文".as_bytes().to_vec(),
+                &auth,
+                PutCondition::Absent,
+            )
+        };
+        assert!(put().await.is_err());
+        ensure_collections_cached(&client, &server.url, "第一卷", &auth)
+            .await
+            .unwrap();
+        assert_eq!(mkcols(&server), 2, "recreated, not served from the cache");
+        put().await.unwrap();
+    }
+
+    /// [regression] The first conditional PUT was stored but its response was
+    /// lost; the retry then fails its precondition. That is our own write,
+    /// not a conflict.
+    #[tokio::test]
+    async fn retried_conditional_put_recognises_its_own_applied_first_attempt() {
+        let (server, client, auth, path) = get_fixture();
+        let etag = test_etag("正文".as_bytes());
+        server
+            .state
+            .lock()
+            .unwrap()
+            .apply_then_disconnect_once
+            .insert(("PUT".into(), path.clone()));
+        let stored = put_bytes(
+            &client,
+            &server.url,
+            "章节.md",
+            "新正文".as_bytes().to_vec(),
+            &auth,
+            PutCondition::Matches(&etag),
+        )
+        .await
+        .unwrap();
+        assert_eq!(stored, Some(test_etag("新正文".as_bytes())));
+        assert_eq!(
+            server.state.lock().unwrap().files[&path],
+            "新正文".as_bytes()
+        );
+        // A genuine precondition failure (someone else's version) stays an error.
+        server
+            .state
+            .lock()
+            .unwrap()
+            .apply_then_disconnect_once
+            .insert(("PUT".into(), path.clone()));
+        server
+            .state
+            .lock()
+            .unwrap()
+            .files
+            .insert(path.clone(), "别人的版本".as_bytes().to_vec());
+        assert!(put_bytes(
+            &client,
+            &server.url,
+            "章节.md",
+            "我的版本".as_bytes().to_vec(),
+            &auth,
+            PutCondition::Matches(&test_etag("新正文".as_bytes())),
+        )
+        .await
+        .is_err());
+        assert_eq!(
+            server.state.lock().unwrap().files[&path],
+            "别人的版本".as_bytes()
+        );
+    }
+
+    #[tokio::test]
+    async fn mutations_retry_one_send_on_a_connection_the_server_closed() {
+        let (server, client, auth, path) = get_fixture();
+        let count = |server: &DavServer, method: &str, p: &str| {
+            server
+                .state
+                .lock()
+                .unwrap()
+                .received
+                .iter()
+                .filter(|(m, q)| m == method && q == p)
+                .count()
+        };
+        let drop_once = |server: &DavServer, method: &str, p: &str| {
+            server
+                .state
+                .lock()
+                .unwrap()
+                .disconnect_once
+                .insert((method.into(), p.into()));
+        };
+        drop_once(&server, "PUT", &path);
+        put_bytes(
+            &client,
+            &server.url,
+            "章节.md",
+            "新正文".as_bytes().to_vec(),
+            &auth,
+            PutCondition::Unconditional,
+        )
+        .await
+        .unwrap();
+        assert_eq!(count(&server, "PUT", &path), 2);
+        assert_eq!(
+            server.state.lock().unwrap().files.get(&path).unwrap(),
+            "新正文".as_bytes()
+        );
+
+        let folder = remote_url(&server.url, "卷一").unwrap().path().to_owned();
+        drop_once(&server, "MKCOL", &folder);
+        create_collection(&client, &server.url, "卷一", &auth)
+            .await
+            .unwrap();
+        assert_eq!(count(&server, "MKCOL", &folder), 2);
+
+        drop_once(&server, "DELETE", &path);
+        delete_remote(&client, &server.url, "章节.md", &auth)
+            .await
+            .unwrap();
+        assert_eq!(count(&server, "DELETE", &path), 2);
+        assert!(!server.state.lock().unwrap().files.contains_key(&path));
+
+        // The conditional delete retries the same If-Match request.
+        server
+            .state
+            .lock()
+            .unwrap()
+            .files
+            .insert(path.clone(), b"x".to_vec());
+        let etag = test_etag(b"x");
+        drop_once(&server, "DELETE", &path);
+        delete_file_if_match(&client, &server.url, "章节.md", &auth, &etag)
+            .await
+            .unwrap();
+        assert_eq!(count(&server, "DELETE", &path), 4);
     }
 
     #[tokio::test]
@@ -1585,6 +2152,61 @@ mod tests {
         assert!(parse_propfind_response("<html>login</html>").is_err());
         assert!(parse_propfind_response("<d:multistatus xmlns:d=\"DAV:\"><d:response>").is_err());
         assert!(parse_propfind_response("<multistatus><response><href>/file.md</href><status>HTTP/1.1 403 Forbidden</status></response></multistatus>").is_err());
+    }
+
+    #[tokio::test]
+    async fn listing_cut_off_mid_body_is_reread_then_reports_the_cause() {
+        let server = DavServer::start();
+        let client = Client::new();
+        let auth = WebDavAuth {
+            username: "test".into(),
+            password: "not-a-credential".into(),
+        };
+        let path = "/dav/base%20path/plain".to_owned();
+        {
+            let mut state = server.state.lock().unwrap();
+            state.collections.insert(path.clone());
+            state
+                .files
+                .insert(format!("{path}/chapter.md"), b"text".to_vec());
+        }
+        let key = ("PROPFIND".to_owned(), path.clone());
+        // Two cut streams are absorbed by the bounded re-read.
+        server
+            .state
+            .lock()
+            .unwrap()
+            .truncate_body
+            .insert(key.clone(), 2);
+        let entries = list_remote(&client, &server.url, "plain", &auth)
+            .await
+            .unwrap();
+        assert!(entries
+            .iter()
+            .any(|entry| entry.href.ends_with("chapter.md")));
+        // A stream that keeps failing is reported with its underlying cause,
+        // not only reqwest's "error decoding response body".
+        server
+            .state
+            .lock()
+            .unwrap()
+            .truncate_body
+            .insert(key.clone(), 10);
+        let error = list_remote(&client, &server.url, "plain", &auth)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("PROPFIND body failed"), "{error}");
+        assert!(!error.ends_with("error decoding response body"), "{error}");
+        let attempts = server
+            .state
+            .lock()
+            .unwrap()
+            .received
+            .iter()
+            .filter(|(method, request)| method == "PROPFIND" && *request == path)
+            .count();
+        assert_eq!(attempts, 3 + 3);
     }
 
     #[tokio::test]

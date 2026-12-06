@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import { aiTalkSettings } from './settings.svelte';
   import {
     getEditorSnapshot,
@@ -45,6 +45,7 @@
     stripSkillTokens,
   } from '$lib/components/ai-shared/context';
   import {
+    deleteAiSession,
     listAiPromptAssets,
     listAiSessions,
     readAiSession,
@@ -53,7 +54,13 @@
     type AiPromptAsset,
   } from '$lib/components/ai-shared/persistence';
   import { aiChatBasename, saveAiChat } from '$lib/services/ai-chat';
-  import { aiTalkSessions, type DisplayMessage, type TalkSession } from './sessions.svelte';
+  import {
+    aiTalkAutoClose,
+    aiTalkSessions,
+    partitionIdleSessions,
+    type DisplayMessage,
+    type TalkSession,
+  } from './sessions.svelte';
   import { AiProjectLifecycle, type AiProjectToken } from '$lib/components/ai-shared/project-lifecycle';
   import { promptPresets } from './presets.svelte';
   import { commands } from '$lib/ipc/commands';
@@ -822,12 +829,27 @@
       aiTalkSessions.enterScope(null, adoptable, preferredActiveId);
       return;
     }
-    const sessions = await readProjectSessions(ctx, projectDir);
-    if (sessions === null) return;
+    const loaded = await readProjectSessions(ctx, projectDir);
+    if (loaded === null) return;
+    const rememberedActiveId = aiTalkSessions.activeIdForProject(projectDir, preferredActiveId);
+    // Older installations have only one device-wide active ID. On first
+    // opening another project, keep its most recent chat rather than deleting
+    // every old chat before an active one has even been chosen.
+    const projectActiveId = loaded.some(session => session.id === rememberedActiveId)
+      ? rememberedActiveId : loaded[0]?.id ?? null;
+    // Close chats left unused past the auto-close window before they reach
+    // the tab bar. The chat the user last had open is always kept.
+    const { kept: sessions, closed } = partitionIdleSessions(
+      loaded,
+      aiTalkAutoClose.idleMs,
+      Date.now(),
+      new Set(projectActiveId ? [projectActiveId] : []),
+    );
+    void deleteSessionFiles(projectDir, closed.map((s) => s.id));
     // A project without saved chats starts fresh; only chats begun with no
     // project open are adopted — never another project's.
     const adopt = sessions.length === 0 && adoptable.length > 0;
-    aiTalkSessions.enterScope(projectDir, adopt ? adoptable : sessions, preferredActiveId);
+    aiTalkSessions.enterScope(projectDir, adopt ? adoptable : sessions, adopt ? preferredActiveId : projectActiveId);
     if (adopt) await persistSessionsFor(projectDir);
   }
 
@@ -844,6 +866,50 @@
   async function persistProjectSessions() {
     await persistSessionsFor(projectLifecycle.loadedProjectDir);
   }
+
+  async function persistSession(id: string) {
+    const projectDir = projectLifecycle.loadedProjectDir;
+    if (!projectDir || !aiTalkSessions.ownsProject(projectDir)) return;
+    const session = aiTalkSessions.sessions.find((s) => s.id === id);
+    if (session) await writeAiSession(projectDir, 'talk', id, session).catch(() => {});
+  }
+
+  async function deleteSessionFiles(projectDir: string | null, ids: string[]) {
+    if (!projectDir) return;
+    await Promise.all(
+      ids.map((id) =>
+        deleteAiSession(projectDir, 'talk', id).catch((e) =>
+          console.warn('[ai-talk] failed to delete chat', id, e),
+        ),
+      ),
+    );
+  }
+
+  // -------- Auto-close --------
+  // Chats unused for longer than the chosen window are closed (removed with
+  // their files). Runs on load (above), whenever the window changes, and on
+  // a slow timer while the panel is open. The chat on screen is never closed,
+  // and nothing is closed mid-reply.
+  const AUTO_CLOSE_SWEEP_MS = 5 * 60 * 1000;
+
+  function sweepIdleSessions() {
+    if (!sessionsReady || chatStreaming) return;
+    const projectDir = projectLifecycle.loadedProjectDir;
+    if (projectDir && !aiTalkSessions.ownsProject(projectDir)) return;
+    const closed = aiTalkSessions.closeIdle(aiTalkAutoClose.idleMs);
+    if (closed.length === 0) return;
+    if (aiTalkSessions.sessions.length === 0) aiTalkSessions.create();
+    void deleteSessionFiles(projectDir, closed);
+  }
+
+  $effect(() => {
+    aiTalkAutoClose.value;
+    if (!sessionsReady) return;
+    // Only the window and readiness drive this effect, not every chat edit.
+    untrack(sweepIdleSessions);
+    const timer = setInterval(sweepIdleSessions, AUTO_CLOSE_SWEEP_MS);
+    return () => clearInterval(timer);
+  });
 
   function scrollChat(force = false) {
     if (force) stickToBottom = true;
@@ -937,13 +1003,19 @@
     if (chatStreaming) void cancelChat();
     cancelEditMessage();
     aiTalkSessions.setActive(id);
+    aiTalkSessions.touch(id);
+    void persistSession(id);
     reasoningOpen = {};
     scrollChat(true);
   }
 
   function handleSessionDelete(id: string) {
     if (aiTalkSessions.activeId === id && chatStreaming) void cancelChat();
+    const projectDir = projectLifecycle.loadedProjectDir;
+    const owned = !!projectDir && aiTalkSessions.ownsProject(projectDir);
     aiTalkSessions.delete(id);
+    // Remove the file too, or the chat comes back the next time it loads.
+    if (owned) void deleteSessionFiles(projectDir, [id]);
     // Always keep at least one session so the UI doesn't collapse to empty.
     if (aiTalkSessions.sessions.length === 0) aiTalkSessions.create();
     void persistProjectSessions();

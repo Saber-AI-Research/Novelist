@@ -54,8 +54,18 @@ pub async fn account_save_state(value: String) -> Result<(), AppError> {
 pub async fn project_encryption_status() -> Result<Value, AppError> {
     crate::services::project_encryption::status().await
 }
+
 #[cfg(feature = "sync")]
 #[tauri::command]
-pub async fn enable_project_encryption() -> Result<Value, AppError> {
-    crate::services::project_encryption::enable().await
+pub async fn unlock_project_encryption(value: String, remember: bool) -> Result<Value, AppError> {
+    crate::services::project_encryption::unlock(value, remember).await
+}
+
+#[cfg(feature = "sync")]
+#[tauri::command]
+pub async fn enable_project_encryption_with_password(
+    value: String,
+    remember: bool,
+) -> Result<Value, AppError> {
+    crate::services::project_encryption::enable_with_password(value, remember).await
 }

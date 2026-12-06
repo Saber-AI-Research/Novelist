@@ -1,10 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import { compareByMode, type SortMode } from '$lib/utils/file-sort';
 
-interface F { name: string; is_dir: boolean; mtime?: number; ctime?: number; }
+interface F { name: string; is_dir: boolean; mtime?: number; ctime?: number; relPath?: string; }
 
-const sortNames = (files: F[], mode: SortMode): string[] =>
-  [...files].sort((a, b) => compareByMode(a, b, mode)).map(f => f.name);
+const sortNames = (files: F[], mode: SortMode, customOrder?: ReadonlyMap<string, number>): string[] =>
+  [...files].sort((a, b) => compareByMode(a, b, mode, customOrder)).map(f => f.name);
 
 describe('compareByMode — name-asc', () => {
   it('case-insensitive lex order', () => {
@@ -133,5 +133,66 @@ describe('compareByMode — ctime', () => {
       ],
       'ctime-desc'
     )).toEqual(['mtime-only-new', 'mtime-only-old']);
+  });
+  it('breaks equal mtime/ctime ties deterministically by name instead of OS readdir order', () => {
+    expect(sortNames(
+      [
+        { name: 'b.md', is_dir: false, mtime: 100 },
+        { name: 'a.md', is_dir: false, mtime: 100 },
+      ],
+      'mtime-desc'
+    )).toEqual(['a.md', 'b.md']);
+  });
+});
+
+describe('compareByMode — CJK chapter semantics & custom order', () => {
+  it('supports 千-level chapters and parenthesized/ordinal CJK suffixes', () => {
+    expect(sortNames(
+      [
+        { name: '第一千零一章.md', is_dir: false },
+        { name: '第九百九十九章.md', is_dir: false },
+        { name: '第一百零二章.md', is_dir: false },
+        { name: '第十章.md', is_dir: false },
+      ],
+      'numeric-asc'
+    )).toEqual(['第十章.md', '第一百零二章.md', '第九百九十九章.md', '第一千零一章.md']);
+
+    expect(sortNames(
+      [
+        { name: '西楚双璧（十）.litstudy', is_dir: false },
+        { name: '西楚双璧（二）.litstudy', is_dir: false },
+        { name: '西楚双璧（一）.litstudy', is_dir: false },
+      ],
+      'numeric-asc'
+    )).toEqual(['西楚双璧（一）.litstudy', '西楚双璧（二）.litstudy', '西楚双璧（十）.litstudy']);
+  });
+
+  it('does not misclassify prose titles containing incidental CJK numerals as numbered chapters', () => {
+    expect(sortNames(
+      [
+        { name: '我一个人的房间.md', is_dir: false },
+        { name: '「浮生一戏」.md', is_dir: false },
+        { name: '古怪又善良.md', is_dir: false },
+        { name: '第一章.md', is_dir: false },
+      ],
+      'numeric-asc'
+    )).toEqual(['第一章.md', '「浮生一戏」.md', '古怪又善良.md', '我一个人的房间.md']);
+  });
+
+  it('orders by custom map with unranked files appended in numeric order', () => {
+    const order = new Map<string, number>([
+      ['大纲/总纲.md', 0],
+      ['大纲/爽点规划.md', 1],
+    ]);
+    expect(sortNames(
+      [
+        { name: '新增笔记.md', relPath: '大纲/新增笔记.md', is_dir: false },
+        { name: '爽点规划.md', relPath: '大纲/爽点规划.md', is_dir: false },
+        { name: '总纲.md', relPath: '大纲/总纲.md', is_dir: false },
+        { name: '子目录', relPath: '大纲/子目录', is_dir: true },
+      ],
+      'custom',
+      order
+    )).toEqual(['子目录', '总纲.md', '爽点规划.md', '新增笔记.md']);
   });
 });

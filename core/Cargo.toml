@@ -55,6 +55,7 @@ chardetng = "1"
 encoding_rs = "0.8"
 base64 = "0.22"
 aes-gcm = "0.10"
+argon2 = "=0.5.3"
 getrandom = "0.2"
 cap-std = "4"
 cap-fs-ext = "4"
@@ -74,6 +75,7 @@ specta-typescript = { version = "0.0.12", optional = true }
 zip = { version = "4.6.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 tempfile = "3"
 quick-xml = "0.38"
+diffy = "0.4"
 
 # Desktop-only: self-update, process restart, single-instance forwarding,
 # native clipboard (and the PNG encoding of clipboard images), the OS

@@ -426,22 +426,15 @@ describe('[contract] editor block transform commands', () => {
     ['editor-block-code-fence', 'code-fence'],
   ] as const;
 
-  it('registers every BlockTransformTarget under one stable command id exactly once', () => {
-    registerAppCommands(ctx());
-
-    for (const [id] of expectedCommands) {
-      expect(registered().filter((command) => command.id === id)).toHaveLength(1);
-    }
-  });
-
-  it.each(expectedCommands)('%s passes the active EditorView to target %s', (id, target) => {
+  it('routes each block command to its target on the active EditorView', () => {
     const view = { id: 'active-editor' } as any;
     registerAppCommands(ctx({ getActiveEditorView: () => view }));
 
-    handlerFor(id)();
-
-    expect(applyBlockTransform).toHaveBeenCalledTimes(1);
-    expect(applyBlockTransform).toHaveBeenCalledWith(view, target);
+    for (const [id, target] of expectedCommands) {
+      applyBlockTransform.mockClear();
+      handlerFor(id)();
+      expect(applyBlockTransform.mock.calls, id).toEqual([[view, target]]);
+    }
   });
 
   it('does not transform when there is no active EditorView', () => {

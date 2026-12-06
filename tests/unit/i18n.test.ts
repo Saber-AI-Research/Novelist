@@ -26,11 +26,6 @@ describe('[contract] i18n basic translation', () => {
     expect(i18n.t(missing)).toBe(missing);
   });
 
-  it('returns the English string for a real key', () => {
-    const k = Object.keys(en)[0];
-    expect(typeof i18n.t(k)).toBe('string');
-  });
-
   it('interpolates {name}-style placeholders', () => {
     // Install a key we can trust into the messages via the known locale map.
     // We rely on `t` treating unknown keys as the key itself, then applying

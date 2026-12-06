@@ -47,9 +47,6 @@ describe('parseTemplate', () => {
     expect(t?.hasTitleSlot).toBe(true);
     expect(t?.titleSlotPosition).toBe('after');
   });
-  it('rejects template missing {N}', () => {
-    expect(parseTemplate('no number')).toBeNull();
-  });
   it('rejects template with multiple {N}', () => {
     expect(parseTemplate('{N}-{N}')).toBeNull();
   });

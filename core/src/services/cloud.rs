@@ -17,6 +17,7 @@
 
 use crate::commands::library::{library_staging_dir, publish_library_project};
 use crate::services::portable;
+use crate::services::projects_folder;
 use crate::services::sync::{self, SyncConfig, SyncStatus};
 use crate::services::webdav::{self, WebDavAuth};
 use crate::AppError;
@@ -24,7 +25,7 @@ use futures_util::stream::{self, StreamExt};
 use reqwest::{Client, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -167,15 +168,42 @@ pub struct CloudProject {
     pub name: Option<String>,
     /// An existing copy of this project on this device.
     pub local_project_dir: Option<String>,
+    /// Unix epoch milliseconds of the newest change known for this project:
+    /// the remote folder's `getlastmodified` (when the server reports one)
+    /// and the local copy's folder time.
+    pub modified_at: Option<i64>,
+}
+
+/// A project folder on this device that no listed remote project describes.
+#[derive(Serialize, Type, Clone, Debug, PartialEq, Eq)]
+pub struct LocalSyncProject {
+    pub path: String,
+    pub name: String,
+    pub modified_at: Option<i64>,
+    /// Linked to the connected account but not on the server yet (it has
+    /// never finished a sync). `false`: the project does not sync with this
+    /// account at all; nothing links it automatically.
+    pub linked: bool,
 }
 
 #[derive(Serialize, Type, Clone, Debug)]
 pub struct CloudProjectList {
     pub projects: Vec<CloudProject>,
-    /// More projects exist than one listing describes.
+    /// More projects exist than one listing describes; request the next
+    /// page with `offset + projects.len() + skipped`.
     pub truncated: bool,
     /// Project folders without a valid identity card; never downloadable.
     pub skipped: u32,
+    /// Remote project folders in the whole listing, across all pages.
+    pub total: u32,
+    /// Index (in the whole listing) of the first project this page describes.
+    pub offset: u32,
+    /// Local folder searched for copies and local-only projects: the mobile
+    /// library, or the desktop projects folder when one is remembered.
+    pub local_parent: Option<String>,
+    /// Projects in `local_parent` without a remote counterpart in this
+    /// account. Only the first page (`offset == 0`) carries them.
+    pub local_projects: Vec<LocalSyncProject>,
 }
 
 #[derive(Serialize, Type, Clone, Debug)]
@@ -202,11 +230,11 @@ pub struct CloudProjectBinding {
 
 // ── storage ──────────────────────────────────────────────────────────────────
 
-fn cloud_dir() -> PathBuf {
+pub(crate) fn cloud_dir() -> PathBuf {
     sync::data_root().join("cloud")
 }
 
-fn read_record(path: &Path) -> Result<Option<Vec<u8>>, AppError> {
+pub(crate) fn read_record(path: &Path) -> Result<Option<Vec<u8>>, AppError> {
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -225,7 +253,7 @@ fn read_record(path: &Path) -> Result<Option<Vec<u8>>, AppError> {
 
 /// Atomic and owner-only: the folder is 0700 and `atomic_write_state` stages
 /// in a 0600 temporary file before renaming it into place.
-fn write_record(path: &Path, bytes: &[u8]) -> Result<(), AppError> {
+pub(crate) fn write_record(path: &Path, bytes: &[u8]) -> Result<(), AppError> {
     let dir = path
         .parent()
         .ok_or_else(|| AppError::InvalidInput("Missing cloud data folder".into()))?;
@@ -243,7 +271,7 @@ fn write_record(path: &Path, bytes: &[u8]) -> Result<(), AppError> {
     sync::atomic_write_state(path, bytes)
 }
 
-fn remove_record(path: &Path) -> Result<(), AppError> {
+pub(crate) fn remove_record(path: &Path) -> Result<(), AppError> {
     match std::fs::remove_file(path) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
         _ => Ok(()),
@@ -546,6 +574,13 @@ pub(crate) async fn encryption_change_guard() -> (
     let lock = ACCOUNT_LOCK.lock().await;
     let exclusive = exclusive_account().await;
     (lock, exclusive)
+}
+
+/// The caller holds `encryption_change_guard`; taking another account lease
+/// here would deadlock against that exclusive guard.
+pub(crate) async fn encryption_account_auth() -> Result<WebDavAuth, AppError> {
+    let profile = read_profile()?.ok_or_else(not_connected)?;
+    stored_password(&profile).await
 }
 
 // ── validation ───────────────────────────────────────────────────────────────
@@ -1062,6 +1097,8 @@ pub async fn bind_project(
     config.interval_minutes = linked.interval_minutes;
     config.cloud_account = linked.cloud_account;
     sync::save_sync_config_to_disk(project_dir, &config)?;
+    let _ = crate::services::file_tree_meta::seed_missing_project_file_meta(Path::new(project_dir))
+        .await;
     binding_of(project_dir, &config, Some(&profile))
 }
 
@@ -1105,14 +1142,15 @@ fn display_name(raw: &str) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-/// Remote project IDs: collections in `novelist-sync` named by a valid ID.
+/// Remote project IDs (with the folder's `getlastmodified`, if reported):
+/// collections in `novelist-sync` named by a valid ID, sorted by ID.
 /// The listing is bounded in bytes and entries; an entry escaping the queried
 /// collection rejects the whole listing.
 async fn remote_project_ids(
     client: &Client,
     endpoint: &str,
     auth: &WebDavAuth,
-) -> Result<Vec<String>, AppError> {
+) -> Result<Vec<(String, Option<String>)>, AppError> {
     let Some(entries) = webdav::list_collection(
         client,
         endpoint,
@@ -1142,11 +1180,11 @@ async fn remote_project_ids(
             ));
         }
         if entry.is_collection && sync::is_project_id(&child) {
-            ids.push(child);
+            ids.push((child, entry.last_modified));
         }
     }
     ids.sort();
-    ids.dedup();
+    ids.dedup_by(|a, b| a.0 == b.0);
     Ok(ids)
 }
 
@@ -1219,6 +1257,63 @@ async fn remote_project(
     Ok(Some(name))
 }
 
+/// The project's sync settings name the connected account's root.
+fn syncs_with(path: &Path, lease: &AccountLease) -> bool {
+    path.to_str()
+        .and_then(|path| sync::read_sync_config(path).ok())
+        .is_some_and(|config| {
+            config.webdav_url == lease.endpoint()
+                && config.username == lease.auth().username
+                && config.remote_directory == lease.remote_directory()
+        })
+}
+
+/// Novelist projects in `parent` (one level, bounded) that no remote project
+/// in `remote_ids` describes, plus every folder's change time by path.
+fn local_inventory(
+    parent: Option<&Path>,
+    lease: &AccountLease,
+    remote_ids: &HashSet<&str>,
+) -> (Vec<LocalSyncProject>, HashMap<String, i64>) {
+    let Some(scan) = parent.and_then(|parent| projects_folder::scan(parent).ok()) else {
+        return (Vec::new(), HashMap::new());
+    };
+    let mut times = HashMap::new();
+    let mut local = Vec::new();
+    for folder in scan.projects {
+        if let Some(time) = folder.modified_at {
+            times.insert(folder.path.clone(), time);
+        }
+        if !folder.is_project {
+            continue;
+        }
+        let path = PathBuf::from(&folder.path);
+        let linked = syncs_with(&path, lease);
+        let listed = linked
+            && sync::local_project_id(&path)
+                .ok()
+                .flatten()
+                .is_some_and(|id| remote_ids.contains(id.as_str()));
+        if listed {
+            continue;
+        }
+        local.push(LocalSyncProject {
+            path: folder.path,
+            name: folder.name,
+            modified_at: folder.modified_at,
+            linked,
+        });
+    }
+    (local, times)
+}
+
+/// `getlastmodified` (RFC 1123 / RFC 2822) as Unix epoch milliseconds.
+fn http_date_millis(value: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc2822(value.trim())
+        .ok()
+        .map(|time| time.timestamp_millis())
+}
+
 /// Projects in `parent` (one level, no symlinks, no hidden staging folders)
 /// by sync identity.
 fn local_copies(parent: Option<&Path>, lease: &AccountLease) -> HashMap<String, PathBuf> {
@@ -1233,15 +1328,7 @@ fn local_copies(parent: Option<&Path>, lease: &AccountLease) -> HashMap<String, 
             continue;
         }
         let path = entry.path();
-        let same_root = path
-            .to_str()
-            .and_then(|path| sync::read_sync_config(path).ok())
-            .is_some_and(|config| {
-                config.webdav_url == lease.endpoint()
-                    && config.username == lease.auth().username
-                    && config.remote_directory == lease.remote_directory()
-            });
-        if !same_root {
+        if !syncs_with(&path, lease) {
             continue;
         }
         if let Ok(Some(project_id)) = sync::local_project_id(&path) {
@@ -1257,35 +1344,67 @@ fn path_string(path: &Path) -> Result<String, AppError> {
         .ok_or_else(|| AppError::InvalidInput("Project path is not valid UTF-8".into()))
 }
 
-/// Projects stored on the connected account. `local_parent` (the mobile
-/// library) is searched for copies already on this device.
+/// First page of [`list_projects_page`]; the IPC command always passes an offset.
+#[cfg(test)]
 pub async fn list_projects(local_parent: Option<&Path>) -> Result<CloudProjectList, AppError> {
+    list_projects_page(local_parent, 0).await
+}
+
+/// Projects stored on the connected account: one page of at most
+/// [`MAX_CLOUD_PROJECTS`], starting at `offset` in the ID-sorted listing.
+/// `local_parent` (the mobile library or the desktop projects folder) is
+/// searched for copies already on this device and for local-only projects.
+pub async fn list_projects_page(
+    local_parent: Option<&Path>,
+    offset: usize,
+) -> Result<CloudProjectList, AppError> {
     let lease = lease_account(None).await?;
-    lease.guard(list_with(&lease, local_parent)).await
+    lease.guard(list_with(&lease, local_parent, offset)).await
 }
 
 async fn list_with(
     lease: &AccountLease,
     local_parent: Option<&Path>,
+    offset: usize,
 ) -> Result<CloudProjectList, AppError> {
     let client = sync::webdav_client()?;
     let application_url = lease.application_url()?;
     let (endpoint, auth) = (application_url.as_str(), lease.auth());
-    let mut ids = remote_project_ids(&client, endpoint, auth).await?;
-    let truncated = ids.len() > MAX_CLOUD_PROJECTS;
-    ids.truncate(MAX_CLOUD_PROJECTS);
+    let all = remote_project_ids(&client, endpoint, auth).await?;
+    let total = all.len();
+    let offset = offset.min(total);
+    let truncated = total > offset + MAX_CLOUD_PROJECTS;
+    let (local_projects, local_times) = if offset == 0 {
+        let remote_ids: HashSet<&str> = all.iter().map(|(id, _)| id.as_str()).collect();
+        local_inventory(local_parent, lease, &remote_ids)
+    } else {
+        // Later pages only need change times of local copies.
+        let (_, times) = local_inventory(local_parent, lease, &HashSet::new());
+        (Vec::new(), times)
+    };
+    let ids: Vec<(String, Option<String>)> = all
+        .into_iter()
+        .skip(offset)
+        .take(MAX_CLOUD_PROJECTS)
+        .collect();
     let local = local_copies(local_parent, lease);
     // `None`: the folder has no valid identity card naming its ID.
     let details: Vec<Result<Option<CloudProject>, AppError>> = stream::iter(ids)
-        .map(|project_id| {
-            let (client, local) = (&client, &local);
+        .map(|(project_id, last_modified)| {
+            let (client, local, local_times) = (&client, &local, &local_times);
             async move {
                 let detail = remote_project(client, endpoint, auth, &project_id).await?;
                 Ok::<_, AppError>(detail.map(|name| {
+                    let local_project_dir = local
+                        .get(&project_id)
+                        .and_then(|path| path_string(path).ok());
+                    let local_time = local_project_dir
+                        .as_ref()
+                        .and_then(|path| local_times.get(path).copied());
+                    let remote_time = last_modified.as_deref().and_then(http_date_millis);
                     CloudProject {
-                        local_project_dir: local
-                            .get(&project_id)
-                            .and_then(|path| path_string(path).ok()),
+                        modified_at: remote_time.max(local_time),
+                        local_project_dir,
                         project_id,
                         name,
                     }
@@ -1307,6 +1426,10 @@ async fn list_with(
         projects,
         truncated,
         skipped,
+        total: u32::try_from(total).unwrap_or(u32::MAX),
+        offset: u32::try_from(offset).unwrap_or(u32::MAX),
+        local_parent: local_parent.and_then(|parent| path_string(parent).ok()),
+        local_projects,
     })
 }
 
@@ -1994,6 +2117,7 @@ mod tests {
                 project_id: project_id.clone(),
                 name: Some("长篇 小说".into()),
                 local_project_dir: None,
+                modified_at: None,
             }]
         );
         assert!(!listed.truncated);
@@ -2031,6 +2155,123 @@ mod tests {
         let again = download_project(&project_id, &library).await.unwrap();
         assert!(again.already_present);
         assert_eq!(again.project_dir, device_b);
+    }
+
+    #[tokio::test]
+    #[serial(sync_data_dir)]
+    async fn listing_reports_local_only_and_unsynced_linked_projects() {
+        let cloud = Cloud::new();
+        cloud.connect().await;
+        let synced = cloud.project("Writing/已同步");
+        write(
+            &synced,
+            ".novelist/project.toml",
+            "[project]\nname = \"已同步\"\n",
+        );
+        write(&synced, "第一章.md", "# 第一章\n");
+        bind_project(&synced, 30).await.unwrap();
+        clean_sync(&synced).await;
+        let local_only = cloud.project("Writing/本地稿");
+        write(
+            &local_only,
+            ".novelist/project.toml",
+            "[project]\nname = \"本地稿\"\n",
+        );
+        let pending = cloud.project("Writing/待上传");
+        write(
+            &pending,
+            ".novelist/project.toml",
+            "[project]\nname = \"待上传\"\n",
+        );
+        bind_project(&pending, 30).await.unwrap();
+        cloud.dir("Writing/archive");
+        let writing = cloud.dir("Writing");
+
+        let listed = list_projects(Some(&writing)).await.unwrap();
+        assert_eq!(
+            (listed.total, listed.offset, listed.truncated),
+            (1, 0, false)
+        );
+        assert_eq!(listed.local_parent.as_deref(), writing.to_str());
+        assert_eq!(listed.projects.len(), 1);
+        assert_eq!(
+            listed.projects[0].local_project_dir.as_deref(),
+            Some(synced.as_str())
+        );
+        // The test server reports no getlastmodified: the local copy's time.
+        assert!(listed.projects[0].modified_at.is_some());
+        let mut local: Vec<(&str, bool)> = listed
+            .local_projects
+            .iter()
+            .map(|project| (project.name.as_str(), project.linked))
+            .collect();
+        local.sort();
+        assert_eq!(local, vec![("待上传", true), ("本地稿", false)]);
+        // Listing never links anything.
+        assert!(!project_binding(&local_only).unwrap().linked);
+
+        // Without a local folder there is nothing local to report.
+        let remote_only = list_projects(None).await.unwrap();
+        assert!(remote_only.local_projects.is_empty());
+        assert_eq!(remote_only.projects[0].local_project_dir, None);
+    }
+
+    #[tokio::test]
+    #[serial(sync_data_dir)]
+    async fn listing_pages_past_the_cap_and_reads_remote_change_times() {
+        let cloud = Cloud::new();
+        cloud.connect().await;
+        let project = cloud.project("desktop/分页");
+        write(&project, "a.md", "a");
+        bind_project(&project, 30).await.unwrap();
+        clean_sync(&project).await;
+        let real = project_id_of(&project);
+
+        let listing = cloud.remote("novelist-sync");
+        let entry = |id: &str, modified: &str| {
+            format!("<d:response><d:href>{listing}/{id}/</d:href><d:propstat><d:prop>{modified}<d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>")
+        };
+        let mut body = entry(
+            &real,
+            "<d:getlastmodified>Tue, 15 Nov 1994 08:12:31 GMT</d:getlastmodified>",
+        );
+        // Folders without identity cards are counted, then skipped.
+        for index in 0..(MAX_CLOUD_PROJECTS + 4) {
+            body.push_str(&entry(&format!("{index:064}"), ""));
+        }
+        cloud.server.state.lock().unwrap().canned.insert(
+            ("PROPFIND".into(), listing.clone()),
+            (
+                207,
+                format!("<d:multistatus xmlns:d=\"DAV:\">{body}</d:multistatus>").into_bytes(),
+            ),
+        );
+
+        let first = list_projects_page(None, 0).await.unwrap();
+        let total = (MAX_CLOUD_PROJECTS + 5) as u32;
+        assert_eq!(
+            (first.total, first.offset, first.truncated),
+            (total, 0, true)
+        );
+        assert_eq!(
+            first.projects.len() as u32 + first.skipped,
+            MAX_CLOUD_PROJECTS as u32
+        );
+        let next = first.offset as usize + first.projects.len() + first.skipped as usize;
+        let second = list_projects_page(None, next).await.unwrap();
+        assert_eq!(
+            (second.total, second.offset, second.truncated),
+            (total, next as u32, false)
+        );
+        assert_eq!(second.projects.len() as u32 + second.skipped, 5);
+        let described: Vec<&CloudProject> = first.projects.iter().chain(&second.projects).collect();
+        assert_eq!(described.len(), 1);
+        assert_eq!(described[0].project_id, real);
+        assert_eq!(described[0].modified_at, Some(784_887_151_000));
+
+        // An offset past the end is an empty, final page.
+        let beyond = list_projects_page(None, 10_000).await.unwrap();
+        assert!(beyond.projects.is_empty() && !beyond.truncated);
     }
 
     #[tokio::test]
@@ -2306,28 +2547,18 @@ mod tests {
             "GET".to_string(),
             cloud.remote(&format!("novelist-sync/{project_id}/a.md")),
         );
-        cloud
-            .server
-            .state
-            .lock()
-            .unwrap()
-            .stall
-            .insert(stalled.clone());
+        let received_before = {
+            let mut state = cloud.server.state.lock().unwrap();
+            state.stall.insert(stalled.clone());
+            state.received.len()
+        };
         let library = cloud.dir("library");
         let download = tokio::spawn({
             let (project_id, library) = (project_id.clone(), library.clone());
             async move { download_project(&project_id, &library).await }
         });
-        until(|| {
-            cloud
-                .server
-                .state
-                .lock()
-                .unwrap()
-                .received
-                .contains(&stalled)
-        })
-        .await;
+        until(|| cloud.server.state.lock().unwrap().received[received_before..].contains(&stalled))
+            .await;
 
         let before = account_generation();
         let disconnecting = tokio::spawn(disconnect());
@@ -2364,24 +2595,16 @@ mod tests {
         clean_sync(&project).await;
 
         let listing = ("PROPFIND".to_string(), cloud.remote("novelist-sync"));
-        cloud
-            .server
-            .state
-            .lock()
-            .unwrap()
-            .stall
-            .insert(listing.clone());
+        // Setup may already have probed this collection. Wait for this
+        // invocation's request, not a historical entry from clean_sync.
+        let received_before = {
+            let mut state = cloud.server.state.lock().unwrap();
+            state.stall.insert(listing.clone());
+            state.received.len()
+        };
         let list = tokio::spawn(list_projects(None));
-        until(|| {
-            cloud
-                .server
-                .state
-                .lock()
-                .unwrap()
-                .received
-                .contains(&listing)
-        })
-        .await;
+        until(|| cloud.server.state.lock().unwrap().received[received_before..].contains(&listing))
+            .await;
 
         let account = connect(&replacement.url, "other", "other-password".into(), "")
             .await

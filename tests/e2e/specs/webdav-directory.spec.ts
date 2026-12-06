@@ -4,7 +4,7 @@ import { MOCK_PROJECT_DIR } from '../fixtures/mock-data';
 
 const ENDPOINT = 'https://dav.example.com/files/writer/';
 
-async function openSyncSettings(page: Page) {
+async function openSyncSettings(page: Page, pane: 'cloud' | 'project' = 'cloud') {
   await page.evaluate(() => {
     const api: unknown = Reflect.get(window, '__test_api__');
     if (!api || typeof api !== 'object' || !('toggleSettings' in api) || typeof api.toggleSettings !== 'function') throw new Error('App test API unavailable');
@@ -12,7 +12,8 @@ async function openSyncSettings(page: Page) {
   });
   await expect(page.getByTestId('settings-dialog')).toBeVisible();
   await page.getByTestId('settings-section-sync').click();
-  await expect(page.getByTestId('cloud-account-panel')).toBeVisible();
+  await page.getByTestId(`settings-sync-pane-${pane}`).click();
+  await expect(page.locator(`#sync-panel-${pane}`)).toBeVisible();
 }
 
 async function savedSyncConfig(page: Page): Promise<Record<string, unknown> | null> {
@@ -62,7 +63,7 @@ test.describe('[contract] Optional WebDAV application directory', () => {
 
   test('saves manual choices offline, rejects invalid or accidental blank directories, and preserves the explicit root', async ({ app, mockState }) => {
     await openRecentProject(app);
-    await openSyncSettings(app);
+    await openSyncSettings(app, 'project');
     await expect(app.getByTestId('sync-remote-directory')).toHaveValue('Novelist');
     await expect(app.getByTestId('sync-use-endpoint-folder')).not.toBeChecked();
     await app.locator('#sync-webdav-url').fill(ENDPOINT);
@@ -80,7 +81,7 @@ test.describe('[contract] Optional WebDAV application directory', () => {
     await app.reload();
     await app.waitForSelector('#app > *');
     await openRecentProject(app);
-    await openSyncSettings(app);
+    await openSyncSettings(app, 'project');
     await expect(app.getByTestId('sync-remote-directory')).toHaveValue('写作/My Drafts');
     const saves = (await mockState.getInvokeCalls()).filter((call) => call.command === 'save_sync_config').length;
     for (const invalid of ['../escape', '']) {
@@ -120,7 +121,7 @@ test.describe('[contract] Optional WebDAV application directory', () => {
     await app.reload();
     await app.waitForSelector('#app > *');
     await openRecentProject(app);
-    await openSyncSettings(app);
+    await openSyncSettings(app, 'project');
     await expect(app.getByTestId('sync-use-endpoint-folder')).toBeChecked();
     await expect(app.getByTestId('sync-remote-directory')).toBeDisabled();
     await expect(app.getByTestId('sync-final-path')).toContainText(`${ENDPOINT}novelist-sync/<project-id>/`);
@@ -165,7 +166,7 @@ test.describe('[contract] Optional WebDAV application directory', () => {
       state.setSyncConfig(project, { enabled: true, webdav_url: 'https://dav.example.com/files/writer/', username: 'writer', password: 'legacy-password', interval_minutes: 30, legacy_remote_acknowledged: true, cloud_account: false });
     }, MOCK_PROJECT_DIR);
     await openRecentProject(app);
-    await openSyncSettings(app);
+    await openSyncSettings(app, 'project');
     await expect(app.getByTestId('sync-use-endpoint-folder')).toBeChecked();
     await expect(app.getByTestId('sync-directory-mode')).toContainText('endpoint folder (legacy layout)');
     await expect(app.getByTestId('sync-final-path')).toContainText(`${ENDPOINT}novelist-sync/<project-id>/`);
@@ -176,10 +177,12 @@ test.describe('[contract] Optional WebDAV application directory', () => {
     await expect.poll(async () => (await savedSyncConfig(app))?.remote_directory).toBe('');
     expect((await savedSyncConfig(app))?.interval_minutes).toBe(30);
 
+    await app.getByTestId('settings-sync-pane-cloud').click();
     await fillConnection(app);
     await app.getByTestId('cloud-connect').click();
     await expect(app.getByTestId('cloud-account-folder')).toContainText(`${ENDPOINT}Novelist/`);
     await expect(app.getByTestId('cloud-link')).toBeVisible();
+    await app.getByTestId('settings-sync-pane-project').click();
     await expect(app.getByTestId('sync-use-endpoint-folder')).toBeChecked();
     expect((await savedSyncConfig(app))?.remote_directory).toBe('');
     expect((await savedSyncConfig(app))?.cloud_account).toBe(false);
@@ -200,11 +203,14 @@ test.describe('[contract] Optional WebDAV application directory', () => {
     await fillConnection(app);
     await app.getByTestId('cloud-connect').click();
     await app.getByTestId('cloud-link').click();
+    await app.getByTestId('settings-sync-pane-project').click();
     await expect(app.getByTestId('settings-sync-cloud-managed')).toBeVisible();
     await expect(app.getByTestId('sync-remote-directory')).toBeDisabled();
     await expect(app.getByTestId('sync-use-endpoint-folder')).toBeDisabled();
+    await app.getByTestId('settings-sync-pane-cloud').click();
     await expect(app.getByTestId('cloud-project-sync-path')).toContainText(`${ENDPOINT}Novelist/novelist-sync/<project-id>/`);
     await app.getByTestId('cloud-unlink').click();
+    await app.getByTestId('settings-sync-pane-project').click();
     await expect(app.getByTestId('sync-remote-directory')).toBeEnabled();
     const commandsBefore = (await mockState.getInvokeCalls()).filter((call) => ['bind_cloud_project', 'sync_now'].includes(call.command)).length;
     await app.getByTestId('sync-remote-directory').fill('Another directory');
@@ -217,7 +223,7 @@ test.describe('[contract] Optional WebDAV application directory', () => {
 
   test('invalidates successful and pending connection checks when credentials or the folder change', async ({ app }) => {
     await openRecentProject(app);
-    await openSyncSettings(app);
+    await openSyncSettings(app, 'project');
     await app.locator('#sync-webdav-url').fill(ENDPOINT);
     const success = app.getByText('Connection successful.', { exact: true });
     for (const [selector, value] of [

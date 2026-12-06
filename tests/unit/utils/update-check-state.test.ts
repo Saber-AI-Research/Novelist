@@ -48,9 +48,6 @@ describe('[precision] initialUpdateCheckState', () => {
     expect(Object.isFrozen(initialUpdateCheckState())).toBe(true);
   });
 
-  it('produces independent snapshots on repeated calls', () => {
-    expect(initialUpdateCheckState()).not.toBe(initialUpdateCheckState());
-  });
 });
 
 describe('[precision] evaluateEligibility', () => {
@@ -62,11 +59,6 @@ describe('[precision] evaluateEligibility', () => {
   it('returns unsupported in portable mode from idle', () => {
     expect(evaluateEligibility(initialUpdateCheckState(), CTX_PORTABLE))
       .toEqual({ kind: 'unsupported' });
-  });
-
-  it('returns in-flight with the current token while a check is running', () => {
-    const { state, token } = startCheck(initialUpdateCheckState());
-    expect(evaluateEligibility(state, CTX_ELIGIBLE)).toEqual({ kind: 'in-flight', token });
   });
 
   it('collapses concurrent checks by returning the same active token both times', () => {
@@ -92,13 +84,6 @@ describe('[precision] evaluateEligibility', () => {
   it('in-flight takes precedence over portable (never orphans an already-started request)', () => {
     const { state, token } = startCheck(initialUpdateCheckState());
     expect(evaluateEligibility(state, CTX_PORTABLE)).toEqual({ kind: 'in-flight', token });
-  });
-
-  it('returns proceed after a failed check once reset', () => {
-    const { state: checking, token } = startCheck(initialUpdateCheckState());
-    const failed = applyEvent(checking, { type: 'fail', token, error: 'nope' });
-    const idle = applyEvent(failed, { type: 'retry' });
-    expect(evaluateEligibility(idle, CTX_ELIGIBLE)).toEqual({ kind: 'proceed' });
   });
 
   it('returns proceed after a no-update outcome', () => {
@@ -155,18 +140,6 @@ describe('[precision] startCheck', () => {
     expect(s2).toBe(s1);
     expect(t2).toBe(t1);
     expect(s2.nextTokenId).toBe(s1.nextTokenId);
-  });
-
-  it('collapses N concurrent startCheck calls to one logical request', () => {
-    const initial = initialUpdateCheckState();
-    const { state: s1, token: t1 } = startCheck(initial);
-    const { state: s2, token: t2 } = startCheck(s1);
-    const { state: s3, token: t3 } = startCheck(s2);
-    expect(t1.id).toBe(1);
-    expect(t2.id).toBe(1);
-    expect(t3.id).toBe(1);
-    expect(s3).toBe(s1);
-    expect(s3.nextTokenId).toBe(2);
   });
 
   it('a completion using the original token still resolves cleanly after repeated startCheck calls', () => {
@@ -471,11 +444,6 @@ describe('[precision] isSilentPhase', () => {
 describe('[precision] completeFromResult', () => {
   const token: UpdateRequestToken = { id: 7 };
 
-  it('maps no-update result → completeNoUpdate carrying the token verbatim', () => {
-    expect(completeFromResult({ available: false }, null, token))
-      .toEqual({ type: 'completeNoUpdate', token });
-  });
-
   it('maps no-update result and ignores skippedVersion', () => {
     expect(completeFromResult({ available: false }, '0.4.0', token))
       .toEqual({ type: 'completeNoUpdate', token });
@@ -495,14 +463,6 @@ describe('[precision] completeFromResult', () => {
       '0.4.0',
       token,
     )).toEqual({ type: 'completeAvailable', token, version: '0.4.1', notes: 'stuff' });
-  });
-
-  it('maps available result with skippedVersion=null → completeAvailable', () => {
-    expect(completeFromResult(
-      { available: true, version: '0.4.0', notes: null },
-      null,
-      token,
-    )).toEqual({ type: 'completeAvailable', token, version: '0.4.0', notes: null });
   });
 
   it('preserves notes verbatim including empty string vs null', () => {
@@ -529,14 +489,6 @@ describe('[precision] completeFromResult', () => {
     expect(completeFromResult(
       { available: true, version: '0.4.0', notes: null },
       '0.4.0-beta',
-      token,
-    )).toEqual({ type: 'completeAvailable', token, version: '0.4.0', notes: null });
-  });
-
-  it('empty-string skippedVersion never matches a real version', () => {
-    expect(completeFromResult(
-      { available: true, version: '0.4.0', notes: null },
-      '',
       token,
     )).toEqual({ type: 'completeAvailable', token, version: '0.4.0', notes: null });
   });

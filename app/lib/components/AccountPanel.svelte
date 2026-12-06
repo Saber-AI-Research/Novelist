@@ -6,6 +6,13 @@
 
   type Choice = 'local' | 'cloud';
 
+  interface Props {
+    /** Phone portrait: hide long explanations and fold account management away. */
+    compact?: boolean;
+  }
+
+  let { compact = false }: Props = $props();
+
   const categories: Category[] = ['preferences', 'shortcuts', 'ai', 'webdav'];
   const errorCodes = new Set(['account_secure_storage_unavailable', 'revision_conflict', 'session_expired', 'account_credentials_invalid', 'decryption_failed', 'invalid_recovery_key', 'invalid_envelope', 'unsupported_schema', 'configuration_too_large', 'configuration_changed', 'conflicts_unresolved', 'preview_required', 'scope_required', 'unlock_required', 'sync_not_configured', 'already_signed_in', 'signed_out', 'account_operation_busy']);
   let view = $state.raw<AccountView>({ ...accountSync.view });
@@ -214,9 +221,9 @@
   }
 </script>
 
-<section class="account-panel" data-testid="account-panel" aria-labelledby="novelist-account-title" aria-busy={busy}>
+<section class="account-panel" class:compact data-testid="account-panel" aria-labelledby="novelist-account-title" aria-busy={busy}>
   <h3 id="novelist-account-title" class="text-xs font-semibold uppercase tracking-wide mb-2 hint">{t('account.title')}</h3>
-  <p class="text-xs mb-3 hint">{t('account.intro')}</p>
+  <p class="text-xs mb-3 hint verbose">{t('account.intro')}</p>
 
   <div class="status-row">
     <span class="badge" data-testid="account-state">{t(`account.state.${view.state}`)}</span>
@@ -255,7 +262,7 @@
         <span>{t('account.registerMode')}</span>
       </label>
       <button type="submit" class="primary" disabled={busy} data-testid="account-login">{registering ? t('account.register') : t('account.login')}</button>
-      <p class="text-xs hint">{t('account.loginHint')}</p>
+      <p class="text-xs hint verbose">{t('account.loginHint')}</p>
     </form>
   {:else}
     <div class="block" data-testid="account-identity">
@@ -265,12 +272,13 @@
     </div>
   {/if}
 
-  {#if !storageUnavailable}
+  <!-- Phones: the recovery key only matters once signed in (unlocking needs a session). -->
+  {#if !storageUnavailable && (!compact || view.account || generatedKey)}
   <div class="block" data-testid="account-recovery">
     <h4 class="text-sm font-medium">{t('account.recovery.title')}</h4>
     {#if keyAvailable && !generatedKey}
       <p class="text-sm mt-2" data-testid="account-recovery-available">{t('account.recovery.available')}</p>
-      <p class="text-xs hint mt-2">{t('account.recovery.hint')}</p>
+      <p class="text-xs hint mt-2 verbose">{t('account.recovery.hint')}</p>
       <details class="mt-3 other-key" data-testid="account-recovery-other">
         <summary class="text-xs">{t('account.recovery.useOther')}</summary>
         <form class="form mt-2" onsubmit={unlockExisting}>
@@ -282,7 +290,7 @@
         </form>
       </details>
     {:else}
-    <p class="text-xs hint mt-2">{t('account.recovery.hint')}</p>
+    <p class="text-xs hint mt-2 verbose">{t('account.recovery.hint')}</p>
     <form class="form mt-3" onsubmit={unlockExisting}>
       <label class="field">
         <span class="text-sm">{t('account.recovery.existing')}</span>
@@ -309,12 +317,13 @@
     {/if}
     {/if}
   </div>
+
   {/if}
 
   {#if view.account}
     <div class="block" data-testid="account-sync-scope">
       <h4 class="text-sm font-medium">{t('account.scope.title')}</h4>
-      <p class="text-xs hint mt-2">{t('account.scope.hint')}</p>
+      <p class="text-xs hint mt-2 verbose">{t('account.scope.hint')}</p>
       {#if view.categories.length}
         <p class="text-xs hint mt-2" data-testid="account-active-scope">{t('account.scope.active', { categories: view.categories.map((category) => t(`account.category.${category}`)).join(', '), secrets: view.includeSecrets ? t('account.scope.secretsIncluded') : t('account.scope.secretsExcluded') })}</p>
       {/if}
@@ -332,7 +341,7 @@
           <span>{t('account.scope.includeSecrets')}</span>
         </label>
       </fieldset>
-      <p class="text-xs hint">{t('account.scope.secretsHint')}</p>
+      <p class="text-xs hint verbose">{t('account.scope.secretsHint')}</p>
       <div class="actions mt-3">
         <button type="button" onclick={preview} disabled={busy || view.enabled || !selected.length} data-testid="account-preview">{t('account.preview.create')}</button>
         {#if view.enabled}
@@ -342,13 +351,13 @@
           <button type="button" class="primary" onclick={() => { void perform(() => accountSync.enable()); }} disabled={busy || !committed || scopeDirty || view.state === 'locked'} data-testid="account-sync-enable">{t('account.sync.enable')}</button>
         {/if}
       </div>
-      <p class="text-xs hint mt-2">{t('account.sync.disableHint')}</p>
+      <p class="text-xs hint mt-2 verbose">{t('account.sync.disableHint')}</p>
     </div>
 
     {#if view.preview}
       <div class="block" data-testid="account-diff-preview">
         <h4 class="text-sm font-medium">{t('account.preview.title')}</h4>
-        <p class="text-xs hint mt-2">{t('account.preview.hint')}</p>
+        <p class="text-xs hint mt-2 verbose">{t('account.preview.hint')}</p>
         {#if scopeDirty}<p class="text-xs error mt-2">{t('account.preview.stale')}</p>{/if}
         {#if view.preview.rows.length === 0}
           <p class="text-xs hint mt-2">{t('account.preview.empty')}</p>
@@ -384,10 +393,22 @@
           <button type="button" disabled={busy || !freshPreview} onclick={() => commit('local')} data-testid="account-commit-local">{t('account.preview.useLocal')}</button>
           <button type="button" disabled={busy || !freshPreview} onclick={() => commit('cloud')} data-testid="account-commit-cloud">{t('account.preview.useCloud')}</button>
         </div>
-        <p class="text-xs hint mt-2">{t('account.preview.replaceHint')}</p>
+        <p class="text-xs hint mt-2 verbose">{t('account.preview.replaceHint')}</p>
       </div>
     {/if}
 
+    {#if compact}
+      <details class="block more" data-testid="account-manage">
+        <summary class="text-sm font-medium">{t('account.manage')}</summary>
+        {@render manage()}
+      </details>
+    {:else}
+      {@render manage()}
+    {/if}
+  {/if}
+</section>
+
+{#snippet manage()}
     {#if view.hasBackup}
       <div class="block" data-testid="account-backup">
         <h4 class="text-sm font-medium">{t('account.backup.title')}</h4>
@@ -409,7 +430,7 @@
         <h4 class="text-sm font-medium">{t('account.devices.title')}</h4>
         <button type="button" disabled={busy} onclick={loadDevices} data-testid="account-devices-refresh">{t('account.devices.refresh')}</button>
       </div>
-      <p class="text-xs hint mt-2">{t('account.devices.hint')}</p>
+      <p class="text-xs hint mt-2 verbose">{t('account.devices.hint')}</p>
       {#if devicesLoaded && !devices.length}<p class="text-xs hint mt-2">{t('account.devices.empty')}</p>{/if}
       <ul class="list mt-2">
         {#each devices as device (device.id)}
@@ -474,13 +495,12 @@
         {/if}
       </div>
     </div>
-  {/if}
-</section>
+{/snippet}
 
 <style>
   .account-panel { color: var(--novelist-text); }
   .hint { color: var(--novelist-text-secondary); }
-  .error { color: #ef4444; }
+  .error { color: var(--novelist-error); }
   .block { border: 1px solid var(--novelist-border); border-radius: 0.375rem; padding: 0.75rem; margin-top: 0.75rem; }
   .form, .field, .confirm { display: flex; flex-direction: column; gap: 0.25rem; }
   .form { gap: 0.75rem; }
@@ -488,8 +508,8 @@
   .check input { flex: 0 0 auto; margin-top: 0.2rem; }
   input:not([type='checkbox']), select { font-size: 0.875rem; padding: 0.375rem 0.5rem; border-radius: 0.25rem; background: var(--novelist-bg-secondary); color: var(--novelist-text); border: 1px solid var(--novelist-border); width: 100%; min-height: 2.25rem; }
   button { font-size: 0.8125rem; padding: 0.375rem 0.75rem; border-radius: 0.25rem; border: 1px solid var(--novelist-border); background: var(--novelist-bg-secondary); color: var(--novelist-text); cursor: pointer; min-height: 2.25rem; }
-  button.primary { background: var(--novelist-accent); border-color: var(--novelist-accent); color: #fff; }
-  button.danger { border-color: #ef4444; color: #ef4444; }
+  button.primary { background: var(--novelist-accent); border-color: var(--novelist-accent); color: var(--novelist-on-accent); }
+  button.danger { border-color: var(--novelist-error); color: var(--novelist-error); }
   button:disabled, input:disabled, select:disabled, fieldset:disabled { opacity: 0.6; }
   button:disabled { cursor: default; }
   .actions, .status-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
@@ -504,6 +524,10 @@
   .list { list-style: none; margin-bottom: 0; padding: 0; }
   .break { min-width: 0; overflow-wrap: anywhere; }
   .key { font-family: monospace; }
+  .compact .verbose { display: none; }
+  .more .block { border: 0; border-top: 1px solid var(--novelist-border); border-radius: 0; padding: 0.75rem 0 0; }
+  .more > summary { cursor: pointer; padding: 0.25rem 0; }
+  .more > summary:focus-visible { outline: 2px solid color-mix(in srgb, var(--novelist-accent) 45%, transparent); outline-offset: 2px; border-radius: 0.25rem; }
   .other-key summary { cursor: pointer; color: var(--novelist-text-secondary); padding: 0.25rem 0; }
   .other-key summary:focus-visible { outline: 2px solid color-mix(in srgb, var(--novelist-accent) 45%, transparent); outline-offset: 2px; border-radius: 0.25rem; }
   @media (pointer: coarse) { button, input:not([type='checkbox']), select { min-height: 2.75rem; } }

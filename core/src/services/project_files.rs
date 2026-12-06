@@ -20,7 +20,12 @@ pub(crate) fn is_project_content_path(relative: &Path) -> bool {
         if matches!(
             name.to_str(),
             Some(
-                "project.toml" | "sync-name.json" | "literary-study.json" | "book-translation.json"
+                "project.toml"
+                    | "sync-name.json"
+                    | "view.json"
+                    | "file-meta.json"
+                    | "literary-study.json"
+                    | "book-translation.json"
             )
         ) {
             return components.next().is_none();

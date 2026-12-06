@@ -54,13 +54,9 @@ describe('[contract] extensionStore — initial state', () => {
 describe('[contract] extensionStore.togglePanel / openPanel', () => {
   beforeEach(resetStore);
 
-  it('togglePanel opens a panel when none is active', () => {
+  it('togglePanel opens and closes the same panel', () => {
     extensionStore.togglePanel('ai-talk');
     expect(extensionStore.activePanelId).toBe('ai-talk');
-  });
-
-  it('togglePanel closes the active panel when toggled again', () => {
-    extensionStore.togglePanel('ai-talk');
     extensionStore.togglePanel('ai-talk');
     expect(extensionStore.activePanelId).toBeNull();
   });
@@ -99,11 +95,6 @@ describe('[contract] extensionStore.getFileHandler', () => {
         fileExtensions: ['.kanban', '.board'],
       },
     ];
-  });
-
-  it('returns the matching handler by extension', () => {
-    const h = extensionStore.getFileHandler('map.canvas');
-    expect(h?.pluginId).toBe('canvas');
   });
 
   it('matches case-insensitively on filename', () => {

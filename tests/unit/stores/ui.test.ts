@@ -108,14 +108,10 @@ describe('[contract] uiStore — touch shell', () => {
 describe('[contract] uiStore.toggleRightPanel (mutual exclusion)', () => {
   beforeEach(resetStore);
 
-  it('opens the panel when none is active', () => {
+  it('closes the active panel when the same id is toggled again', () => {
     uiStore.toggleDraft();
     expect(uiStore.activeRightPanel).toBe('draft');
     expect(uiStore.draftVisible).toBe(true);
-  });
-
-  it('closes the active panel when the same id is toggled again', () => {
-    uiStore.toggleDraft();
     uiStore.toggleDraft();
     expect(uiStore.activeRightPanel).toBeNull();
     expect(uiStore.draftVisible).toBe(false);

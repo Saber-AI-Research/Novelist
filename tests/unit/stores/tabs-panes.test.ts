@@ -14,6 +14,7 @@ vi.mock('$lib/ipc/commands', () => ({
     registerWriteIgnore: vi.fn().mockResolvedValue({ status: 'ok', data: null }),
     registerOpenFile: vi.fn().mockResolvedValue({ status: 'ok', data: null }),
     writeFile: vi.fn().mockResolvedValue({ status: 'ok', data: null }),
+    writeFileIfUnchanged: vi.fn().mockResolvedValue({ status: 'ok', data: true }),
     unregisterOpenFile: vi.fn().mockResolvedValue({ status: 'ok', data: null }),
   },
 }));
@@ -43,6 +44,7 @@ beforeEach(() => {
   (commands.registerWriteIgnore as any).mockResolvedValue({ status: 'ok', data: null });
   (commands.registerOpenFile as any).mockResolvedValue({ status: 'ok', data: null });
   (commands.writeFile as any).mockResolvedValue({ status: 'ok', data: null });
+  (commands.writeFileIfUnchanged as any).mockResolvedValue({ status: 'ok', data: true });
   (commands.unregisterOpenFile as any).mockResolvedValue({ status: 'ok', data: null });
   (commands.broadcastFileRenamed as any).mockResolvedValue({ status: 'ok', data: null });
 });
@@ -394,7 +396,7 @@ describe('[contract] tabsStore.allTabs / dirtyTabs / saveAllDirty', () => {
     const saved = await tabsStore.saveAllDirty();
 
     expect(saved).toBe(true);
-    expect(commands.writeFile).toHaveBeenCalledTimes(2);
+    expect(commands.writeFileIfUnchanged).toHaveBeenCalledTimes(2);
     expect(tabsStore.dirtyTabs).toHaveLength(0);
   });
 
@@ -402,7 +404,7 @@ describe('[contract] tabsStore.allTabs / dirtyTabs / saveAllDirty', () => {
     tabsStore.openTab('/a.md', 'A');
     const saved = await tabsStore.saveAllDirty();
     expect(saved).toBe(true);
-    expect(commands.writeFile).not.toHaveBeenCalled();
+    expect(commands.writeFileIfUnchanged).not.toHaveBeenCalled();
   });
 
   it('saveAllDirty writes an empty dirty document instead of skipping it', async () => {
@@ -413,14 +415,14 @@ describe('[contract] tabsStore.allTabs / dirtyTabs / saveAllDirty', () => {
     const saved = await tabsStore.saveAllDirty();
 
     expect(saved).toBe(true);
-    expect(commands.writeFile).toHaveBeenCalledWith('/empty.md', '');
+    expect(commands.writeFileIfUnchanged).toHaveBeenCalledWith('/empty.md', '', 'initial');
     expect(tabsStore.dirtyTabs).toHaveLength(0);
   });
 
   it('saveAllDirty reports false and leaves the tab dirty when a write fails', async () => {
     tabsStore.openTab('/a.md', 'A');
     tabsStore.markDirty(tabsStore.activeTabId!);
-    (commands.writeFile as any).mockResolvedValueOnce({ status: 'error', error: 'disk full' });
+    (commands.writeFileIfUnchanged as any).mockResolvedValueOnce({ status: 'error', error: 'disk full' });
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
     const saved = await tabsStore.saveAllDirty();

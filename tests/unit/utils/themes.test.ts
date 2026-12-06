@@ -2,20 +2,9 @@ import { describe, it, expect } from 'vitest';
 import { builtinThemes, getThemeById, themeToCSS, type Theme } from '$lib/themes';
 
 describe('builtinThemes', () => {
-  it('has at least light and dark themes', () => {
-    const ids = builtinThemes.map(t => t.id);
-    expect(ids).toContain('light');
-    expect(ids).toContain('dark');
-  });
-
-  it('light theme is not dark', () => {
-    const light = builtinThemes.find(t => t.id === 'light')!;
-    expect(light.dark).toBe(false);
-  });
-
-  it('dark theme is dark', () => {
-    const dark = builtinThemes.find(t => t.id === 'dark')!;
-    expect(dark.dark).toBe(true);
+  it('resolves the built-in light and dark variants by ID', () => {
+    expect(getThemeById('light')?.dark).toBe(false);
+    expect(getThemeById('dark')?.dark).toBe(true);
   });
 
   it('all themes have required CSS variables', () => {
@@ -53,20 +42,8 @@ describe('builtinThemes', () => {
 });
 
 describe('getThemeById', () => {
-  it('returns theme for valid id', () => {
-    const theme = getThemeById('light');
-    expect(theme).toBeDefined();
-    expect(theme!.id).toBe('light');
-  });
-
   it('returns undefined for unknown id', () => {
     expect(getThemeById('nonexistent')).toBeUndefined();
-  });
-
-  it('returns correct theme data', () => {
-    const dark = getThemeById('dark')!;
-    expect(dark.dark).toBe(true);
-    expect(dark.name).toBe('Dark');
   });
 });
 

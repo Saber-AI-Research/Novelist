@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { aiFetchStreamStart, aiFetchStreamCancel, aiStream, aiTalkSettingsState } = vi.hoisted(() => ({
-  aiFetchStreamStart: vi.fn(),
-  aiFetchStreamCancel: vi.fn(),
+const { startAiStream, cancelAiStream, aiStream, aiTalkSettingsState } = vi.hoisted(() => ({
+  startAiStream: vi.fn(),
+  cancelAiStream: vi.fn(),
   aiStream: vi.fn(),
   aiTalkSettingsState: {
     value: {
@@ -25,10 +25,7 @@ const { aiFetchStreamStart, aiFetchStreamCancel, aiStream, aiTalkSettingsState }
   },
 }));
 
-vi.mock('$lib/ipc/commands', () => ({
-  commands: { aiFetchStreamStart, aiFetchStreamCancel },
-}));
-vi.mock('$lib/components/ai-talk/host', () => ({ aiStream }));
+vi.mock('$lib/components/ai-talk/host', () => ({ aiStream, startAiStream, cancelAiStream }));
 vi.mock('$lib/components/ai-talk/settings.svelte', () => ({ aiTalkSettings: aiTalkSettingsState }));
 
 import { bookTranslationSettings } from '$lib/stores/book-translation-settings.svelte';
@@ -41,8 +38,8 @@ function streamChunks(...events: Array<{ kind: 'chunk'; data: string } | { kind:
 }
 
 beforeEach(() => {
-  aiFetchStreamStart.mockReset();
-  aiFetchStreamCancel.mockReset();
+  startAiStream.mockReset();
+  cancelAiStream.mockReset();
   aiStream.mockReset();
   aiTalkSettingsState.value = {
     activeProfileId: 'openai',
@@ -62,8 +59,8 @@ beforeEach(() => {
     temperature: 0.2,
   };
   bookTranslationSettings.reset();
-  aiFetchStreamStart.mockResolvedValue({ status: 'ok', data: 'stream-1' });
-  aiFetchStreamCancel.mockResolvedValue({ status: 'ok', data: null });
+  startAiStream.mockResolvedValue('stream-1');
+  cancelAiStream.mockResolvedValue({ status: 'ok', data: null });
 });
 
 describe('requestTranslationReference — Google Cloud Translation', () => {
@@ -84,14 +81,14 @@ describe('requestTranslationReference — Google Cloud Translation', () => {
       targetLanguage: 'zh-CN',
     })).resolves.toBe('你好');
 
-    expect(aiFetchStreamStart).toHaveBeenCalledWith({
+    expect(startAiStream).toHaveBeenCalledWith({
       url: 'https://translation.googleapis.com/language/translate/v2',
       headers: [['Content-Type', 'application/json'], ['X-goog-api-key', 'key/with spaces']],
       body: JSON.stringify({ q: 'Hello', target: 'zh-CN', format: 'text', source: 'en' }),
       sse: false,
     });
     // Bridge network errors quote the URL verbatim, so it must not carry the key.
-    expect(aiFetchStreamStart.mock.calls[0][0].url).not.toContain('key');
+    expect(startAiStream.mock.calls[0][0].url).not.toContain('key');
   });
 
   it('reports the API error message from a non-2xx response body', async () => {
@@ -128,7 +125,7 @@ describe('requestTranslationReference — Google Cloud Translation', () => {
       targetLanguage: 'zh-CN',
     });
 
-    expect(JSON.parse(aiFetchStreamStart.mock.calls[0][0].body)).toEqual({
+    expect(JSON.parse(startAiStream.mock.calls[0][0].body)).toEqual({
       q: 'world',
       target: 'zh-CN',
       format: 'text',
@@ -142,7 +139,7 @@ describe('requestTranslationReference — Google Cloud Translation', () => {
       sourceLanguage: 'en',
       targetLanguage: 'zh-CN',
     })).rejects.toThrow('Basic v2 API key');
-    expect(aiFetchStreamStart).not.toHaveBeenCalled();
+    expect(startAiStream).not.toHaveBeenCalled();
 
     bookTranslationSettings.update({ googleApiKey: 'key' });
     aiStream.mockReturnValue(streamChunks(
@@ -166,7 +163,7 @@ describe('requestTranslationReference — cancellation', () => {
       await new Promise<void>((resolve) => { releaseStream = resolve; });
       yield { kind: 'error' as const, message: 'cancelled' };
     })());
-    aiFetchStreamCancel.mockImplementation(async () => {
+    cancelAiStream.mockImplementation(async () => {
       releaseStream?.();
       return { status: 'ok', data: null };
     });
@@ -178,11 +175,11 @@ describe('requestTranslationReference — cancellation', () => {
       sourceLanguage: 'en',
       targetLanguage: 'zh-CN',
     }, controller.signal);
-    await vi.waitFor(() => expect(aiStream).toHaveBeenCalledWith('stream-1'));
+    await vi.waitFor(() => expect(aiStream).toHaveBeenCalledWith('stream-1', controller.signal));
     controller.abort();
 
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
-    expect(aiFetchStreamCancel).toHaveBeenCalledWith('stream-1');
+    expect(cancelAiStream).toHaveBeenCalledWith('stream-1');
   });
 
   it('never starts a request whose signal is already aborted', async () => {
@@ -196,7 +193,7 @@ describe('requestTranslationReference — cancellation', () => {
       sourceLanguage: null,
       targetLanguage: 'zh-CN',
     }, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
-    expect(aiFetchStreamStart).not.toHaveBeenCalled();
+    expect(startAiStream).not.toHaveBeenCalled();
   });
 });
 
@@ -216,7 +213,7 @@ describe('requestTranslationReference — AI Talk', () => {
       targetLanguage: 'zh-CN',
     })).resolves.toBe('你好');
 
-    const request = aiFetchStreamStart.mock.calls[0][0];
+    const request = startAiStream.mock.calls[0][0];
     expect(request.url).toBe('https://api.example.test/v1/chat/completions');
     expect(request.sse).toBe(true);
     expect(JSON.parse(request.body)).toEqual({
@@ -249,6 +246,6 @@ describe('requestTranslationReference — AI Talk', () => {
     await expect(requestTranslationReference({
       provider: 'llm', source: '😀'.repeat(30_001), sourceLanguage: 'en', targetLanguage: 'zh-CN',
     })).rejects.toThrow('30,000');
-    expect(aiFetchStreamStart).not.toHaveBeenCalled();
+    expect(startAiStream).not.toHaveBeenCalled();
   });
 });

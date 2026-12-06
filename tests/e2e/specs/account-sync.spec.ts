@@ -91,6 +91,7 @@ async function openAccountPanel(page: Page) {
     api.toggleSettings();
   });
   await page.getByTestId('settings-section-sync').click();
+  await page.getByTestId('settings-sync-pane-account').click();
   await expect(page.getByTestId('account-login')).toBeEnabled();
 }
 
@@ -157,8 +158,10 @@ test.describe('[contract] Optional Novelist account configuration sync', () => {
   test('works without a project and requires saved key, explicit scope, preview, and commit before enabling', async ({ app }) => {
     await installAccountBridge(app);
     await openAccountPanel(app);
+    await app.getByTestId('settings-sync-pane-cloud').click();
     await expect(app.getByTestId('cloud-account-panel')).toBeVisible();
     await expect(app.getByTestId('cloud-account-panel').getByText('WebDAV connection', { exact: true })).toBeVisible();
+    await app.getByTestId('settings-sync-pane-account').click();
     await expect(app.getByTestId('account-endpoint')).toHaveValue('');
     await expect(app.getByTestId('account-password')).toHaveAttribute('type', 'password');
     await app.getByTestId('account-generate-key').click();
@@ -254,6 +257,7 @@ test.describe('[contract] Optional Novelist account configuration sync', () => {
     });
     expect(calls).toContain('account_forget');
     expect(calls).not.toContain('account_config_remove_restored_webdav');
+    await app.getByTestId('settings-sync-pane-cloud').click();
     await expect(app.getByTestId('cloud-connect-form')).toBeVisible();
   });
 
@@ -276,6 +280,7 @@ test.describe('[contract] Optional Novelist account configuration sync', () => {
     await app.getByTestId('account-keep-connections').uncheck();
     await app.getByTestId('account-delete-confirm').click();
     await expect(app.getByTestId('account-state')).toHaveText('Signed out');
+    await app.getByTestId('settings-sync-pane-cloud').click();
     await expect(app.getByTestId('cloud-connect-form')).toBeVisible();
     const calls = await app.evaluate(() => {
       const bridge: unknown = Reflect.get(window, '__ACCOUNT_UI_BRIDGE__');

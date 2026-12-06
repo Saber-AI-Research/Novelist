@@ -39,6 +39,7 @@ const { hoisted } = vi.hoisted(() => {
     findByPath: vi.fn(),
     findAllByPath: vi.fn(),
     reloadContent: vi.fn(),
+    mergeDiskContent: vi.fn(async (_path: string, _disk: string) => false),
     markExternalDeleted: vi.fn((_id: string) => {}),
     isTabImeComposing: vi.fn((_id: string) => false),
     openTab: vi.fn(),
@@ -100,6 +101,7 @@ vi.mock('$lib/stores/tabs.svelte', () => ({
     findByPath: (p: string) => hoisted.tabsState.findByPath(p),
     findAllByPath: (p: string) => hoisted.tabsState.findAllByPath(p),
     reloadContent: (...a: any[]) => hoisted.tabsState.reloadContent(...a),
+    mergeDiskContent: (p: string, d: string) => hoisted.tabsState.mergeDiskContent(p, d),
     markExternalDeleted: (id: string) => hoisted.tabsState.markExternalDeleted(id),
     isTabImeComposing: (id: string) => hoisted.tabsState.isTabImeComposing(id),
     openTab: (...a: any[]) => hoisted.tabsState.openTab(...a),
@@ -149,6 +151,7 @@ beforeEach(() => {
     return tab ? [tab] : [];
   });
   hoisted.tabsState.reloadContent.mockReset();
+  hoisted.tabsState.mergeDiskContent.mockReset().mockResolvedValue(false);
   hoisted.tabsState.markExternalDeleted.mockReset();
   hoisted.tabsState.isTabImeComposing.mockReset().mockReturnValue(false);
   hoisted.tabsState.openTab.mockReset();
@@ -742,6 +745,20 @@ describe('[contract] file-changed event', () => {
     await vi.advanceTimersByTimeAsync(1_050);
     await flushPromisesOnly();
     expect(ctx.onConflict).toHaveBeenCalledWith('/proj/a.md');
+    expect(hoisted.tabsState.reloadContent).not.toHaveBeenCalled();
+  });
+
+  it('merges a synced change into a dirty tab instead of asking when the edits do not overlap', async () => {
+    vi.useFakeTimers();
+    hoisted.readFile.mockResolvedValue({ status: 'ok', data: 'disk' });
+    hoisted.tabsState.findByPath.mockReturnValue({ id: 't1', isDirty: true });
+    hoisted.tabsState.mergeDiskContent.mockResolvedValue(true);
+    const { ctx } = await wire();
+    await hoisted.listeners.get('file-changed')!({ payload: { path: '/proj/a.md' } });
+    await vi.advanceTimersByTimeAsync(1_050);
+    await flushPromisesOnly();
+    expect(hoisted.tabsState.mergeDiskContent).toHaveBeenCalledWith('/proj/a.md', 'disk');
+    expect(ctx.onConflict).not.toHaveBeenCalled();
     expect(hoisted.tabsState.reloadContent).not.toHaveBeenCalled();
   });
 

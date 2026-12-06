@@ -587,7 +587,7 @@
     border: 1px solid var(--novelist-border);
   }
   .primary-button {
-    color: white;
+    color: var(--novelist-on-accent);
     background: var(--novelist-accent);
     border: 1px solid var(--novelist-accent);
   }
