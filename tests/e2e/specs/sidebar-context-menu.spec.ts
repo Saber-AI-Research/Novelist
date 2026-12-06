@@ -213,8 +213,9 @@ test.describe('Sidebar view context menu', () => {
 
     const stored = await app.evaluate(
       (key) => localStorage.getItem(key),
-      `__novelist_mock_project_settings__:${MOCK_PROJECT_DIR}`,
+      '__novelist_mock_global_settings__',
     );
+    // Sidebar ergonomics are device-local, so they land in global settings.
     expect(JSON.parse(stored!).view.wrap_file_names).toBe(true);
   });
 
@@ -237,8 +238,9 @@ test.describe('Sidebar view context menu', () => {
 
     const stored = await app.evaluate(
       (key) => localStorage.getItem(key),
-      `__novelist_mock_project_settings__:${MOCK_PROJECT_DIR}`,
+      '__novelist_mock_global_settings__',
     );
+    // Sidebar ergonomics are device-local, so they land in global settings.
     expect(JSON.parse(stored!).view.sidebar_font_size).toBe(16);
   });
 });

@@ -511,9 +511,9 @@ pub async fn seed_missing_project_file_meta(project_dir: &Path) -> Result<bool, 
                 if !is_project_content_path(Path::new(&rel)) {
                     continue;
                 }
-                if !meta.files.contains_key(&rel) {
+                if let std::collections::btree_map::Entry::Vacant(slot) = meta.files.entry(rel) {
                     if let Ok(fs_meta) = entry.metadata() {
-                        meta.files.insert(rel, os_times(&fs_meta));
+                        slot.insert(os_times(&fs_meta));
                         changed = true;
                     }
                 }

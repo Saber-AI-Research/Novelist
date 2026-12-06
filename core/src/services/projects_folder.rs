@@ -172,6 +172,22 @@ mod tests {
         assert!(list.projects.iter().all(|p| p.folder_name != "第一卷"));
     }
 
+    /// Windows needs write access and backup semantics to stamp a directory.
+    fn set_dir_modified(dir: &Path, time: SystemTime) {
+        #[cfg(windows)]
+        let handle = {
+            use std::os::windows::fs::OpenOptionsExt;
+            fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS)
+                .open(dir)
+                .unwrap()
+        };
+        #[cfg(not(windows))]
+        let handle = fs::File::open(dir).unwrap();
+        handle.set_modified(time).unwrap();
+    }
+
     #[test]
     fn a_child_change_moves_the_folder_time_forward() {
         let root = TempDir::new().unwrap();
@@ -179,11 +195,8 @@ mod tests {
         fs::create_dir_all(project.join("vol")).unwrap();
         let old = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
         let newer = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(2_000_000);
-        fs::File::open(&project).unwrap().set_modified(old).unwrap();
-        fs::File::open(project.join("vol"))
-            .unwrap()
-            .set_modified(newer)
-            .unwrap();
+        set_dir_modified(&project, old);
+        set_dir_modified(&project.join("vol"), newer);
         let list = scan(root.path()).unwrap();
         assert_eq!(by_folder(&list, "p").modified_at, Some(2_000_000_000));
     }

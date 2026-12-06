@@ -242,6 +242,17 @@ fn resolve_new_file_dirs(new_file: &mut NewFileConfig, project: &Path) {
     }
 }
 
+/// Workspace overlay read by `get_effective_settings`: synced view fields,
+/// new-file, plugin and snapshot sections, project scope and custom order.
+type WorkspaceOverlay = (
+    Option<ViewConfig>,
+    Option<NewFileConfig>,
+    Option<PluginsConfig>,
+    Option<SnapshotConfig>,
+    bool,
+    Vec<String>,
+);
+
 /// Return effective settings, merging global defaults with an optional
 /// project overlay. `dir_path = None` returns global-only (scratch mode).
 ///
@@ -255,58 +266,52 @@ pub async fn get_effective_settings(
     dir_path: Option<String>,
 ) -> Result<EffectiveSettings, AppError> {
     let global = read_global_settings().await;
-    let (view, new_file, plugins, snapshot, is_project_scoped, custom_order): (
-        Option<ViewConfig>,
-        Option<NewFileConfig>,
-        Option<PluginsConfig>,
-        Option<SnapshotConfig>,
-        bool,
-        Vec<String>,
-    ) = match dir_path {
-        Some(d) => {
-            let project = read_project_config_if_any(&d).await;
-            match project {
-                Some(p) => {
-                    let mut new_file = p.new_file;
-                    resolve_new_file_dirs(&mut new_file, Path::new(&d));
-                    let synced_view = ViewConfig {
-                        sort_mode: p.view.sort_mode,
-                        show_hidden_files: p.view.show_hidden_files,
-                        wrap_file_names: None,
-                        sidebar_font_size: None,
-                    };
-                    (
-                        Some(synced_view),
-                        Some(new_file),
-                        Some(p.plugins),
-                        p.snapshot,
-                        true,
-                        normalize_order_list(p.outline.order),
-                    )
-                }
-                None => match read_folder_view(Path::new(&d)).await {
-                    Some(fv) => {
+    let (view, new_file, plugins, snapshot, is_project_scoped, custom_order): WorkspaceOverlay =
+        match dir_path {
+            Some(d) => {
+                let project = read_project_config_if_any(&d).await;
+                match project {
+                    Some(p) => {
+                        let mut new_file = p.new_file;
+                        resolve_new_file_dirs(&mut new_file, Path::new(&d));
                         let synced_view = ViewConfig {
-                            sort_mode: fv.sort_mode,
-                            show_hidden_files: fv.show_hidden_files,
+                            sort_mode: p.view.sort_mode,
+                            show_hidden_files: p.view.show_hidden_files,
                             wrap_file_names: None,
                             sidebar_font_size: None,
                         };
                         (
                             Some(synced_view),
-                            None,
-                            None,
-                            None,
-                            false,
-                            normalize_order_list(fv.order),
+                            Some(new_file),
+                            Some(p.plugins),
+                            p.snapshot,
+                            true,
+                            normalize_order_list(p.outline.order),
                         )
                     }
-                    None => (None, None, None, None, false, Vec::new()),
-                },
+                    None => match read_folder_view(Path::new(&d)).await {
+                        Some(fv) => {
+                            let synced_view = ViewConfig {
+                                sort_mode: fv.sort_mode,
+                                show_hidden_files: fv.show_hidden_files,
+                                wrap_file_names: None,
+                                sidebar_font_size: None,
+                            };
+                            (
+                                Some(synced_view),
+                                None,
+                                None,
+                                None,
+                                false,
+                                normalize_order_list(fv.order),
+                            )
+                        }
+                        None => (None, None, None, None, false, Vec::new()),
+                    },
+                }
             }
-        }
-        None => (None, None, None, None, false, Vec::new()),
-    };
+            None => (None, None, None, None, false, Vec::new()),
+        };
     let mut resolved = resolve(
         &global,
         view.as_ref(),
