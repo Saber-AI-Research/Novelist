@@ -1,167 +1,109 @@
 import { describe, it, expect } from 'vitest';
-import { parseNumber, formatNumber } from '$lib/utils/numbering';
+import { parseNumber, formatNumber, type NumberStyle } from '$lib/utils/numbering';
 
-describe('parseNumber — Arabic', () => {
-  it('parses bare digits', () => {
-    expect(parseNumber('1')).toEqual({ value: 1, style: { kind: 'arabic', width: 1 } });
-    expect(parseNumber('42')).toEqual({ value: 42, style: { kind: 'arabic', width: 2 } });
+function expectValues(rows: Array<[string, number]>) {
+  for (const [text, value] of rows) {
+    expect.soft(parseNumber(text)?.value, text).toBe(value);
+  }
+}
+
+function expectNull(texts: string[]) {
+  for (const text of texts) {
+    expect.soft(parseNumber(text), JSON.stringify(text)).toBeNull();
+  }
+}
+
+function expectFormats(style: NumberStyle, rows: Array<[number, string]>) {
+  for (const [n, expected] of rows) {
+    expect.soft(formatNumber(n, style), `${n} as ${JSON.stringify(style)}`).toBe(expected);
+  }
+}
+
+describe('Arabic', () => {
+  it('parses bare digits and preserves zero-padding width', () => {
+    for (const [text, value, width] of [
+      ['1', 1, 1],
+      ['42', 42, 2],
+      ['01', 1, 2],
+      ['001', 1, 3],
+    ] as const) {
+      expect.soft(parseNumber(text), text).toEqual({ value, style: { kind: 'arabic', width } });
+    }
   });
-  it('preserves zero-padding width', () => {
-    expect(parseNumber('01')).toEqual({ value: 1, style: { kind: 'arabic', width: 2 } });
-    expect(parseNumber('001')).toEqual({ value: 1, style: { kind: 'arabic', width: 3 } });
+
+  it('formats bare, zero-padded to width, and beyond width without truncating', () => {
+    expectFormats({ kind: 'arabic', width: 1 }, [[7, '7']]);
+    expectFormats({ kind: 'arabic', width: 2 }, [[7, '07'], [42, '42'], [123, '123']]);
+    expectFormats({ kind: 'arabic', width: 3 }, [[7, '007']]);
   });
+
   it('returns null for non-numbers', () => {
-    expect(parseNumber('')).toBeNull();
-    expect(parseNumber('abc')).toBeNull();
-    expect(parseNumber('-1')).toBeNull();
+    expectNull(['', 'abc', '-1']);
   });
 });
 
-describe('formatNumber — Arabic', () => {
-  it('renders bare', () => {
-    expect(formatNumber(7, { kind: 'arabic', width: 1 })).toBe('7');
-  });
-  it('zero-pads to width', () => {
-    expect(formatNumber(7, { kind: 'arabic', width: 2 })).toBe('07');
-    expect(formatNumber(7, { kind: 'arabic', width: 3 })).toBe('007');
-    expect(formatNumber(42, { kind: 'arabic', width: 2 })).toBe('42');
-  });
-  it('exceeds width without truncating', () => {
-    expect(formatNumber(123, { kind: 'arabic', width: 2 })).toBe('123');
-  });
-});
-
-describe('parseNumber — Chinese lower', () => {
-  it('parses 一 to 十', () => {
-    expect(parseNumber('一')?.value).toBe(1);
-    expect(parseNumber('五')?.value).toBe(5);
-    expect(parseNumber('十')?.value).toBe(10);
-  });
-  it('parses 11–19 as 十N', () => {
-    expect(parseNumber('十一')?.value).toBe(11);
-    expect(parseNumber('十九')?.value).toBe(19);
-  });
-  it('parses N十 (20, 30, 90)', () => {
-    expect(parseNumber('二十')?.value).toBe(20);
-    expect(parseNumber('九十')?.value).toBe(90);
-  });
-  it('parses N十M (21–99)', () => {
-    expect(parseNumber('二十一')?.value).toBe(21);
-    expect(parseNumber('九十九')?.value).toBe(99);
-  });
-  it('parses 一百 to 九百九十九', () => {
-    expect(parseNumber('一百')?.value).toBe(100);
-    expect(parseNumber('一百零一')?.value).toBe(101);
-    expect(parseNumber('一百二十三')?.value).toBe(123);
-    expect(parseNumber('九百九十九')?.value).toBe(999);
-  });
-  it('parses 一千 to 九千九百九十九', () => {
-    expect(parseNumber('一千')?.value).toBe(1000);
-    expect(parseNumber('一千零一')?.value).toBe(1001);
-    expect(parseNumber('一千零一十')?.value).toBe(1010);
-    expect(parseNumber('一千零一十二')?.value).toBe(1012);
-    expect(parseNumber('一千零二十三')?.value).toBe(1023);
-    expect(parseNumber('一千一百')?.value).toBe(1100);
-    expect(parseNumber('一千一百零一')?.value).toBe(1101);
-    expect(parseNumber('一千二百三十四')?.value).toBe(1234);
-    expect(parseNumber('九千九百九十九')?.value).toBe(9999);
-  });
-  it('returns chinese-lower style', () => {
+describe('Chinese lower', () => {
+  it('parses 一 to 九千九百九十九 with chinese-lower style', () => {
+    expectValues([
+      // 一 to 十
+      ['一', 1], ['五', 5], ['十', 10],
+      // 11–19 as 十N
+      ['十一', 11], ['十九', 19],
+      // N十 (20, 90)
+      ['二十', 20], ['九十', 90],
+      // N十M (21–99)
+      ['二十一', 21], ['九十九', 99],
+      // 一百 to 九百九十九
+      ['一百', 100], ['一百零一', 101], ['一百二十三', 123], ['九百九十九', 999],
+      // 一千 to 九千九百九十九
+      ['一千', 1000], ['一千零一', 1001], ['一千零一十', 1010], ['一千零一十二', 1012],
+      ['一千零二十三', 1023], ['一千一百', 1100], ['一千一百零一', 1101],
+      ['一千二百三十四', 1234], ['九千九百九十九', 9999],
+    ]);
     expect(parseNumber('五')?.style).toEqual({ kind: 'chinese-lower' });
   });
-});
 
-describe('formatNumber — Chinese lower', () => {
-  it('formats 1–10', () => {
-    expect(formatNumber(1, { kind: 'chinese-lower' })).toBe('一');
-    expect(formatNumber(10, { kind: 'chinese-lower' })).toBe('十');
+  it('formats 1–999', () => {
+    expectFormats({ kind: 'chinese-lower' }, [
+      [1, '一'], [10, '十'],
+      [11, '十一'], [19, '十九'],
+      [20, '二十'], [90, '九十'],
+      [21, '二十一'], [99, '九十九'],
+      [100, '一百'], [101, '一百零一'], [110, '一百一十'], [123, '一百二十三'], [999, '九百九十九'],
+    ]);
   });
-  it('formats 11–19', () => {
-    expect(formatNumber(11, { kind: 'chinese-lower' })).toBe('十一');
-    expect(formatNumber(19, { kind: 'chinese-lower' })).toBe('十九');
-  });
-  it('formats N0 (20, 90)', () => {
-    expect(formatNumber(20, { kind: 'chinese-lower' })).toBe('二十');
-    expect(formatNumber(90, { kind: 'chinese-lower' })).toBe('九十');
-  });
-  it('formats N1–N9 (21–99)', () => {
-    expect(formatNumber(21, { kind: 'chinese-lower' })).toBe('二十一');
-    expect(formatNumber(99, { kind: 'chinese-lower' })).toBe('九十九');
-  });
-  it('formats 100–999', () => {
-    expect(formatNumber(100, { kind: 'chinese-lower' })).toBe('一百');
-    expect(formatNumber(101, { kind: 'chinese-lower' })).toBe('一百零一');
-    expect(formatNumber(110, { kind: 'chinese-lower' })).toBe('一百一十');
-    expect(formatNumber(123, { kind: 'chinese-lower' })).toBe('一百二十三');
-    expect(formatNumber(999, { kind: 'chinese-lower' })).toBe('九百九十九');
+
+  it('rejects non-canonical forms but accepts the canonical ones', () => {
+    expectNull([
+      '十零', // double 零 via 十
+      '一百零零', // double 零
+      '一百十', // canonical is 一百一十
+      '一百十一', // canonical is 一百一十一
+      '一百一', // canonical is 一百零一
+    ]);
+    expectValues([['一百一十', 110], ['一百一十一', 111], ['一百零一', 101]]);
   });
 });
 
-describe('parseNumber — Chinese lower rejects non-canonical', () => {
-  it('rejects 十零 (double 零 via 十)', () => {
-    expect(parseNumber('十零')).toBeNull();
-  });
-  it('rejects 一百零零 (double 零)', () => {
-    expect(parseNumber('一百零零')).toBeNull();
-  });
-  it('rejects bare 一百十 (canonical is 一百一十)', () => {
-    expect(parseNumber('一百十')).toBeNull();
-  });
-  it('rejects bare 一百十一 (canonical is 一百一十一)', () => {
-    expect(parseNumber('一百十一')).toBeNull();
-  });
-  it('rejects 一百一 (canonical is 一百零一)', () => {
-    expect(parseNumber('一百一')).toBeNull();
-  });
-  it('still accepts canonical forms', () => {
-    expect(parseNumber('一百一十')?.value).toBe(110);
-    expect(parseNumber('一百一十一')?.value).toBe(111);
-    expect(parseNumber('一百零一')?.value).toBe(101);
-  });
-});
-
-describe('parseNumber — Roman', () => {
-  it('parses I, V, X, L, C, D, M', () => {
-    expect(parseNumber('I')?.value).toBe(1);
-    expect(parseNumber('V')?.value).toBe(5);
-    expect(parseNumber('X')?.value).toBe(10);
-  });
-  it('parses additive (II, III, VIII)', () => {
-    expect(parseNumber('II')?.value).toBe(2);
-    expect(parseNumber('VIII')?.value).toBe(8);
-  });
-  it('parses subtractive (IV, IX, XL, XC, CD, CM)', () => {
-    expect(parseNumber('IV')?.value).toBe(4);
-    expect(parseNumber('IX')?.value).toBe(9);
-    expect(parseNumber('XL')?.value).toBe(40);
-    expect(parseNumber('XC')?.value).toBe(90);
-    expect(parseNumber('CD')?.value).toBe(400);
-    expect(parseNumber('CM')?.value).toBe(900);
-  });
-  it('parses compound (XLII = 42, MCMXCIV = 1994)', () => {
-    expect(parseNumber('XLII')?.value).toBe(42);
-    expect(parseNumber('MCMXCIV')?.value).toBe(1994);
-  });
-  it('returns roman-upper style', () => {
+describe('Roman', () => {
+  it('parses single, additive, subtractive and compound numerals with roman-upper style', () => {
+    expectValues([
+      ['I', 1], ['V', 5], ['X', 10],
+      ['II', 2], ['VIII', 8],
+      ['IV', 4], ['IX', 9], ['XL', 40], ['XC', 90], ['CD', 400], ['CM', 900],
+      ['XLII', 42], ['MCMXCIV', 1994],
+    ]);
     expect(parseNumber('IV')?.style).toEqual({ kind: 'roman-upper' });
   });
-  it('rejects mixed case or invalid', () => {
-    expect(parseNumber('iv')).toBeNull();
-    expect(parseNumber('IIII')).toBeNull();  // strict: non-canonical
-  });
-});
 
-describe('formatNumber — Roman', () => {
-  it('formats 1, 4, 9, 40, 90, 400, 900', () => {
-    expect(formatNumber(1, { kind: 'roman-upper' })).toBe('I');
-    expect(formatNumber(4, { kind: 'roman-upper' })).toBe('IV');
-    expect(formatNumber(9, { kind: 'roman-upper' })).toBe('IX');
-    expect(formatNumber(40, { kind: 'roman-upper' })).toBe('XL');
-    expect(formatNumber(90, { kind: 'roman-upper' })).toBe('XC');
-    expect(formatNumber(400, { kind: 'roman-upper' })).toBe('CD');
-    expect(formatNumber(900, { kind: 'roman-upper' })).toBe('CM');
+  it('rejects mixed case or non-canonical numerals', () => {
+    expectNull(['iv', 'IIII']); // IIII: strict, non-canonical
   });
-  it('formats compound (1994 = MCMXCIV)', () => {
-    expect(formatNumber(1994, { kind: 'roman-upper' })).toBe('MCMXCIV');
+
+  it('formats subtractive and compound numerals', () => {
+    expectFormats({ kind: 'roman-upper' }, [
+      [1, 'I'], [4, 'IV'], [9, 'IX'], [40, 'XL'], [90, 'XC'], [400, 'CD'], [900, 'CM'],
+      [1994, 'MCMXCIV'],
+    ]);
   });
 });

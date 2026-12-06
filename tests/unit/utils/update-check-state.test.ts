@@ -32,7 +32,7 @@ function driveAvailable(
 }
 
 describe('[precision] initialUpdateCheckState', () => {
-  it('starts idle with no token, no version, no error', () => {
+  it('starts idle and frozen with no token, no version, no error', () => {
     const s = initialUpdateCheckState();
     expect(s).toEqual({
       phase: 'idle',
@@ -42,27 +42,40 @@ describe('[precision] initialUpdateCheckState', () => {
       error: null,
       nextTokenId: 1,
     });
+    // frozen so reducer callers cannot mutate it
+    expect(Object.isFrozen(s)).toBe(true);
   });
-
-  it('is frozen so reducer callers cannot mutate it', () => {
-    expect(Object.isFrozen(initialUpdateCheckState())).toBe(true);
-  });
-
 });
 
 describe('[precision] evaluateEligibility', () => {
-  it('returns proceed for a fresh idle state in non-portable mode', () => {
-    expect(evaluateEligibility(initialUpdateCheckState(), CTX_ELIGIBLE))
-      .toEqual({ kind: 'proceed' });
+  it('returns proceed in non-portable mode from idle and terminal outcomes', () => {
+    const { state: checking, token } = startCheck(initialUpdateCheckState());
+    for (const [label, state] of [
+      ['fresh idle', initialUpdateCheckState()],
+      ['after no-update', applyEvent(checking, { type: 'completeNoUpdate', token })],
+      ['after available', driveAvailable(initialUpdateCheckState()).state],
+    ] as const) {
+      expect.soft(evaluateEligibility(state, CTX_ELIGIBLE), label).toEqual({ kind: 'proceed' });
+    }
   });
 
-  it('returns unsupported in portable mode from idle', () => {
-    expect(evaluateEligibility(initialUpdateCheckState(), CTX_PORTABLE))
-      .toEqual({ kind: 'unsupported' });
+  it('returns unsupported in portable mode, taking precedence over any TERMINAL phase', () => {
+    const failed = applyEvent(startCheck(initialUpdateCheckState()).state, {
+      type: 'fail',
+      token: { id: 1 },
+      error: 'network',
+    });
+    for (const [label, state] of [
+      ['idle', initialUpdateCheckState()],
+      ['failed', failed],
+    ] as const) {
+      expect.soft(evaluateEligibility(state, CTX_PORTABLE), label).toEqual({ kind: 'unsupported' });
+    }
   });
 
-  it('collapses concurrent checks by returning the same active token both times', () => {
+  it('returns the same active token while in flight, even in portable mode', () => {
     const { state, token } = startCheck(initialUpdateCheckState());
+    // concurrent checks collapse onto one token
     const first = evaluateEligibility(state, CTX_ELIGIBLE);
     const second = evaluateEligibility(state, CTX_ELIGIBLE);
     expect(first).toEqual({ kind: 'in-flight', token });
@@ -70,50 +83,32 @@ describe('[precision] evaluateEligibility', () => {
     if (first.kind === 'in-flight' && second.kind === 'in-flight') {
       expect(first.token.id).toBe(second.token.id);
     }
-  });
-
-  it('portable takes precedence over any TERMINAL phase', () => {
-    const failed = applyEvent(startCheck(initialUpdateCheckState()).state, {
-      type: 'fail',
-      token: { id: 1 },
-      error: 'network',
-    });
-    expect(evaluateEligibility(failed, CTX_PORTABLE)).toEqual({ kind: 'unsupported' });
-  });
-
-  it('in-flight takes precedence over portable (never orphans an already-started request)', () => {
-    const { state, token } = startCheck(initialUpdateCheckState());
+    // in-flight takes precedence over portable (never orphans an already-started request)
     expect(evaluateEligibility(state, CTX_PORTABLE)).toEqual({ kind: 'in-flight', token });
-  });
-
-  it('returns proceed after a no-update outcome', () => {
-    const { state: checking, token } = startCheck(initialUpdateCheckState());
-    const noUpdate = applyEvent(checking, { type: 'completeNoUpdate', token });
-    expect(evaluateEligibility(noUpdate, CTX_ELIGIBLE)).toEqual({ kind: 'proceed' });
-  });
-
-  it('returns proceed after an available outcome', () => {
-    const { state: available } = driveAvailable(initialUpdateCheckState());
-    expect(evaluateEligibility(available, CTX_ELIGIBLE)).toEqual({ kind: 'proceed' });
   });
 });
 
 describe('[precision] startCheck', () => {
-  it('allocates a monotonic token starting at id=1', () => {
+  it('allocates monotonic frozen tokens starting at id=1, including after terminal → retry', () => {
     const { state, token } = startCheck(initialUpdateCheckState());
     expect(token).toEqual({ id: 1 });
     expect(state.phase).toBe('checking');
     expect(state.token).toEqual({ id: 1 });
     expect(state.nextTokenId).toBe(2);
-  });
+    expect(Object.isFrozen(state)).toBe(true);
 
-  it('increments the token counter on successive starts', () => {
-    const { state: s1, token: t1 } = startCheck(initialUpdateCheckState());
-    const done = applyEvent(s1, { type: 'completeNoUpdate', token: t1 });
+    // successive starts increment the counter
+    const done = applyEvent(state, { type: 'completeNoUpdate', token });
     const { state: s2, token: t2 } = startCheck(done);
-    expect(t1.id).toBe(1);
     expect(t2.id).toBe(2);
     expect(s2.nextTokenId).toBe(3);
+
+    // dedupe does not survive a real reset: retry → startCheck allocates the NEXT id
+    const { state: r1, token: rt1 } = startCheck(initialUpdateCheckState());
+    const idle = applyEvent(applyEvent(r1, { type: 'completeNoUpdate', token: rt1 }), { type: 'retry' });
+    const { token: rt2 } = startCheck(idle);
+    expect(rt2.id).toBe(2);
+    expect(rt2.id).not.toBe(rt1.id);
   });
 
   it('clears any prior error, version, and notes when a new check begins', () => {
@@ -130,21 +125,12 @@ describe('[precision] startCheck', () => {
     expect(state.notes).toBeNull();
   });
 
-  it('returns a frozen state', () => {
-    expect(Object.isFrozen(startCheck(initialUpdateCheckState()).state)).toBe(true);
-  });
-
-  it('is idempotent while a check is already in flight — same token, same state, no counter bump', () => {
+  it('is idempotent while a check is in flight, and the original token still completes', () => {
     const { state: s1, token: t1 } = startCheck(initialUpdateCheckState());
     const { state: s2, token: t2 } = startCheck(s1);
     expect(s2).toBe(s1);
     expect(t2).toBe(t1);
     expect(s2.nextTokenId).toBe(s1.nextTokenId);
-  });
-
-  it('a completion using the original token still resolves cleanly after repeated startCheck calls', () => {
-    const { state: s1, token: t1 } = startCheck(initialUpdateCheckState());
-    const { state: s2 } = startCheck(s1);
     const done = applyEvent(s2, {
       type: 'completeAvailable',
       token: t1,
@@ -154,135 +140,80 @@ describe('[precision] startCheck', () => {
     expect(done.phase).toBe('available');
     expect(done.version).toBe('0.4.0');
   });
-
-  it('after terminal → retry → startCheck allocates the NEXT id (dedupe does not survive a real reset)', () => {
-    const { state: s1, token: t1 } = startCheck(initialUpdateCheckState());
-    const done = applyEvent(s1, { type: 'completeNoUpdate', token: t1 });
-    const idle = applyEvent(done, { type: 'retry' });
-    const { token: t2 } = startCheck(idle);
-    expect(t2.id).toBe(2);
-    expect(t2.id).not.toBe(t1.id);
-  });
 });
 
-describe('[precision] applyEvent — completeAvailable', () => {
-  it('transitions checking → available with fresh token', () => {
-    const { state: checking, token } = startCheck(initialUpdateCheckState());
-    const s = applyEvent(checking, {
-      type: 'completeAvailable',
-      token,
-      version: '0.4.0',
-      notes: '- fix crash',
-    });
-    expect(s.phase).toBe('available');
-    expect(s.version).toBe('0.4.0');
-    expect(s.notes).toBe('- fix crash');
-    expect(s.token).toBeNull();
-    expect(s.error).toBeNull();
+describe('[precision] applyEvent — completions', () => {
+  it('transitions checking → each terminal phase with the token cleared', () => {
+    type Completion =
+      | { type: 'completeAvailable'; version: string; notes: string | null }
+      | { type: 'completeNoUpdate' }
+      | { type: 'completeSkipped'; version: string }
+      | { type: 'fail'; error: string };
+    const rows: Array<[string, Completion, Partial<UpdateCheckState>]> = [
+      ['available', { type: 'completeAvailable', version: '0.4.0', notes: '- fix crash' },
+        { phase: 'available', version: '0.4.0', notes: '- fix crash', token: null, error: null }],
+      // release notes are optional
+      ['available, notes=null', { type: 'completeAvailable', version: '0.4.0', notes: null }, { notes: null }],
+      ['no-update', { type: 'completeNoUpdate' },
+        { phase: 'no-update', version: null, notes: null, error: null }],
+      // skipped retains the version but never notes
+      ['skipped', { type: 'completeSkipped', version: '0.4.0' },
+        { phase: 'skipped', version: '0.4.0', notes: null, error: null }],
+      ['failed with the exact error', { type: 'fail', error: 'network timeout' },
+        { phase: 'failed', error: 'network timeout', token: null, version: null, notes: null }],
+      // an empty-string error is not collapsed to null
+      ['failed with an empty error', { type: 'fail', error: '' }, { error: '' }],
+    ];
+    for (const [label, completion, expected] of rows) {
+      const { state: checking, token } = startCheck(initialUpdateCheckState());
+      expect.soft(applyEvent(checking, { ...completion, token }), label).toMatchObject(expected);
+    }
   });
 
-  it('preserves notes=null (release notes are optional)', () => {
-    const { state: checking, token } = startCheck(initialUpdateCheckState());
-    const s = applyEvent(checking, {
-      type: 'completeAvailable',
-      token,
-      version: '0.4.0',
-      notes: null,
-    });
-    expect(s.notes).toBeNull();
-  });
+  it('ignores a stale token so an older request cannot overwrite newer state', () => {
+    for (const type of ['completeAvailable', 'completeNoUpdate', 'completeSkipped', 'fail'] as const) {
+      const { state: s1, token: staleToken } = startCheck(initialUpdateCheckState());
+      const done = applyEvent(s1, { type: 'completeNoUpdate', token: staleToken });
+      const { state: s2 } = startCheck(done);
+      const event =
+        type === 'completeAvailable' ? { type, token: staleToken, version: '0.9.9', notes: null }
+        : type === 'completeSkipped' ? { type, token: staleToken, version: '9.9.9' }
+        : type === 'fail' ? { type, token: staleToken, error: 'ghost error' }
+        : { type, token: staleToken };
+      expect.soft(applyEvent(s2, event), type).toBe(s2);
+    }
 
-  it('ignores a stale token completion so an older request cannot overwrite newer state', () => {
+    // the fresh token still resolves after the stale one was ignored
     const { state: s1, token: staleToken } = startCheck(initialUpdateCheckState());
-    const noUpdate = applyEvent(s1, { type: 'completeNoUpdate', token: staleToken });
-    const { state: s2, token: freshToken } = startCheck(noUpdate);
-    const s3 = applyEvent(s2, {
-      type: 'completeAvailable',
-      token: staleToken,
-      version: '0.9.9',
-      notes: null,
-    });
-    expect(s3).toBe(s2);
-    const s4 = applyEvent(s3, {
-      type: 'completeAvailable',
-      token: freshToken,
-      version: '0.4.1',
-      notes: null,
-    });
+    const { state: s2, token: freshToken } = startCheck(applyEvent(s1, { type: 'completeNoUpdate', token: staleToken }));
+    const s3 = applyEvent(s2, { type: 'completeAvailable', token: staleToken, version: '0.9.9', notes: null });
+    const s4 = applyEvent(s3, { type: 'completeAvailable', token: freshToken, version: '0.4.1', notes: null });
     expect(s4.phase).toBe('available');
     expect(s4.version).toBe('0.4.1');
   });
 
   it('is a no-op when phase is not checking', () => {
     const idle = initialUpdateCheckState();
-    const s = applyEvent(idle, {
+    expect.soft(applyEvent(idle, {
       type: 'completeAvailable',
       token: { id: 42 },
       version: '9.9.9',
       notes: null,
-    });
-    expect(s).toBe(idle);
-  });
-});
-
-describe('[precision] applyEvent — completeNoUpdate', () => {
-  it('transitions checking → no-update with fresh token', () => {
-    const { state: checking, token } = startCheck(initialUpdateCheckState());
-    const s = applyEvent(checking, { type: 'completeNoUpdate', token });
-    expect(s.phase).toBe('no-update');
-    expect(s.version).toBeNull();
-    expect(s.notes).toBeNull();
-    expect(s.error).toBeNull();
-  });
-
-  it('ignores stale token', () => {
-    const { state: s1, token: staleToken } = startCheck(initialUpdateCheckState());
-    const done = applyEvent(s1, { type: 'completeNoUpdate', token: staleToken });
-    const { state: s2 } = startCheck(done);
-    const s3 = applyEvent(s2, { type: 'completeNoUpdate', token: staleToken });
-    expect(s3).toBe(s2);
-  });
-
-  it('is a no-op when phase is idle', () => {
-    const idle = initialUpdateCheckState();
-    expect(applyEvent(idle, { type: 'completeNoUpdate', token: { id: 1 } })).toBe(idle);
-  });
-});
-
-describe('[precision] applyEvent — completeSkipped', () => {
-  it('transitions checking → skipped retaining version but never notes', () => {
-    const { state: checking, token } = startCheck(initialUpdateCheckState());
-    const s = applyEvent(checking, { type: 'completeSkipped', token, version: '0.4.0' });
-    expect(s.phase).toBe('skipped');
-    expect(s.version).toBe('0.4.0');
-    expect(s.notes).toBeNull();
-    expect(s.error).toBeNull();
-  });
-
-  it('ignores stale token', () => {
-    const { state: s1, token: staleToken } = startCheck(initialUpdateCheckState());
-    const done = applyEvent(s1, { type: 'completeNoUpdate', token: staleToken });
-    const { state: s2 } = startCheck(done);
-    const s3 = applyEvent(s2, { type: 'completeSkipped', token: staleToken, version: '9.9.9' });
-    expect(s3).toBe(s2);
+    }), 'completeAvailable').toBe(idle);
+    expect.soft(applyEvent(idle, { type: 'completeNoUpdate', token: { id: 1 } }), 'completeNoUpdate').toBe(idle);
   });
 });
 
 describe('[precision] applyEvent — markUnsupported', () => {
-  it('transitions idle → unsupported', () => {
-    const s = applyEvent(initialUpdateCheckState(), { type: 'markUnsupported' });
-    expect(s.phase).toBe('unsupported');
-    expect(s.token).toBeNull();
-    expect(s.version).toBeNull();
-    expect(s.error).toBeNull();
-  });
-
-  it('transitions failed → unsupported', () => {
+  it('transitions idle or failed → unsupported', () => {
     const { state: checking, token } = startCheck(initialUpdateCheckState());
     const failed = applyEvent(checking, { type: 'fail', token, error: 'x' });
-    const s = applyEvent(failed, { type: 'markUnsupported' });
-    expect(s.phase).toBe('unsupported');
-    expect(s.error).toBeNull();
+    for (const [label, from, expected] of [
+      ['idle', initialUpdateCheckState(), { phase: 'unsupported', token: null, version: null, error: null }],
+      ['failed', failed, { phase: 'unsupported', error: null }],
+    ] as const) {
+      expect.soft(applyEvent(from, { type: 'markUnsupported' }), label).toMatchObject(expected);
+    }
   });
 
   it('is a no-op when phase is checking so it never orphans an in-flight request', () => {
@@ -292,83 +223,29 @@ describe('[precision] applyEvent — markUnsupported', () => {
   });
 });
 
-describe('[precision] applyEvent — fail', () => {
-  it('transitions checking → failed with the exact error message', () => {
-    const { state: checking, token } = startCheck(initialUpdateCheckState());
-    const s = applyEvent(checking, { type: 'fail', token, error: 'network timeout' });
-    expect(s.phase).toBe('failed');
-    expect(s.error).toBe('network timeout');
-    expect(s.token).toBeNull();
-    expect(s.version).toBeNull();
-    expect(s.notes).toBeNull();
-  });
-
-  it('preserves an empty-string error rather than collapsing to null', () => {
-    const { state: checking, token } = startCheck(initialUpdateCheckState());
-    const s = applyEvent(checking, { type: 'fail', token, error: '' });
-    expect(s.error).toBe('');
-  });
-
-  it('ignores stale token', () => {
-    const { state: s1, token: staleToken } = startCheck(initialUpdateCheckState());
-    const noUpdate = applyEvent(s1, { type: 'completeNoUpdate', token: staleToken });
-    const { state: s2 } = startCheck(noUpdate);
-    const s3 = applyEvent(s2, { type: 'fail', token: staleToken, error: 'ghost error' });
-    expect(s3).toBe(s2);
-  });
-});
-
 describe('[precision] applyEvent — retry', () => {
-  it('resets failed → idle so a new check can proceed', () => {
+  it('resets every terminal phase → idle so a new check can proceed', () => {
     const { state: checking, token } = startCheck(initialUpdateCheckState());
     const failed = applyEvent(checking, { type: 'fail', token, error: 'boom' });
-    const idle = applyEvent(failed, { type: 'retry' });
-    expect(idle.phase).toBe('idle');
-    expect(idle.error).toBeNull();
-    expect(idle.token).toBeNull();
-    expect(idle.nextTokenId).toBe(failed.nextTokenId);
+    const rows: Array<[string, UpdateCheckState, Partial<UpdateCheckState>]> = [
+      ['failed', failed, { phase: 'idle', error: null, token: null, nextTokenId: failed.nextTokenId }],
+      ['no-update', applyEvent(checking, { type: 'completeNoUpdate', token }), { phase: 'idle' }],
+      ['skipped', applyEvent(checking, { type: 'completeSkipped', token, version: '0.4.0' }), { phase: 'idle', version: null }],
+      ['available', driveAvailable(initialUpdateCheckState()).state, { phase: 'idle', version: null, notes: null }],
+      ['unsupported', applyEvent(initialUpdateCheckState(), { type: 'markUnsupported' }), { phase: 'idle' }],
+    ];
+    for (const [label, from, expected] of rows) {
+      expect.soft(applyEvent(from, { type: 'retry' }), label).toMatchObject(expected);
+    }
   });
 
-  it('resets no-update → idle', () => {
-    const { state: checking, token } = startCheck(initialUpdateCheckState());
-    const noUpdate = applyEvent(checking, { type: 'completeNoUpdate', token });
-    const idle = applyEvent(noUpdate, { type: 'retry' });
-    expect(idle.phase).toBe('idle');
-  });
-
-  it('resets skipped → idle', () => {
-    const { state: checking, token } = startCheck(initialUpdateCheckState());
-    const skipped = applyEvent(checking, { type: 'completeSkipped', token, version: '0.4.0' });
-    const idle = applyEvent(skipped, { type: 'retry' });
-    expect(idle.phase).toBe('idle');
-    expect(idle.version).toBeNull();
-  });
-
-  it('resets available → idle', () => {
-    const { state: available } = driveAvailable(initialUpdateCheckState());
-    const idle = applyEvent(available, { type: 'retry' });
-    expect(idle.phase).toBe('idle');
-    expect(idle.version).toBeNull();
-    expect(idle.notes).toBeNull();
-  });
-
-  it('resets unsupported → idle', () => {
-    const unsupported = applyEvent(initialUpdateCheckState(), { type: 'markUnsupported' });
-    const idle = applyEvent(unsupported, { type: 'retry' });
-    expect(idle.phase).toBe('idle');
-  });
-
-  it('is a no-op when already idle (returns identity)', () => {
+  it('is a no-op (returns identity) when already idle or a check is in flight', () => {
     const idle = initialUpdateCheckState();
     const s = applyEvent(idle, { type: 'retry' });
-    expect(s.phase).toBe('idle');
-    expect(s).toBe(idle);
-  });
-
-  it('is a no-op when a check is currently in flight', () => {
+    expect.soft(s.phase, 'idle').toBe('idle');
+    expect.soft(s, 'idle').toBe(idle);
     const { state: checking } = startCheck(initialUpdateCheckState());
-    const s = applyEvent(checking, { type: 'retry' });
-    expect(s).toBe(checking);
+    expect.soft(applyEvent(checking, { type: 'retry' }), 'checking').toBe(checking);
   });
 });
 
@@ -415,17 +292,13 @@ describe('[precision] silent outcomes never produce banner-eligible state', () =
     expect(evaluateEligibility(idle, CTX_PORTABLE)).toEqual({ kind: 'unsupported' });
   });
 
-  it('skipped-version outcome stays quiet', () => {
+  it('skipped-version and no-update outcomes stay quiet', () => {
     const { state: checking, token } = startCheck(initialUpdateCheckState());
     const skipped = applyEvent(checking, { type: 'completeSkipped', token, version: '0.4.0' });
-    expect(skipped.phase).toBe('skipped');
-    expect(isSilentPhase(skipped.phase)).toBe(true);
-  });
-
-  it('no-update outcome stays quiet', () => {
-    const { state: checking, token } = startCheck(initialUpdateCheckState());
+    expect.soft(skipped.phase).toBe('skipped');
+    expect.soft(isSilentPhase(skipped.phase), 'skipped').toBe(true);
     const done = applyEvent(checking, { type: 'completeNoUpdate', token });
-    expect(isSilentPhase(done.phase)).toBe(true);
+    expect.soft(isSilentPhase(done.phase), 'no-update').toBe(true);
   });
 });
 
@@ -444,53 +317,25 @@ describe('[precision] isSilentPhase', () => {
 describe('[precision] completeFromResult', () => {
   const token: UpdateRequestToken = { id: 7 };
 
-  it('maps no-update result and ignores skippedVersion', () => {
-    expect(completeFromResult({ available: false }, '0.4.0', token))
-      .toEqual({ type: 'completeNoUpdate', token });
-  });
-
-  it('maps available result with matching skipped version → completeSkipped', () => {
-    expect(completeFromResult(
-      { available: true, version: '0.4.0', notes: 'stuff' },
-      '0.4.0',
-      token,
-    )).toEqual({ type: 'completeSkipped', token, version: '0.4.0' });
-  });
-
-  it('maps available result with different skipped version → completeAvailable', () => {
-    expect(completeFromResult(
-      { available: true, version: '0.4.1', notes: 'stuff' },
-      '0.4.0',
-      token,
-    )).toEqual({ type: 'completeAvailable', token, version: '0.4.1', notes: 'stuff' });
-  });
-
-  it('preserves notes verbatim including empty string vs null', () => {
-    const emptyNotes = completeFromResult(
-      { available: true, version: '0.4.0', notes: '' },
-      null,
-      token,
-    );
-    expect(emptyNotes).toEqual({ type: 'completeAvailable', token, version: '0.4.0', notes: '' });
-    const nullNotes = completeFromResult(
-      { available: true, version: '0.4.0', notes: null },
-      null,
-      token,
-    );
-    if (nullNotes.type === 'completeAvailable') expect(nullNotes.notes).toBeNull();
-  });
-
-  it('only exact string equality triggers skip (prefix/substring do not)', () => {
-    expect(completeFromResult(
-      { available: true, version: '0.4.10', notes: null },
-      '0.4.1',
-      token,
-    )).toEqual({ type: 'completeAvailable', token, version: '0.4.10', notes: null });
-    expect(completeFromResult(
-      { available: true, version: '0.4.0', notes: null },
-      '0.4.0-beta',
-      token,
-    )).toEqual({ type: 'completeAvailable', token, version: '0.4.0', notes: null });
+  it('maps updater results to events, skipping only on an exact version match and keeping notes verbatim', () => {
+    for (const [label, result, skippedVersion, expected] of [
+      ['no-update ignores skippedVersion', { available: false }, '0.4.0', { type: 'completeNoUpdate', token }],
+      ['matching skipped version', { available: true, version: '0.4.0', notes: 'stuff' }, '0.4.0',
+        { type: 'completeSkipped', token, version: '0.4.0' }],
+      ['different skipped version', { available: true, version: '0.4.1', notes: 'stuff' }, '0.4.0',
+        { type: 'completeAvailable', token, version: '0.4.1', notes: 'stuff' }],
+      ['empty notes kept', { available: true, version: '0.4.0', notes: '' }, null,
+        { type: 'completeAvailable', token, version: '0.4.0', notes: '' }],
+      ['null notes kept', { available: true, version: '0.4.0', notes: null }, null,
+        { type: 'completeAvailable', token, version: '0.4.0', notes: null }],
+      // prefix/substring matches do not trigger a skip
+      ['prefix is not a match', { available: true, version: '0.4.10', notes: null }, '0.4.1',
+        { type: 'completeAvailable', token, version: '0.4.10', notes: null }],
+      ['substring is not a match', { available: true, version: '0.4.0', notes: null }, '0.4.0-beta',
+        { type: 'completeAvailable', token, version: '0.4.0', notes: null }],
+    ] as const) {
+      expect.soft(completeFromResult(result, skippedVersion, token), label).toEqual(expected);
+    }
   });
 
   it('end-to-end: dispatching the mapped event through applyEvent yields the expected phase', () => {

@@ -37,15 +37,11 @@ function resetStore() {
 }
 
 describe('[contract] extensionStore — initial state', () => {
-  it('exposes the built-in AI Talk panel', () => {
+  it('exposes only the built-in AI Talk panel, with no active panel and no file handlers', () => {
     resetStore();
     const ids = extensionStore.panels.map(p => p.pluginId);
     expect(ids).toEqual(['ai-talk']);
     expect(extensionStore.panels.every(p => p.builtin)).toBe(true);
-  });
-
-  it('starts with no active panel and no file handlers', () => {
-    resetStore();
     expect(extensionStore.activePanelId).toBeNull();
     expect(extensionStore.fileHandlers).toEqual([]);
   });
@@ -97,22 +93,19 @@ describe('[contract] extensionStore.getFileHandler', () => {
     ];
   });
 
-  it('matches case-insensitively on filename', () => {
-    const h = extensionStore.getFileHandler('BOARD.KANBAN');
-    expect(h?.pluginId).toBe('kanban');
-  });
-
-  it('matches any of a handler\'s registered extensions', () => {
-    const h = extensionStore.getFileHandler('sprint.board');
-    expect(h?.pluginId).toBe('kanban');
-  });
-
-  it('returns null for an unmatched filename', () => {
-    expect(extensionStore.getFileHandler('plain.md')).toBeNull();
-  });
-
-  it('returns null for an empty filename (guard)', () => {
-    expect(extensionStore.getFileHandler('')).toBeNull();
+  it('matches any registered extension case-insensitively and returns null otherwise', () => {
+    for (const [filename, expected] of [
+      // case-insensitive on filename
+      ['BOARD.KANBAN', 'kanban'],
+      // any of a handler's registered extensions
+      ['sprint.board', 'kanban'],
+      ['plain.md', null],
+      // empty filename guard
+      ['', null],
+    ] as const) {
+      const h = extensionStore.getFileHandler(filename);
+      expect.soft(h === null ? null : h.pluginId, JSON.stringify(filename)).toBe(expected);
+    }
   });
 
   it('ignores handlers with no fileExtensions array', () => {
@@ -130,27 +123,30 @@ describe('[contract] extensionStore.loadFromPlugins', () => {
     (commands.getPluginsDir as any).mockResolvedValue({ status: 'ok', data: '/plugins' });
   });
 
-  it('resets to built-ins only when IPC returns an error', async () => {
-    (commands.listPlugins as any).mockResolvedValue({ status: 'error', error: 'boom' });
-    // Seed some dirty state to prove it gets replaced.
-    extensionStore.panels.push({
-      pluginId: 'ghost', type: 'panel', label: 'Ghost', entryUrl: '',
-    });
-    extensionStore.fileHandlers.push({
-      pluginId: 'ghost', type: 'file-handler', label: 'G', entryUrl: '',
-    });
+  it('resets to built-ins only when listPlugins returns an error or throws', async () => {
+    const failures: Array<[string, () => void]> = [
+      ['IPC error result', () => (commands.listPlugins as any).mockResolvedValue({ status: 'error', error: 'boom' })],
+      // caught by the catch block
+      ['thrown error', () => (commands.listPlugins as any).mockRejectedValue(new Error('crash'))],
+    ];
+    for (const [label, fail] of failures) {
+      resetStore();
+      vi.clearAllMocks();
+      (commands.getPluginsDir as any).mockResolvedValue({ status: 'ok', data: '/plugins' });
+      fail();
+      // Seed some dirty state to prove it gets replaced.
+      extensionStore.panels.push({
+        pluginId: 'ghost', type: 'panel', label: 'Ghost', entryUrl: '',
+      });
+      extensionStore.fileHandlers.push({
+        pluginId: 'ghost', type: 'file-handler', label: 'G', entryUrl: '',
+      });
 
-    await extensionStore.loadFromPlugins();
+      await extensionStore.loadFromPlugins();
 
-    expect(extensionStore.panels.map(p => p.pluginId)).toEqual(['ai-talk']);
-    expect(extensionStore.fileHandlers).toEqual([]);
-  });
-
-  it('resets to built-ins only when listPlugins throws (caught by catch block)', async () => {
-    (commands.listPlugins as any).mockRejectedValue(new Error('crash'));
-    await extensionStore.loadFromPlugins();
-    expect(extensionStore.panels.map(p => p.pluginId)).toEqual(['ai-talk']);
-    expect(extensionStore.fileHandlers).toEqual([]);
+      expect.soft(extensionStore.panels.map(p => p.pluginId), label).toEqual(['ai-talk']);
+      expect.soft(extensionStore.fileHandlers, label).toEqual([]);
+    }
   });
 
   it('merges discovered panel + file-handler plugins on top of built-ins', async () => {

@@ -46,15 +46,15 @@ describe('[contract] filterSyncRows / sortSyncRows', () => {
     expect(filterSyncRows(rows, 'all')).toHaveLength(5);
   });
 
-  it('sorts by name like the sidebar: numbered names first, 第二章 before 第十章', () => {
-    expect(sortSyncRows(rows, 'name').map((row) => row.name)).toEqual(['Untitled (b000)', '第二章', '第十章', '待上传', '本地稿']);
-  });
-
-  it('sorts by last modified with unknown times last', () => {
-    expect(sortSyncRows(rows, 'modified').map((row) => row.name)).toEqual(['Untitled (b000)', '本地稿', '第十章', '待上传', '第二章']);
-  });
-
-  it('groups by status: synced, local only, remote only', () => {
-    expect(sortSyncRows(rows, 'status').map((row) => row.status)).toEqual(['synced', 'synced', 'local', 'remote', 'remote']);
+  it('sorts by name like the sidebar, by last modified, or grouped by status', () => {
+    // name: numbered names first, 第二章 before 第十章
+    expect.soft(sortSyncRows(rows, 'name').map((row) => row.name), 'name')
+      .toEqual(['Untitled (b000)', '第二章', '第十章', '待上传', '本地稿']);
+    // modified: unknown times last
+    expect.soft(sortSyncRows(rows, 'modified').map((row) => row.name), 'modified')
+      .toEqual(['Untitled (b000)', '本地稿', '第十章', '待上传', '第二章']);
+    // status: synced, local only, remote only
+    expect.soft(sortSyncRows(rows, 'status').map((row) => row.status), 'status')
+      .toEqual(['synced', 'synced', 'local', 'remote', 'remote']);
   });
 });

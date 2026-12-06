@@ -166,7 +166,8 @@ describe('[contract] settingsStore.load', () => {
     expect(settingsStore.isProjectScoped).toBe(false);
   });
 
-  it('falls back to defaults + logs error when IPC returns error', async () => {
+  it('falls back to defaults when IPC returns an error (logged) or throws (running outside Tauri)', async () => {
+    // IPC error result: logs, and a project dir keeps the project scope
     (commands.getEffectiveSettings as any).mockResolvedValue({
       status: 'error',
       error: 'no file',
@@ -179,9 +180,9 @@ describe('[contract] settingsStore.load', () => {
     expect(settingsStore.effective.is_project_scoped).toBe(true);
     expect(spy).toHaveBeenCalled();
     spy.mockRestore();
-  });
 
-  it('falls back to defaults when IPC throws (running outside Tauri)', async () => {
+    // IPC throws with no project open
+    resetStore();
     (commands.getEffectiveSettings as any).mockRejectedValue(new Error('invoke unavailable'));
 
     await settingsStore.load(null);
@@ -311,47 +312,25 @@ describe('[contract] settingsStore.load — migration from localStorage', () => 
 describe('[contract] settingsStore.writeView', () => {
   beforeEach(resetStore);
 
-  it('routes to writeGlobalSettings when no project is open', async () => {
-    (commands.writeGlobalSettings as any).mockResolvedValue({ status: 'ok', data: null });
+  it('routes to writeGlobalSettings with the full view config when no project is open', async () => {
+    const rows: Array<[string, Record<string, unknown>, Record<string, unknown>]> = [
+      ['sort mode', { sort_mode: 'name-asc' },
+        { sort_mode: 'name-asc', show_hidden_files: false, wrap_file_names: false, sidebar_font_size: 14 }],
+      ['sidebar filename wrapping', { wrap_file_names: true },
+        { sort_mode: 'numeric-asc', show_hidden_files: false, wrap_file_names: true, sidebar_font_size: 14 }],
+      ['sidebar font size', { sidebar_font_size: 16 },
+        { sort_mode: 'numeric-asc', show_hidden_files: false, wrap_file_names: false, sidebar_font_size: 16 }],
+    ];
+    for (const [label, patch, view] of rows) {
+      resetStore();
+      (commands.writeGlobalSettings as any).mockResolvedValue({ status: 'ok', data: null });
 
-    await settingsStore.writeView({ sort_mode: 'name-asc' });
+      await settingsStore.writeView(patch as any);
 
-    expect(commands.writeGlobalSettings).toHaveBeenCalledWith(
-      { sort_mode: 'name-asc', show_hidden_files: false, wrap_file_names: false, sidebar_font_size: 14 },
-      null,
-      null,
-      null,
-    );
-    expect(commands.writeProjectSettings).not.toHaveBeenCalled();
-    expect(settingsStore.effective.view.sort_mode).toBe('name-asc');
-  });
-
-  it('persists sidebar filename wrapping with the rest of the view config', async () => {
-    (commands.writeGlobalSettings as any).mockResolvedValue({ status: 'ok', data: null });
-
-    await settingsStore.writeView({ wrap_file_names: true });
-
-    expect(commands.writeGlobalSettings).toHaveBeenCalledWith(
-      { sort_mode: 'numeric-asc', show_hidden_files: false, wrap_file_names: true, sidebar_font_size: 14 },
-      null,
-      null,
-      null,
-    );
-    expect(settingsStore.effective.view.wrap_file_names).toBe(true);
-  });
-
-  it('persists sidebar font size with the rest of the view config', async () => {
-    (commands.writeGlobalSettings as any).mockResolvedValue({ status: 'ok', data: null });
-
-    await settingsStore.writeView({ sidebar_font_size: 16 } as any);
-
-    expect(commands.writeGlobalSettings).toHaveBeenCalledWith(
-      { sort_mode: 'numeric-asc', show_hidden_files: false, wrap_file_names: false, sidebar_font_size: 16 },
-      null,
-      null,
-      null,
-    );
-    expect((settingsStore.effective.view as any).sidebar_font_size).toBe(16);
+      expect.soft(commands.writeGlobalSettings, label).toHaveBeenCalledWith(view, null, null, null);
+      expect.soft(commands.writeProjectSettings, label).not.toHaveBeenCalled();
+      expect.soft(settingsStore.effective.view, label).toMatchObject(patch);
+    }
   });
 
   it('routes synced view fields to writeDirectoryView when a Novelist project is open', async () => {

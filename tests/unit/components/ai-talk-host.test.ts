@@ -107,15 +107,13 @@ describe('[contract] replaceEditorRange', () => {
     expect(tabsState.updateContent).toHaveBeenCalledWith('t1', 'hello svelte');
   });
 
-  it('no-ops when there is no active tab', () => {
+  it('no-ops without an active tab or when the active tab has no editor view yet', () => {
     replaceEditorRange(0, 0, 'x');
-    expect(tabsState.updateContent).not.toHaveBeenCalled();
-  });
+    expect.soft(tabsState.updateContent, 'no active tab').not.toHaveBeenCalled();
 
-  it('no-ops when the active tab has no editor view yet', () => {
     tabsState.activeTab = { id: 't3', filePath: null, content: '', cursorPosition: 0 };
     replaceEditorRange(0, 0, 'x');
-    expect(tabsState.updateContent).not.toHaveBeenCalled();
+    expect.soft(tabsState.updateContent, 'no editor view').not.toHaveBeenCalled();
   });
 });
 
@@ -199,55 +197,31 @@ describe('[contract] startAiStream / cancelAiStream', () => {
 });
 
 describe('[contract] aiStream async generator', () => {
-  it('yields payloads in order and stops after `done`', async () => {
-    let captured: ((e: { payload: unknown }) => void) | null = null;
-    const unlisten = vi.fn();
-    listen.mockImplementation(async (_ch: string, cb: any) => { captured = cb; return unlisten; });
+  it('yields payloads in order and stops after a terminal `done` or `error`', async () => {
+    for (const [streamId, events] of [
+      // two chunks then done
+      ['s1', [{ kind: 'chunk', data: 'Hello' }, { kind: 'chunk', data: 'World' }, { kind: 'done' }]],
+      ['s2', [{ kind: 'error', message: 'boom' }]],
+    ] as const) {
+      let captured: ((e: { payload: unknown }) => void) | null = null;
+      const unlisten = vi.fn();
+      listen.mockReset().mockImplementation(async (_ch: string, cb: any) => { captured = cb; return unlisten; });
 
-    const iter = aiStream('s1');
-    const collected: unknown[] = [];
+      const iter = aiStream(streamId);
+      const collected: unknown[] = [];
+      const pump = (async () => {
+        for await (const ev of iter) collected.push(ev);
+      })();
 
-    // Emit two chunks then done.
-    const pump = (async () => {
-      for await (const ev of iter) {
-        collected.push(ev);
-      }
-    })();
+      // Wait for the listen() subscription to be installed.
+      await new Promise((r) => setTimeout(r, 0));
+      for (const payload of events) captured!({ payload });
+      await pump;
 
-    // Wait for the listen() subscription to be installed.
-    await new Promise((r) => setTimeout(r, 0));
-    captured!({ payload: { kind: 'chunk', data: 'Hello' } });
-    captured!({ payload: { kind: 'chunk', data: 'World' } });
-    captured!({ payload: { kind: 'done' } });
-
-    await pump;
-
-    expect(listen).toHaveBeenCalledWith('ai-stream://s1', expect.any(Function));
-    expect(collected).toEqual([
-      { kind: 'chunk', data: 'Hello' },
-      { kind: 'chunk', data: 'World' },
-      { kind: 'done' },
-    ]);
-    expect(unlisten).toHaveBeenCalledTimes(1);
-  });
-
-  it('stops after `error` too', async () => {
-    let captured: ((e: { payload: unknown }) => void) | null = null;
-    const unlisten = vi.fn();
-    listen.mockImplementation(async (_ch: string, cb: any) => { captured = cb; return unlisten; });
-
-    const iter = aiStream('s2');
-    const collected: unknown[] = [];
-    const pump = (async () => {
-      for await (const ev of iter) collected.push(ev);
-    })();
-
-    await new Promise((r) => setTimeout(r, 0));
-    captured!({ payload: { kind: 'error', message: 'boom' } });
-    await pump;
-
-    expect(collected).toEqual([{ kind: 'error', message: 'boom' }]);
-    expect(unlisten).toHaveBeenCalled();
+      expect.soft(listen, streamId).toHaveBeenCalledWith(`ai-stream://${streamId}`, expect.any(Function));
+      expect.soft(collected, streamId).toEqual(events);
+      expect.soft(unlisten, streamId).toHaveBeenCalledTimes(1);
+    }
   });
 
   it('ends on abort without a terminal event and releases the listener', async () => {

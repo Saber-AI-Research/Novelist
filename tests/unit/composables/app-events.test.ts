@@ -214,10 +214,10 @@ function deferred<T>() {
 }
 
 describe('[contract] wireAppEvents — listener setup', () => {
-  it('subscribes to the expected events', async () => {
+  it('subscribes to the expected events, the window drag-drop handler, and the routing bid listener', async () => {
     await wire();
     const names = hoisted.listen.mock.calls.map((c: any) => c[0]).sort();
-    expect(names).toEqual([
+    expect.soft(names, 'listen() event names').toEqual([
       'cli-open',
       'directory-changed',
       'file-changed',
@@ -226,17 +226,11 @@ describe('[contract] wireAppEvents — listener setup', () => {
       'open-file-deliver',
       'recent-projects-updated',
     ]);
-  });
-
-  it('registers a drag-drop handler on the current window', async () => {
-    await wire();
-    expect(hoisted.getCurrentWindow).toHaveBeenCalled();
-    expect(hoisted.dragDropHandlers.length).toBe(1);
-  });
-
-  it('wires the cross-window file routing bid listener', async () => {
-    await wire();
-    expect(hoisted.wireFileRoutingBids).toHaveBeenCalled();
+    // drag-drop handler on the current window
+    expect.soft(hoisted.getCurrentWindow, 'drag-drop').toHaveBeenCalled();
+    expect.soft(hoisted.dragDropHandlers.length, 'drag-drop').toBe(1);
+    // cross-window file routing bid listener
+    expect.soft(hoisted.wireFileRoutingBids, 'routing bids').toHaveBeenCalled();
   });
 
   it('returns a teardown that unlistens + removes the goto-line listener', async () => {
@@ -308,27 +302,21 @@ describe('[contract] pending-files drain', () => {
 });
 
 describe('[contract] open-file event → cross-window routing', () => {
-  it('forwards macOS Finder Open-With events to the router', async () => {
-    await wire();
-    await hoisted.listeners.get('open-file')!({ payload: { path: '/tmp/x.md', target_label: 'main' } });
-    expect(hoisted.routeSingleFileOpen).toHaveBeenCalledWith('/tmp/x.md');
-    expect(hoisted.tabsState.openTab).not.toHaveBeenCalled();
-  });
-
   // On Windows `emit_to` broadcasts to every webview; only the stamped window
   // may start a routing round, or every window routes the same file.
-  it('ignores open-file events addressed to a different window', async () => {
+  it('forwards Finder Open-With events addressed to this window (or unstamped) to the router', async () => {
     await wire(); // mock current window label is 'main'
-    await hoisted.listeners.get('open-file')!({
-      payload: { path: '/tmp/x.md', target_label: 'novelist-7' },
-    });
-    expect(hoisted.routeSingleFileOpen).not.toHaveBeenCalled();
-  });
-
-  it('still routes legacy payloads without target_label', async () => {
-    await wire();
-    await hoisted.listeners.get('open-file')!({ payload: { path: '/tmp/x.md' } });
-    expect(hoisted.routeSingleFileOpen).toHaveBeenCalledWith('/tmp/x.md');
+    for (const [label, payload, routes] of [
+      ['macOS Finder Open-With for this window', { path: '/tmp/x.md', target_label: 'main' }, true],
+      ['addressed to a different window', { path: '/tmp/x.md', target_label: 'novelist-7' }, false],
+      ['legacy payload without target_label', { path: '/tmp/x.md' }, true],
+    ] as const) {
+      hoisted.routeSingleFileOpen.mockClear();
+      await hoisted.listeners.get('open-file')!({ payload });
+      if (routes) expect.soft(hoisted.routeSingleFileOpen, label).toHaveBeenCalledWith('/tmp/x.md');
+      else expect.soft(hoisted.routeSingleFileOpen, label).not.toHaveBeenCalled();
+      expect.soft(hoisted.tabsState.openTab, label).not.toHaveBeenCalled();
+    }
   });
 });
 
@@ -340,37 +328,43 @@ describe('[contract] cli-open event → coordinator filtering', () => {
     ...(target_label === undefined ? {} : { target_label }),
   });
 
-  it('runs the routing round when addressed to this window', async () => {
-    await wire();
-    await hoisted.listeners.get('cli-open')!({ payload: cliPayload('main') });
-    expect(hoisted.routeSingleFileOpen).toHaveBeenCalledWith('/a.md', null, null, false);
-  });
-
   // The v0.2.8 Windows bug: `emit_to` broadcasts, every window ran its own
   // routing round, and one CLI invocation opened the file in every window.
-  it('ignores cli-open addressed to a different window', async () => {
+  it('runs the routing round only when addressed to this window (or unstamped)', async () => {
     await wire(); // mock current window label is 'main'
-    await hoisted.listeners.get('cli-open')!({ payload: cliPayload('novelist-7') });
-    expect(hoisted.routeSingleFileOpen).not.toHaveBeenCalled();
-  });
-
-  it('still handles legacy payloads without target_label', async () => {
-    await wire();
-    await hoisted.listeners.get('cli-open')!({ payload: cliPayload(undefined) });
-    expect(hoisted.routeSingleFileOpen).toHaveBeenCalledWith('/a.md', null, null, false);
+    for (const [targetLabel, routes] of [['main', true], ['novelist-7', false], [undefined, true]] as const) {
+      hoisted.routeSingleFileOpen.mockClear();
+      await hoisted.listeners.get('cli-open')!({ payload: cliPayload(targetLabel) });
+      const label = `target_label=${targetLabel}`;
+      if (routes) expect.soft(hoisted.routeSingleFileOpen, label).toHaveBeenCalledWith('/a.md', null, null, false);
+      else expect.soft(hoisted.routeSingleFileOpen, label).not.toHaveBeenCalled();
+    }
   });
 });
 
 describe('[contract] open-file-deliver event (router→winner)', () => {
-  it('opens markdown files locally', async () => {
+  // On Windows `emit_to` broadcasts to every webview; the target_label guard
+  // keeps the file from opening in windows it was not addressed to.
+  it('opens markdown files locally when delivery is addressed to this window (or unstamped)', async () => {
     hoisted.readFile.mockResolvedValue({ status: 'ok', data: 'body' });
-    await wire();
-    await hoisted.listeners.get('open-file-deliver')!({
-      payload: { path: '/proj/story.md', line: null, col: null },
-    });
-    expect(hoisted.readFile).toHaveBeenCalledWith('/proj/story.md');
-    expect(hoisted.tabsState.openTab).toHaveBeenCalledWith('/proj/story.md', 'body');
-    expect(hoisted.registerOpenFile).toHaveBeenCalledWith('/proj/story.md');
+    await wire(); // mock current window label is 'main'
+    for (const [targetLabel, opens] of [[undefined, true], ['main', true], ['novelist-99', false]] as const) {
+      hoisted.readFile.mockClear();
+      hoisted.tabsState.openTab.mockClear();
+      hoisted.registerOpenFile.mockClear();
+      await hoisted.listeners.get('open-file-deliver')!({
+        payload: { path: '/proj/story.md', line: null, col: null, ...(targetLabel ? { target_label: targetLabel } : {}) },
+      });
+      const label = `target_label=${targetLabel}`;
+      if (opens) {
+        expect.soft(hoisted.readFile, label).toHaveBeenCalledWith('/proj/story.md');
+        expect.soft(hoisted.tabsState.openTab, label).toHaveBeenCalledWith('/proj/story.md', 'body');
+        expect.soft(hoisted.registerOpenFile, label).toHaveBeenCalledWith('/proj/story.md');
+      } else {
+        expect.soft(hoisted.readFile, label).not.toHaveBeenCalled();
+        expect.soft(hoisted.tabsState.openTab, label).not.toHaveBeenCalled();
+      }
+    }
   });
 
   it('skips non-text extensions', async () => {
@@ -382,25 +376,24 @@ describe('[contract] open-file-deliver event (router→winner)', () => {
     expect(hoisted.tabsState.openTab).not.toHaveBeenCalled();
   });
 
-  it('enters single-file mode + hides sidebar when no project is open', async () => {
+  it('enters single-file mode + hides sidebar only when no project is open', async () => {
     hoisted.readFile.mockResolvedValue({ status: 'ok', data: 'x' });
-    hoisted.projectState.isOpen = false;
     await wire();
-    await hoisted.listeners.get('open-file-deliver')!({
-      payload: { path: '/tmp/x.md', line: null, col: null },
-    });
-    expect(hoisted.projectState.enterSingleFileMode).toHaveBeenCalled();
-    expect(hoisted.uiState.sidebarVisible).toBe(false);
-  });
-
-  it('does NOT enter single-file mode when a project is already open', async () => {
-    hoisted.readFile.mockResolvedValue({ status: 'ok', data: 'x' });
-    hoisted.projectState.isOpen = true;
-    await wire();
-    await hoisted.listeners.get('open-file-deliver')!({
-      payload: { path: '/tmp/x.md', line: null, col: null },
-    });
-    expect(hoisted.projectState.enterSingleFileMode).not.toHaveBeenCalled();
+    for (const isOpen of [false, true]) {
+      hoisted.projectState.isOpen = isOpen;
+      hoisted.projectState.enterSingleFileMode.mockClear();
+      hoisted.uiState.sidebarVisible = true;
+      await hoisted.listeners.get('open-file-deliver')!({
+        payload: { path: '/tmp/x.md', line: null, col: null },
+      });
+      const label = `project open=${isOpen}`;
+      if (isOpen) {
+        expect.soft(hoisted.projectState.enterSingleFileMode, label).not.toHaveBeenCalled();
+      } else {
+        expect.soft(hoisted.projectState.enterSingleFileMode, label).toHaveBeenCalled();
+        expect.soft(hoisted.uiState.sidebarVisible, label).toBe(false);
+      }
+    }
   });
 
   it('does not openTab when readFile errors', async () => {
@@ -410,27 +403,6 @@ describe('[contract] open-file-deliver event (router→winner)', () => {
       payload: { path: '/tmp/x.md', line: null, col: null },
     });
     expect(hoisted.tabsState.openTab).not.toHaveBeenCalled();
-  });
-
-  // On Windows `emit_to` broadcasts to every webview; the target_label guard
-  // keeps the file from opening in windows it was not addressed to.
-  it('ignores delivery addressed to a different window', async () => {
-    hoisted.readFile.mockResolvedValue({ status: 'ok', data: 'body' });
-    await wire(); // mock current window label is 'main'
-    await hoisted.listeners.get('open-file-deliver')!({
-      payload: { path: '/proj/story.md', line: null, col: null, target_label: 'novelist-99' },
-    });
-    expect(hoisted.readFile).not.toHaveBeenCalled();
-    expect(hoisted.tabsState.openTab).not.toHaveBeenCalled();
-  });
-
-  it('opens when delivery is addressed to this window', async () => {
-    hoisted.readFile.mockResolvedValue({ status: 'ok', data: 'body' });
-    await wire();
-    await hoisted.listeners.get('open-file-deliver')!({
-      payload: { path: '/proj/story.md', line: null, col: null, target_label: 'main' },
-    });
-    expect(hoisted.tabsState.openTab).toHaveBeenCalledWith('/proj/story.md', 'body');
   });
 });
 
@@ -854,34 +826,22 @@ describe('[contract] file-changed event', () => {
     expect(ctx.onConflict).toHaveBeenCalledWith('/proj/flaky.md');
   });
 
-  it('refreshes the parent folder regardless of whether a tab is open', async () => {
+  it('refreshes the parent folder (POSIX or Windows) even with no open tab, and skips paths without a directory', async () => {
     vi.useFakeTimers();
     hoisted.tabsState.findByPath.mockReturnValue(null);
     await wire();
-    await hoisted.listeners.get('file-changed')!({ payload: { path: '/proj/sub/x.md' } });
-    await vi.advanceTimersByTimeAsync(1_050);
-    await flushPromisesOnly();
-    expect(hoisted.projectState.refreshFolder).toHaveBeenCalledWith('/proj/sub');
-  });
-
-  it('refreshes Windows parent folders', async () => {
-    vi.useFakeTimers();
-    hoisted.tabsState.findByPath.mockReturnValue(null);
-    await wire();
-    await hoisted.listeners.get('file-changed')!({ payload: { path: 'C:\\proj\\sub\\x.md' } });
-    await vi.advanceTimersByTimeAsync(1_050);
-    await flushPromisesOnly();
-    expect(hoisted.projectState.refreshFolder).toHaveBeenCalledWith('C:\\proj\\sub');
-  });
-
-  it('does not refresh when the path has no directory component', async () => {
-    vi.useFakeTimers();
-    hoisted.tabsState.findByPath.mockReturnValue(null);
-    await wire();
-    await hoisted.listeners.get('file-changed')!({ payload: { path: 'loose.md' } });
-    await vi.advanceTimersByTimeAsync(1_050);
-    await flushPromisesOnly();
-    expect(hoisted.projectState.refreshFolder).not.toHaveBeenCalled();
+    for (const [path, parent] of [
+      ['/proj/sub/x.md', '/proj/sub'],
+      ['C:\\proj\\sub\\x.md', 'C:\\proj\\sub'],
+      ['loose.md', null],
+    ] as const) {
+      hoisted.projectState.refreshFolder.mockClear();
+      await hoisted.listeners.get('file-changed')!({ payload: { path } });
+      await vi.advanceTimersByTimeAsync(1_050);
+      await flushPromisesOnly();
+      if (parent) expect.soft(hoisted.projectState.refreshFolder, path).toHaveBeenCalledWith(parent);
+      else expect.soft(hoisted.projectState.refreshFolder, path).not.toHaveBeenCalled();
+    }
   });
 });
 
@@ -931,33 +891,26 @@ describe('[contract] recent-projects-updated event', () => {
 });
 
 describe('[contract] drag-drop', () => {
-  it('forwards each dropped path to the cross-window router', async () => {
-    await wire();
-    const handler = hoisted.dragDropHandlers[0];
-    await handler({ payload: { type: 'drop', paths: ['/a.md', '/b.md'] } });
-    expect(hoisted.routeSingleFileOpen).toHaveBeenCalledTimes(2);
-    expect(hoisted.routeSingleFileOpen).toHaveBeenNthCalledWith(1, '/a.md');
-    expect(hoisted.routeSingleFileOpen).toHaveBeenNthCalledWith(2, '/b.md');
-  });
-
-  it('ignores non-drop events (hover/leave)', async () => {
+  it('forwards each dropped path to the cross-window router and ignores non-drop events (hover/leave)', async () => {
     await wire();
     const handler = hoisted.dragDropHandlers[0];
     await handler({ payload: { type: 'enter', paths: ['/a.md'] } });
-    expect(hoisted.routeSingleFileOpen).not.toHaveBeenCalled();
+    expect.soft(hoisted.routeSingleFileOpen, 'enter').not.toHaveBeenCalled();
+
+    await handler({ payload: { type: 'drop', paths: ['/a.md', '/b.md'] } });
+    expect.soft(hoisted.routeSingleFileOpen, 'drop').toHaveBeenCalledTimes(2);
+    expect.soft(hoisted.routeSingleFileOpen, 'drop').toHaveBeenNthCalledWith(1, '/a.md');
+    expect.soft(hoisted.routeSingleFileOpen, 'drop').toHaveBeenNthCalledWith(2, '/b.md');
   });
 });
 
 describe('[contract] novelist-goto-line CustomEvent', () => {
-  it('forwards the detail.line into ctx.onGotoLine', async () => {
-    const { ctx } = await wire();
-    window.dispatchEvent(new CustomEvent('novelist-goto-line', { detail: { line: 42 } }));
-    expect(ctx.onGotoLine).toHaveBeenCalledWith(42);
-  });
-
-  it('ignores events with no detail.line', async () => {
+  it('forwards detail.line into ctx.onGotoLine and ignores events without one', async () => {
     const { ctx } = await wire();
     window.dispatchEvent(new CustomEvent('novelist-goto-line', { detail: {} }));
-    expect(ctx.onGotoLine).not.toHaveBeenCalled();
+    expect.soft(ctx.onGotoLine, 'no detail.line').not.toHaveBeenCalled();
+
+    window.dispatchEvent(new CustomEvent('novelist-goto-line', { detail: { line: 42 } }));
+    expect.soft(ctx.onGotoLine, 'line 42').toHaveBeenCalledWith(42);
   });
 });

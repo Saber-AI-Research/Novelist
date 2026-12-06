@@ -349,24 +349,23 @@ describe('[contract] tabsStore.moveTabToPane', () => {
     expect(tabsStore.getPaneActiveTabId('pane-2')).toBe(bId);
   });
 
-  it('no-op when the target pane does not exist', () => {
+  it('is a no-op for a missing target pane, the source pane, or an unknown tab id', () => {
+    // target pane does not exist
     tabsStore.openTab('/a.md', '');
-    const id = tabsStore.activeTabId!;
-    tabsStore.moveTabToPane(id, 'pane-ghost');
-    expect(tabsStore.tabs).toHaveLength(1);
-  });
+    tabsStore.moveTabToPane(tabsStore.activeTabId!, 'pane-ghost');
+    expect.soft(tabsStore.tabs, 'missing target pane').toHaveLength(1);
 
-  it('no-op when the target pane is the source pane', () => {
+    // target pane is the source pane
+    tabsStore.closeAll();
     tabsStore.openTab('/a.md', '');
-    const id = tabsStore.activeTabId!;
-    tabsStore.moveTabToPane(id, 'pane-1');
-    expect(tabsStore.getPaneTabs('pane-1')).toHaveLength(1);
-  });
+    tabsStore.moveTabToPane(tabsStore.activeTabId!, 'pane-1');
+    expect.soft(tabsStore.getPaneTabs('pane-1'), 'source pane').toHaveLength(1);
 
-  it('no-op when the tab id is unknown', () => {
+    // unknown tab id
+    tabsStore.closeAll();
     tabsStore.toggleSplit();
-    expect(() => tabsStore.moveTabToPane('ghost', 'pane-2')).not.toThrow();
-    expect(tabsStore.getPaneTabs('pane-2')).toHaveLength(0);
+    expect.soft(() => tabsStore.moveTabToPane('ghost', 'pane-2'), 'unknown tab id').not.toThrow();
+    expect.soft(tabsStore.getPaneTabs('pane-2'), 'unknown tab id').toHaveLength(0);
   });
 });
 

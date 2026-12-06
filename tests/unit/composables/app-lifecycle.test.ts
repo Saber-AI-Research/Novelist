@@ -123,34 +123,28 @@ describe('[contract] useAppLifecycle — sync timer', () => {
     teardown();
   });
 
-  it('starts a timer when sync config is enabled', async () => {
+  it('starts a timer when sync config is enabled (including legacy interval_minutes = 0) and skips it when disabled', async () => {
     projectState.dirPath = '/proj';
-    hoisted.invoke.mockImplementation(async (cmd: string) => {
-      if (cmd === 'get_sync_config') return { enabled: true, interval_minutes: 5 };
-      return undefined;
-    });
-    const teardown = useAppLifecycle(ctx());
-    await flushListeners();
-    expect(hoisted.invoke).toHaveBeenCalledWith('get_sync_config', { projectDir: '/proj' });
-    // Advance time past the first interval and expect a sync_now invoke.
-    hoisted.invoke.mockClear();
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(hoisted.invoke).toHaveBeenCalledWith('sync_now', { projectDir: '/proj' });
-    teardown();
-  });
-
-  it('skips the timer when config.enabled is false', async () => {
-    projectState.dirPath = '/proj';
-    hoisted.invoke.mockImplementation(async (cmd: string) => {
-      if (cmd === 'get_sync_config') return { enabled: false, interval_minutes: 5 };
-      return undefined;
-    });
-    const teardown = useAppLifecycle(ctx());
-    await flushListeners();
-    hoisted.invoke.mockClear();
-    await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
-    expect(hoisted.invoke).not.toHaveBeenCalledWith('sync_now', expect.anything());
-    teardown();
+    for (const [label, config, advanceMs, syncs] of [
+      ['enabled', { enabled: true, interval_minutes: 5 }, 1_000, true],
+      ['legacy config storing interval_minutes = 0 keeps syncing', { enabled: true, interval_minutes: 0 }, 1_000, true],
+      ['config.enabled is false', { enabled: false, interval_minutes: 5 }, 10 * 60 * 1000, false],
+    ] as const) {
+      hoisted.invoke.mockReset();
+      hoisted.invoke.mockImplementation(async (cmd: string) => {
+        if (cmd === 'get_sync_config') return config;
+        return undefined;
+      });
+      const teardown = useAppLifecycle(ctx());
+      await flushListeners();
+      expect.soft(hoisted.invoke, label).toHaveBeenCalledWith('get_sync_config', { projectDir: '/proj' });
+      // Advance time past the first interval and expect a sync_now invoke.
+      hoisted.invoke.mockClear();
+      await vi.advanceTimersByTimeAsync(advanceMs);
+      if (syncs) expect.soft(hoisted.invoke, label).toHaveBeenCalledWith('sync_now', { projectDir: '/proj' });
+      else expect.soft(hoisted.invoke, label).not.toHaveBeenCalledWith('sync_now', expect.anything());
+      teardown();
+    }
   });
 
   it('does not queue background scans while the manual sync action owns this project', async () => {
@@ -238,20 +232,6 @@ describe('[contract] useAppLifecycle — sync timer', () => {
     await vi.advanceTimersByTimeAsync(60 * 1000); // second tick still fires
     expect(errorSpy).toHaveBeenCalled();
     errorSpy.mockRestore();
-    teardown();
-  });
-
-  it('keeps syncing when a legacy config stores interval_minutes = 0', async () => {
-    projectState.dirPath = '/proj';
-    hoisted.invoke.mockImplementation(async (cmd: string) => {
-      if (cmd === 'get_sync_config') return { enabled: true, interval_minutes: 0 };
-      return undefined;
-    });
-    const teardown = useAppLifecycle(ctx());
-    await flushListeners();
-    hoisted.invoke.mockClear();
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(hoisted.invoke).toHaveBeenCalledWith('sync_now', { projectDir: '/proj' });
     teardown();
   });
 
@@ -607,18 +587,30 @@ describe('[contract] useAppLifecycle — onCloseRequested', () => {
     teardown();
   });
 
-  it('prompts to save and destroys when all dirty tabs save successfully', async () => {
-    hoisted.tabsState.dirtyTabs = [{ id: 't1', fileName: 'a.md' }];
-    hoisted.confirmUnsaved.mockResolvedValue('save');
-    const teardown = useAppLifecycle(ctx());
-    await flushListeners();
-    const preventDefault = vi.fn();
-    await hoisted.getCloseHandler()!({ preventDefault });
-    expect(preventDefault).toHaveBeenCalled();
-    expect(hoisted.confirmUnsaved).toHaveBeenCalled();
-    expect(hoisted.tabsState.saveAllDirty).toHaveBeenCalled();
-    expect(hoisted.destroy).toHaveBeenCalled();
-    teardown();
+  it('prompts for dirty tabs: save → save + destroy, "dont save" → destroy only, cancel → neither', async () => {
+    for (const [choice, saves, destroys] of [
+      ['save', true, true],
+      ['discard', false, true],
+      ['cancel', false, false],
+    ] as const) {
+      hoisted.resetCloseHandler();
+      hoisted.confirmUnsaved.mockReset();
+      hoisted.destroy.mockReset();
+      hoisted.tabsState.saveAllDirty.mockClear();
+      hoisted.tabsState.markSaved.mockClear();
+      hoisted.tabsState.dirtyTabs = [{ id: 't1', fileName: 'a.md' }];
+      hoisted.confirmUnsaved.mockResolvedValue(choice);
+      const teardown = useAppLifecycle(ctx());
+      await flushListeners();
+      const preventDefault = vi.fn();
+      await hoisted.getCloseHandler()!({ preventDefault });
+      expect.soft(preventDefault, choice).toHaveBeenCalled();
+      expect.soft(hoisted.confirmUnsaved, choice).toHaveBeenCalled();
+      expect.soft(hoisted.tabsState.saveAllDirty.mock.calls.length > 0, `${choice}: saveAllDirty`).toBe(saves);
+      expect.soft(hoisted.destroy.mock.calls.length > 0, `${choice}: destroy`).toBe(destroys);
+      if (choice === 'cancel') expect.soft(hoisted.tabsState.markSaved, choice).not.toHaveBeenCalled();
+      teardown();
+    }
   });
 
   it('keeps the window open when saveAllDirty reports a save failure', async () => {
@@ -631,32 +623,6 @@ describe('[contract] useAppLifecycle — onCloseRequested', () => {
     await hoisted.getCloseHandler()!({ preventDefault });
     expect(preventDefault).toHaveBeenCalled();
     expect(hoisted.tabsState.saveAllDirty).toHaveBeenCalled();
-    expect(hoisted.destroy).not.toHaveBeenCalled();
-    teardown();
-  });
-
-  it('skips saveAllDirty but still destroys when user says "dont save"', async () => {
-    hoisted.tabsState.dirtyTabs = [{ id: 't1', fileName: 'a.md' }];
-    hoisted.confirmUnsaved.mockResolvedValue('discard');
-    const teardown = useAppLifecycle(ctx());
-    await flushListeners();
-    await hoisted.getCloseHandler()!({ preventDefault: vi.fn() });
-    expect(hoisted.tabsState.saveAllDirty).not.toHaveBeenCalled();
-    expect(hoisted.destroy).toHaveBeenCalled();
-    teardown();
-  });
-
-  it('does NOT destroy and does NOT save when user cancels', async () => {
-    hoisted.tabsState.dirtyTabs = [{ id: 't1', fileName: 'a.md' }];
-    hoisted.confirmUnsaved.mockResolvedValue('cancel');
-    const teardown = useAppLifecycle(ctx());
-    await flushListeners();
-    const preventDefault = vi.fn();
-    await hoisted.getCloseHandler()!({ preventDefault });
-    expect(preventDefault).toHaveBeenCalled();
-    expect(hoisted.confirmUnsaved).toHaveBeenCalled();
-    expect(hoisted.tabsState.saveAllDirty).not.toHaveBeenCalled();
-    expect(hoisted.tabsState.markSaved).not.toHaveBeenCalled();
     expect(hoisted.destroy).not.toHaveBeenCalled();
     teardown();
   });
@@ -690,25 +656,20 @@ describe('[contract] useAppLifecycle — onCloseRequested', () => {
 });
 
 describe('[contract] useAppLifecycle — beforeunload', () => {
-  it('fires sync_now when a project is open', async () => {
-    projectState.dirPath = '/proj';
-    const teardown = useAppLifecycle(ctx());
-    await flushListeners();
-    hoisted.invoke.mockClear();
-    hoisted.invoke.mockResolvedValue(undefined);
-    window.dispatchEvent(new Event('beforeunload'));
-    expect(hoisted.invoke).toHaveBeenCalledWith('sync_now', { projectDir: '/proj' });
-    teardown();
-  });
-
-  it('does nothing when no project is open', async () => {
-    projectState.dirPath = null;
-    const teardown = useAppLifecycle(ctx());
-    await flushListeners();
-    hoisted.invoke.mockClear();
-    window.dispatchEvent(new Event('beforeunload'));
-    expect(hoisted.invoke).not.toHaveBeenCalled();
-    teardown();
+  it('fires sync_now only when a project is open', async () => {
+    for (const dirPath of ['/proj', null]) {
+      hoisted.invoke.mockReset();
+      projectState.dirPath = dirPath;
+      const teardown = useAppLifecycle(ctx());
+      await flushListeners();
+      hoisted.invoke.mockClear();
+      hoisted.invoke.mockResolvedValue(undefined);
+      window.dispatchEvent(new Event('beforeunload'));
+      const label = `dirPath=${dirPath}`;
+      if (dirPath) expect.soft(hoisted.invoke, label).toHaveBeenCalledWith('sync_now', { projectDir: dirPath });
+      else expect.soft(hoisted.invoke, label).not.toHaveBeenCalled();
+      teardown();
+    }
   });
 });
 

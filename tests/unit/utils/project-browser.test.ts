@@ -61,16 +61,17 @@ describe('[contract] filterByName', () => {
     { name: '战略级天使', folderName: null },
   ];
 
-  it('is case/width-insensitive, matches CJK substrings and folder names', () => {
-    expect(filterByName(items, '春事').map((i) => i.name)).toEqual(['燕归春事晚']);
-    expect(filterByName(items, 'BOOK two').map((i) => i.name)).toEqual(['Ｂｏｏｋ Two']);
-    expect(filterByName(items, 'YAN').map((i) => i.name)).toEqual(['燕归春事晚']);
-    expect(filterByName(items, '天使 战略').map((i) => i.name)).toEqual(['战略级天使']);
-  });
-
-  it('returns everything for a blank query and nothing for a miss', () => {
-    expect(filterByName(items, '   ')).toHaveLength(3);
-    expect(filterByName(items, '不存在')).toEqual([]);
+  it('is case/width-insensitive, matches CJK substrings and folder names; blank matches all', () => {
+    for (const [query, expected] of [
+      ['春事', ['燕归春事晚']],
+      ['BOOK two', ['Ｂｏｏｋ Two']],
+      ['YAN', ['燕归春事晚']],
+      ['天使 战略', ['战略级天使']],
+      ['   ', ['燕归春事晚', 'Ｂｏｏｋ Two', '战略级天使']],
+      ['不存在', []],
+    ] as const) {
+      expect.soft(filterByName(items, query).map((i) => i.name), JSON.stringify(query)).toEqual(expected);
+    }
   });
 });
 
@@ -80,21 +81,18 @@ describe('[contract] sortBrowsableProjects', () => {
     [recent(`${W}/第二卷`, '第二卷', '2026-11-02T00:00:00Z'), recent(`${W}/Book 10`, 'Book 10', '2026-11-03T00:00:00Z')],
   );
 
-  it('sorts names with the sidebar numeric/CJK-aware compare', () => {
-    expect(sortBrowsableProjects(merged, 'name').map((p) => p.name)).toEqual(['Book 2', 'Book 10', '第二卷', '第十卷']);
-  });
-
-  it('sorts by last modified, unknown times last', () => {
-    expect(sortBrowsableProjects(merged, 'modified').map((p) => p.name)).toEqual(['第十卷', 'Book 2', '第二卷', 'Book 10']);
-  });
-
-  it('sorts by last opened, then never-opened by folder time', () => {
-    expect(sortBrowsableProjects(merged, 'recent').map((p) => p.name)).toEqual(['Book 10', '第二卷', '第十卷', 'Book 2']);
-  });
-
-  it('does not mutate its input', () => {
+  it('sorts by name, last modified or last opened without mutating its input', () => {
     const before = merged.map((p) => p.path);
-    sortBrowsableProjects(merged, 'name');
+    for (const [mode, expected] of [
+      // the sidebar numeric/CJK-aware compare
+      ['name', ['Book 2', 'Book 10', '第二卷', '第十卷']],
+      // unknown times last
+      ['modified', ['第十卷', 'Book 2', '第二卷', 'Book 10']],
+      // never-opened projects follow, by folder time
+      ['recent', ['Book 10', '第二卷', '第十卷', 'Book 2']],
+    ] as const) {
+      expect.soft(sortBrowsableProjects(merged, mode).map((p) => p.name), mode).toEqual(expected);
+    }
     expect(merged.map((p) => p.path)).toEqual(before);
   });
 });

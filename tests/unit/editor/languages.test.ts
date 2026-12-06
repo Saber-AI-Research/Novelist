@@ -12,19 +12,21 @@ describe('[precision] codeLanguages', () => {
     expect(names).toEqual(expected);
   });
 
-  it('matches common aliases via LanguageDescription.matchLanguageName', () => {
-    expect(LanguageDescription.matchLanguageName(codeLanguages, 'rs')?.name).toBe('Rust');
-    expect(LanguageDescription.matchLanguageName(codeLanguages, 'py')?.name).toBe('Python');
-    expect(LanguageDescription.matchLanguageName(codeLanguages, 'ts')?.name).toBe('TypeScript');
-    expect(LanguageDescription.matchLanguageName(codeLanguages, 'jsx')?.name).toBe('JavaScript');
-    expect(LanguageDescription.matchLanguageName(codeLanguages, 'svg')?.name).toBe('XML');
-    expect(LanguageDescription.matchLanguageName(codeLanguages, 'yml')?.name).toBe('YAML');
-    expect(LanguageDescription.matchLanguageName(codeLanguages, 'golang')?.name).toBe('Go');
-    expect(LanguageDescription.matchLanguageName(codeLanguages, 'hpp')?.name).toBe('C++');
-  });
-
-  it('returns null for an unknown alias', () => {
-    expect(LanguageDescription.matchLanguageName(codeLanguages, 'brainfuck')).toBeNull();
+  it('resolves common aliases via LanguageDescription.matchLanguageName and returns null for unknown ones', () => {
+    for (const [alias, expected] of [
+      ['rs', 'Rust'],
+      ['py', 'Python'],
+      ['ts', 'TypeScript'],
+      ['jsx', 'JavaScript'],
+      ['svg', 'XML'],
+      ['yml', 'YAML'],
+      ['golang', 'Go'],
+      ['hpp', 'C++'],
+      ['brainfuck', null],
+    ] as const) {
+      const match = LanguageDescription.matchLanguageName(codeLanguages, alias);
+      expect.soft(match === null ? null : match.name, alias).toBe(expected);
+    }
   });
 
   it('every lazy `load` resolves to a LanguageSupport (or language-like) value', async () => {
