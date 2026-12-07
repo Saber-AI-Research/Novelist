@@ -355,7 +355,7 @@ impl AgentBridge {
         let _ = self.inner.frontend.set(frontend);
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn home(&self) -> &Path {
         &self.inner.home
     }
