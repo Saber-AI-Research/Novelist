@@ -106,7 +106,8 @@ single-instance 插件，因此不会创建窗口，也不会被转发给已运�
 - **错误是给 agent 看的。** 统一返回稳定的 `code`、`message` 和一句恢复建议 `hint`：
   `not_in_scope`、`not_found`、`version_conflict`、`no_unique_match`、`invalid_request`、
   `invalid_content`、`too_large`、`not_revertable`、`app_not_running`、`internal`
-  （阶段 2 另加 `unresolved_conflict` 等桥相关的码）。
+  （阶段 2 另加 `unresolved_conflict`、`editor_busy`、`not_saved`（编辑已进编辑器但保存失败）、
+  `outcome_unknown`（编辑发出后连接中断，结果未知）等桥相关的码）。
 - **`.kanban` / `.canvas`** 阶段 1 当作文档读写，但写入前做 JSON 与结构校验，
   拒绝会损坏看板的内容。类型化工具留到阶段 3。
 - 文件名比较需对 Unicode 规范化（NFC/NFD）不敏感，避免中文文件名在 macOS 上匹配失败。
@@ -318,7 +319,7 @@ agent 的检查点会挤掉用户自己的快照，还会触发网络上传。
 - `read_document` 在文档打开且有未保存修改时返回编辑器文本，`source: "editor"`，
   `version` 以 `e` 开头；干净的标签页仍读盘。`edit_document` / `write_document` 接受两种版本，
   命中打开的标签页时结果带 `source: "editor"`。
-- 新错误码：`unresolved_conflict`、`editor_busy`。
+- 新错误码：`unresolved_conflict`、`editor_busy`、`not_saved`、`outcome_unknown`。
 - 选型（M2.0）：直接用 tokio 的 `UnixListener` 与 `windows::named_pipe`，未引入 `interprocess`；
   tokio 增加 `net` feature，`Cargo.lock` 不变。
 - 设置项与状态：平台能力新增 `agent_bridge`（桌面且启用 `mcp` feature）。

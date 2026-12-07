@@ -258,14 +258,23 @@ impl Scope {
     /// The project named by `id`, or the only one when `id` is omitted.
     pub fn project(&self, id: Option<&str>) -> ToolResult<&Project> {
         match id.map(str::trim).filter(|id| !id.is_empty()) {
-            Some(id) => self
-                .projects
-                .iter()
-                .find(|project| project.id == id || project.name == id)
-                .ok_or_else(|| {
-                    ToolError::not_in_scope(format!("Unknown project '{id}'"))
-                        .with_hint(self.project_hint())
-                }),
+            Some(id) => {
+                // Ids are unique; display names need not be, so a name only
+                // selects a project when exactly one carries it.
+                if let Some(project) = self.projects.iter().find(|project| project.id == id) {
+                    return Ok(project);
+                }
+                let mut named = self.projects.iter().filter(|project| project.name == id);
+                match (named.next(), named.next()) {
+                    (Some(project), None) => Ok(project),
+                    (Some(_), Some(_)) => Err(ToolError::invalid(format!(
+                        "Several projects are named '{id}'; pass the project id."
+                    ))
+                    .with_hint(self.project_hint())),
+                    _ => Err(ToolError::not_in_scope(format!("Unknown project '{id}'"))
+                        .with_hint(self.project_hint())),
+                }
+            }
             None if self.projects.len() == 1 => Ok(&self.projects[0]),
             None => Err(
                 ToolError::invalid("Several projects are available; pass `project`.")
@@ -390,9 +399,34 @@ pub fn split_rel(raw: &str) -> ToolResult<Vec<&str>> {
                 "Hidden files and folders are not exposed: {raw}"
             )));
         }
+        if cfg!(windows) {
+            if let Some(why) = windows_unsafe_segment(segment) {
+                return Err(ToolError::invalid(format!("{why}: {raw}")));
+            }
+        }
         segments.push(segment);
     }
     Ok(segments)
+}
+
+/// Why Windows would not treat `segment` as the plain name it looks like:
+/// `name:stream` addresses an NTFS alternate data stream, trailing dots and
+/// spaces are silently stripped (so `a.md.` is `a.md`), and device names
+/// such as `CON` or `nul.md` open a device instead of a file.
+fn windows_unsafe_segment(segment: &str) -> Option<&'static str> {
+    if segment.contains(':') {
+        return Some("':' is not allowed in names");
+    }
+    if segment.ends_with('.') || segment.ends_with(' ') {
+        return Some("Names cannot end with a dot or a space");
+    }
+    let stem = segment.split('.').next().unwrap_or(segment).trim_end();
+    let upper = stem.to_ascii_uppercase();
+    let reserved = matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((upper.starts_with("COM") || upper.starts_with("LPT"))
+            && upper.len() == 4
+            && matches!(upper.as_bytes()[3], b'1'..=b'9'));
+    reserved.then_some("Windows reserves this name for a device")
 }
 
 /// Resolve `raw` under `project` without following symbolic links.
@@ -632,6 +666,91 @@ mod tests {
             scope.project(Some("nope")).unwrap_err().code.as_str(),
             "not_in_scope"
         );
+    }
+
+    #[test]
+    fn names_select_a_project_only_when_unique() {
+        let tmp = tempfile::tempdir().unwrap();
+        let named = |dir: &str, name: &str| {
+            let root = tmp.path().join(dir);
+            fs::create_dir_all(root.join(".novelist")).unwrap();
+            fs::write(
+                root.join(".novelist/project.toml"),
+                format!("[project]\nname = \"{name}\"\n"),
+            )
+            .unwrap();
+            root
+        };
+        // Two projects called 长夜, and one whose display name is another's id.
+        let parsed = ServerArgs {
+            projects: vec![
+                named("a", "长夜"),
+                named("b", "长夜"),
+                named("c", "a"),
+                named("d", "孤城"),
+            ],
+            all_recent: false,
+            mode: Mode::Write,
+            help: false,
+        };
+        let scope = Scope::build(&parsed, tmp.path(), Vec::new).unwrap();
+        let error = scope.project(Some("长夜")).unwrap_err();
+        assert_eq!(error.code.as_str(), "invalid_request");
+        assert!(
+            error.message.contains("Several projects"),
+            "{}",
+            error.message
+        );
+        assert_eq!(
+            scope.project(Some("a")).unwrap().id,
+            "a",
+            "ids win over names"
+        );
+        assert_eq!(scope.project(Some("孤城")).unwrap().id, "d");
+        assert_eq!(
+            scope.project(Some("nope")).unwrap_err().code.as_str(),
+            "not_in_scope"
+        );
+    }
+
+    #[test]
+    fn windows_unsafe_names_are_recognised() {
+        for segment in [
+            "a.md:secret",
+            "第一章.md.",
+            "卷一 ",
+            "CON",
+            "nul.md",
+            "Com1.txt",
+            "lpt9",
+            "aux .md",
+        ] {
+            assert!(windows_unsafe_segment(segment).is_some(), "{segment}");
+        }
+        for segment in [
+            "第一章.md",
+            "console.md",
+            "COM10.md",
+            "LPT0",
+            "a.b.md",
+            "nullity",
+        ] {
+            assert!(windows_unsafe_segment(segment).is_none(), "{segment}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_rejects_streams_and_device_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = project_at(tmp.path());
+        for raw in ["a.md:x", "卷一./a.md", "CON", "卷一/nul.md"] {
+            assert_eq!(
+                resolve(&project, raw, false).unwrap_err().code.as_str(),
+                "invalid_request",
+                "{raw}"
+            );
+        }
     }
 
     #[test]

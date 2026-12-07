@@ -12,7 +12,9 @@
 //! `{"type":"welcome","v":1}` or `{"type":"error","code":"unauthorized"}`
 //! and closes. Then `{"id","method","params"}` requests get
 //! `{"id","result"}` or `{"id","error":{"code","message"}}` replies, one at
-//! a time per connection.
+//! a time per connection. When the author clicks "Disconnect", each client
+//! gets `{"type":"bye","reason":"disconnected"}` before the connection
+//! closes; `novelist mcp` then stays off the bridge for the rest of its run.
 //!
 //! Editor work happens in the webview: the bridge forwards each request to
 //! one window as an `agent-bridge-request` event and waits for the
@@ -29,7 +31,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, Notify};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const SETTINGS_FILE: &str = "agent-settings.json";
@@ -299,12 +301,20 @@ impl BridgeError {
 
 type Reply = Result<Value, BridgeError>;
 
+/// One authenticated connection.
+struct ConnEntry {
+    client: String,
+    handle: tauri::async_runtime::JoinHandle<()>,
+    /// Ends the connection with a `bye` (author pressed "Disconnect").
+    kick: Arc<Notify>,
+}
+
 #[derive(Default)]
 struct Runtime {
     listener: Option<tauri::async_runtime::JoinHandle<()>>,
     endpoint: Option<String>,
     token: Option<String>,
-    conns: HashMap<u64, (String, tauri::async_runtime::JoinHandle<()>)>,
+    conns: HashMap<u64, ConnEntry>,
     error: Option<String>,
 }
 
@@ -315,6 +325,9 @@ struct Inner {
     next_request: AtomicU64,
     next_conn: AtomicU64,
     runtime: Mutex<Runtime>,
+    /// Serializes `start` and `stop`, so a quick off/on/off in Settings cannot
+    /// bind two listeners or leave one running unrecorded.
+    lifecycle: Mutex<()>,
 }
 
 /// Managed Tauri state; cheap to clone.
@@ -333,6 +346,7 @@ impl AgentBridge {
                 next_request: AtomicU64::new(1),
                 next_conn: AtomicU64::new(1),
                 runtime: Mutex::new(Runtime::default()),
+                lifecycle: Mutex::new(()),
             }),
         }
     }
@@ -348,7 +362,7 @@ impl AgentBridge {
 
     pub fn status(&self) -> AgentBridgeStatus {
         let runtime = self.inner.runtime.lock().unwrap();
-        let mut clients: Vec<String> = runtime.conns.values().map(|(n, _)| n.clone()).collect();
+        let mut clients: Vec<String> = runtime.conns.values().map(|c| c.client.clone()).collect();
         clients.sort();
         AgentBridgeStatus {
             available: true,
@@ -394,6 +408,7 @@ impl AgentBridge {
 
     /// Bind the endpoint, write the discovery file and accept connections.
     pub fn start(&self) -> Result<(), String> {
+        let _lifecycle = self.inner.lifecycle.lock().unwrap();
         if self.inner.runtime.lock().unwrap().listener.is_some() {
             return Ok(());
         }
@@ -529,6 +544,7 @@ impl AgentBridge {
     /// Stop listening, drop every connection and remove the endpoint and
     /// discovery file.
     pub fn stop(&self) {
+        let _lifecycle = self.inner.lifecycle.lock().unwrap();
         let (listener, conns, endpoint) = {
             let mut runtime = self.inner.runtime.lock().unwrap();
             runtime.token = None;
@@ -542,8 +558,8 @@ impl AgentBridge {
         if let Some(listener) = listener {
             listener.abort();
         }
-        for (_, (_, handle)) in conns {
-            handle.abort();
+        for conn in conns.into_values() {
+            conn.handle.abort();
         }
         if let Some(endpoint) = endpoint {
             remove_endpoint(&endpoint);
@@ -551,10 +567,14 @@ impl AgentBridge {
         let _ = std::fs::remove_file(discovery_path(&self.inner.home));
     }
 
+    /// The author's "Disconnect": every connected agent gets a `bye` and is
+    /// dropped. Aborting the connection alone would not do: `novelist mcp`
+    /// reconnects with the same discovery token on its next call, so the
+    /// `bye` tells it to stay away. A request in progress finishes first.
     pub fn disconnect_clients(&self) -> AgentBridgeStatus {
         let conns = std::mem::take(&mut self.inner.runtime.lock().unwrap().conns);
-        for (_, (_, handle)) in conns {
-            handle.abort();
+        for conn in conns.into_values() {
+            conn.kick.notify_one();
         }
         self.notify_status();
         self.status()
@@ -575,12 +595,14 @@ impl AgentBridge {
                 return;
             };
             let session = bridge.clone();
+            let kick = Arc::new(Notify::new());
+            let kicked = kick.clone();
             let handle = tauri::async_runtime::spawn(async move {
                 let _guard = ConnGuard {
                     bridge: session.clone(),
                     id,
                 };
-                session.serve(reader, write_half).await;
+                session.serve(reader, write_half, &kicked).await;
             });
             {
                 let mut runtime = bridge.inner.runtime.lock().unwrap();
@@ -588,7 +610,14 @@ impl AgentBridge {
                     handle.abort();
                     return;
                 }
-                runtime.conns.insert(id, (client, handle));
+                runtime.conns.insert(
+                    id,
+                    ConnEntry {
+                        client,
+                        handle,
+                        kick,
+                    },
+                );
             }
             bridge.notify_status();
         });
@@ -640,12 +669,27 @@ impl AgentBridge {
         })
     }
 
-    async fn serve<R, W>(&self, mut reader: R, mut writer: W)
+    async fn serve<R, W>(&self, mut reader: R, mut writer: W, kick: &Notify)
     where
         R: AsyncBufRead + Unpin,
         W: AsyncWrite + Unpin,
     {
-        while let Ok(Some(line)) = read_line(&mut reader, MAX_LINE).await {
+        loop {
+            let line = tokio::select! {
+                biased;
+                () = kick.notified() => {
+                    let _ = write_line(
+                        &mut writer,
+                        &json!({ "type": "bye", "reason": "disconnected" }),
+                    )
+                    .await;
+                    break;
+                }
+                line = read_line(&mut reader, MAX_LINE) => line,
+            };
+            let Ok(Some(line)) = line else {
+                break;
+            };
             let request: Value = match serde_json::from_str(&line) {
                 Ok(value) => value,
                 Err(_) => break,
@@ -681,6 +725,13 @@ impl AgentBridge {
                 } else {
                     EDIT_TIMEOUT
                 };
+                let mut params = params;
+                if is_edit(method) && params.is_object() {
+                    // The window refuses an edit that reaches it after half
+                    // the timeout, so a late delivery is never applied
+                    // after we have already given up on it.
+                    params["deadline_ms"] = json!(epoch_ms() + timeout.as_millis() as u64 / 2);
+                }
                 self.call_window(&window, method, params, timeout).await
             }
             "notify_renamed" => {
@@ -734,10 +785,18 @@ impl AgentBridge {
             Ok(Ok(reply)) => reply,
             _ => {
                 self.inner.pending.lock().unwrap().remove(&request_id);
-                Err(BridgeError::new(
-                    "app_busy",
-                    "The editor did not answer in time",
-                ))
+                if is_edit(method) {
+                    // The window may still apply it: say so, not "busy".
+                    Err(BridgeError::new(
+                        "outcome_unknown",
+                        "The editor did not confirm the change in time",
+                    ))
+                } else {
+                    Err(BridgeError::new(
+                        "app_busy",
+                        "The editor did not answer in time",
+                    ))
+                }
             }
         }
     }
@@ -875,6 +934,17 @@ impl Drop for ConnGuard {
     }
 }
 
+/// Methods that change a document. They are never retried blindly.
+pub fn is_edit(method: &str) -> bool {
+    matches!(method, "apply" | "selection_edit")
+}
+
+fn epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
 fn remove_endpoint(endpoint: &str) {
     #[cfg(unix)]
     {
@@ -931,6 +1001,7 @@ mod tests {
         pub state: StdMutex<Value>,
         pub renamed: StdMutex<Vec<(String, String)>>,
         pub statuses: StdMutex<Vec<AgentBridgeStatus>>,
+        pub seen: StdMutex<Vec<AgentBridgeRequest>>,
     }
 
     impl Frontend for FakeFrontend {
@@ -938,6 +1009,7 @@ mod tests {
             vec!["main".into()]
         }
         fn send(&self, _label: &str, request: AgentBridgeRequest) -> Result<(), String> {
+            self.seen.lock().unwrap().push(request.clone());
             let bridge = self.bridge.get().unwrap().clone();
             let reply = match request.method.as_str() {
                 "state" => (true, self.state.lock().unwrap().to_string()),
@@ -970,6 +1042,7 @@ mod tests {
             state: StdMutex::new(json!({ "tabs": [] })),
             renamed: StdMutex::new(Vec::new()),
             statuses: StdMutex::new(Vec::new()),
+            seen: StdMutex::new(Vec::new()),
         });
         let _ = frontend.bridge.set(bridge.clone());
         bridge.attach(frontend.clone());
@@ -1113,10 +1186,68 @@ mod tests {
 
         bridge.disconnect_clients();
         assert!(bridge.status().clients.is_empty());
+        let line = read_line(&mut reader, MAX_LINE).await.unwrap().unwrap();
+        let bye: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(bye, json!({ "type": "bye", "reason": "disconnected" }));
         assert!(read_line(&mut reader, MAX_LINE)
             .await
             .map(|l| l.is_none())
             .unwrap_or(true));
+        // The bridge keeps listening for agents started later.
+        assert!(bridge.status().listening);
+        bridge.stop();
+    }
+
+    #[tokio::test]
+    async fn edits_carry_a_deadline_and_reads_do_not() {
+        let (_temp, bridge, frontend) = fixture();
+        let before = epoch_ms();
+        let _ = bridge
+            .handle("apply", json!({ "window": "main", "path": "/x" }))
+            .await;
+        let _ = bridge
+            .handle("read", json!({ "window": "main", "path": "/x" }))
+            .await;
+        let seen = frontend.seen.lock().unwrap().clone();
+        let params = |i: usize| serde_json::from_str::<Value>(&seen[i].params).unwrap();
+        let deadline = params(0)["deadline_ms"].as_u64().unwrap();
+        let half = EDIT_TIMEOUT.as_millis() as u64 / 2;
+        assert!(deadline >= before + half && deadline <= epoch_ms() + half);
+        assert!(params(1).get("deadline_ms").is_none());
+    }
+
+    #[tokio::test]
+    async fn start_and_stop_do_not_race() {
+        let (_temp, bridge, _) = fixture();
+        save_settings(
+            bridge.home(),
+            &AgentSettings {
+                bridge_enabled: true,
+            },
+        )
+        .unwrap();
+        let workers: Vec<_> = (0..8)
+            .map(|i| {
+                let bridge = bridge.clone();
+                std::thread::spawn(move || {
+                    if i % 2 == 0 {
+                        let _ = bridge.start();
+                    } else {
+                        bridge.stop();
+                    }
+                })
+            })
+            .collect();
+        for worker in workers {
+            worker.join().unwrap();
+        }
+        // Whatever the interleaving, the recorded state matches the disk.
+        let listening = bridge.status().listening;
+        assert_eq!(read_discovery(bridge.home()).is_some(), listening);
+        bridge.start().unwrap();
+        let discovery = read_discovery(bridge.home()).unwrap();
+        let (reply, _, _w) = connect(&discovery.endpoint, &discovery.token).await;
+        assert_eq!(reply["type"], "welcome");
         bridge.stop();
     }
 

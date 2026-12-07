@@ -52,6 +52,12 @@ pub fn map_bridge_error(error: BridgeError) -> ToolError {
             "Novelist is not running with the agent editor bridge turned on.",
         )
         .with_hint("Ask the author to open Novelist and turn on Settings → Editor → Allow agents to use the editor."),
+        BridgeError::Disconnected => ToolError::new(
+            ErrorCode::AppNotRunning,
+            "The author disconnected this agent from the Novelist editor.",
+        )
+        .with_hint("Editor tools stay off until this MCP server restarts. Document tools keep working on the files on disk, and Novelist shows those edits as external changes."),
+        BridgeError::Uncertain => outcome_unknown("Novelist did not confirm the change"),
         BridgeError::Remote { code, message } => match code.as_str() {
             "stale" => ToolError::version_conflict(None).with_hint(
                 "The author edited the document meanwhile. Call read_document again and redo the edit.",
@@ -60,6 +66,10 @@ pub fn map_bridge_error(error: BridgeError) -> ToolError {
                 .with_hint("The author must first choose a version in Novelist's external-change dialog."),
             "editor_busy" | "app_busy" => ToolError::new(ErrorCode::EditorBusy, message)
                 .with_hint("The author is typing or the editor is busy; retry in a few seconds."),
+            "not_saved" => ToolError::new(ErrorCode::NotSaved, message).with_hint(
+                "The change is in the author's open editor but not on disk. Do not repeat it: tell the author, who can keep it (it saves with their next save) or undo it with Cmd/Ctrl+Z. It is not in list_agent_changes.",
+            ),
+            "outcome_unknown" => outcome_unknown(&message),
             "not_open" => ToolError::new(ErrorCode::NotFound, message)
                 .with_hint("The document is no longer open; call get_editor_state again."),
             "no_selection" | "selection_mismatch" | "invalid_request" | "not_editable" => {
@@ -68,6 +78,11 @@ pub fn map_bridge_error(error: BridgeError) -> ToolError {
             _ => ToolError::internal(format!("The editor could not apply the change: {message}")),
         },
     }
+}
+
+fn outcome_unknown(message: &str) -> ToolError {
+    ToolError::new(ErrorCode::OutcomeUnknown, format!("{message}; it may or may not have been applied."))
+        .with_hint("Call read_document (or get_editor_state) to see whether the change is there before trying again.")
 }
 
 /// Windows from the bridge `state`, or `None` when the bridge is off.
@@ -142,7 +157,7 @@ pub async fn open_doc(
         Err(BridgeError::Remote { code, .. }) if code == "not_open" || code == "not_editable" => {
             return Ok(None)
         }
-        Err(BridgeError::Unavailable) => return Ok(None),
+        Err(BridgeError::Unavailable | BridgeError::Disconnected) => return Ok(None),
         Err(error) => return Err(map_bridge_error(error)),
     };
     Ok(Some(OpenDoc {

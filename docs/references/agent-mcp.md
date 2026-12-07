@@ -82,7 +82,7 @@ Tools that the mode does not allow are not offered to the agent at all.
 | Tool | Mode | Purpose |
 |---|---|---|
 | `list_projects` | read-only | Projects available and the mode |
-| `get_project_overview` | read-only | Files in sidebar (chapter) order, word counts, today's progress |
+| `get_project_overview` | read-only | Files in sidebar (chapter) order, word counts, today's progress; `words_truncated` is true when a very large project was only partly counted |
 | `read_document` | read-only | Text, `version`, word count, encoding; long files are paged |
 | `get_outline` | read-only | Markdown headings with offsets and section word counts |
 | `search_project` | read-only | Case-insensitive text search |
@@ -150,14 +150,17 @@ The server edits files on disk; the app sees those as external changes.
 Turn on **Settings → Editor → Agents → Allow agents to use the editor**
 (desktop only, off by default, remembered on this device only). While an
 agent is connected, the status bar shows “Agent: <name>”; click it to
-disconnect.
+disconnect. A disconnected agent keeps working on disk only until it is
+restarted.
 
 - The agent can see what you have open and what you selected
   (`get_editor_state`) and write there (`replace_selection`,
   `insert_at_cursor`). Only documents inside the projects you exposed are
   shown.
 - Edits to a document open in the text editor are applied in the editor as
-  one step you can undo with Cmd/Ctrl+Z, then saved. If you had unsaved
+  one step you can undo with Cmd/Ctrl+Z, then saved. If that save fails, the
+  change stays in the editor unsaved and the agent is told (`not_saved`).
+  If you had unsaved
   text, Novelist saves it first, so `revert_agent_change` undoes only the
   agent's change and keeps your words.
 - If you typed after the agent read the document, its edit is refused and it
@@ -189,6 +192,8 @@ Failed calls return `{code, message, hint}`:
 | `app_not_running` | An editor tool was called but Novelist is not running with the editor bridge on |
 | `unresolved_conflict` | The open document has an external-change choice pending in Novelist |
 | `editor_busy` | The author is composing text or the editor did not answer; retry shortly |
+| `not_saved` | An editor edit was applied but saving failed; it is in the editor unsaved. Do not repeat it |
+| `outcome_unknown` | The connection to Novelist was lost during an edit; re-read before retrying |
 | `internal` | Unexpected failure; nothing is half-written |
 
 ## Troubleshooting

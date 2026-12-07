@@ -11,6 +11,11 @@
  * Concurrency: `read` hands out a token bound to the exact document object
  * (CodeMirror `Text` is immutable, so identity changes on any edit). `apply`
  * and `selection_edit` refuse with `stale` when the author typed meanwhile.
+ *
+ * Edits carry a `deadline_ms`: one that arrives after it is refused untouched,
+ * because Rust has stopped waiting for it. Once an edit is in the editor, a
+ * failed save is reported as `not_saved` (the change stays, undoable), never
+ * as if nothing happened.
  */
 
 import { Transaction, type ChangeSpec, type EditorState, type Text } from '@codemirror/state';
@@ -188,6 +193,23 @@ async function save(tab: TabState) {
   }
 }
 
+/** Refuse, before touching anything, an edit Rust no longer waits for. */
+function requireInTime(deadline: unknown) {
+  if (typeof deadline === 'number' && Date.now() > deadline) {
+    throw new BridgeError('app_busy', 'The edit arrived too late; nothing was changed');
+  }
+}
+
+/** Save after an agent edit; the edit itself is already in the editor. */
+async function saveAfterEdit(tab: TabState) {
+  try {
+    await save(tab);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new BridgeError('not_saved', `The change is in the editor but was not saved: ${detail}`);
+  }
+}
+
 function agentTransaction(changes: ChangeSpec) {
   return {
     changes,
@@ -232,17 +254,26 @@ function validChanges(raw: unknown, length: number): Change[] {
   return changes;
 }
 
-async function apply(params: { path: string; token: string; changes: unknown }) {
+async function apply(params: { path: string; token: string; changes: unknown; deadline_ms?: number }) {
+  requireInTime(params.deadline_ms);
   const tab = findTab(params.path);
   const current = requireFresh(tab, params.token);
   requireEditable(tab, current.view);
   const changes = validChanges(params.changes, refText(current.ref).length);
   applyToTab(tab, current, changes);
-  await save(tab);
+  await saveAfterEdit(tab);
   return { saved: true };
 }
 
-async function selectionEdit(params: { path: string; token: string; mode: string; text: string; expected?: string | null }) {
+async function selectionEdit(params: {
+  path: string;
+  token: string;
+  mode: string;
+  text: string;
+  expected?: string | null;
+  deadline_ms?: number;
+}) {
+  requireInTime(params.deadline_ms);
   const tab = findTab(params.path);
   const current = requireFresh(tab, params.token);
   requireEditable(tab, current.view);
@@ -262,7 +293,7 @@ async function selectionEdit(params: { path: string; token: string; mode: string
     selection: { anchor: start, head: start + text.length },
   });
   tabsStore.syncFromView(tab.id);
-  await save(tab);
+  await saveAfterEdit(tab);
   return { replaced: insertOnly ? '' : selected };
 }
 

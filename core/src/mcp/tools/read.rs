@@ -15,6 +15,10 @@ use std::path::{Path, PathBuf};
 const MAX_ITEMS: usize = 2000;
 /// Files the overview opens to count words, across the whole walk.
 const MAX_COUNTED_FILES: usize = 20_000;
+/// Bytes the overview reads to count words, across the whole walk. Word
+/// counts cover the whole subtree (collapsed folders and totals too), so
+/// without a budget one call could read every large file under the root.
+const MAX_COUNTED_BYTES: u64 = 64 * 1024 * 1024;
 /// Extensions counted as prose, as in `services/writing_stats.rs`.
 const COUNTED_EXTS: &[&str] = &["md", "markdown", "txt", "json", "jsonl", "csv"];
 
@@ -156,6 +160,10 @@ struct Walk<'a> {
     items: Vec<Value>,
     truncated: bool,
     counted_files: usize,
+    counted_bytes: u64,
+    byte_budget: u64,
+    /// Some counted files were skipped by the budgets above.
+    words_truncated: bool,
     documents: usize,
     folders: usize,
 }
@@ -197,10 +205,15 @@ impl Walk<'_> {
                 "asset"
             };
             let mut child_words = None;
-            if counted(&child.name) && self.counted_files < MAX_COUNTED_FILES {
-                self.counted_files += 1;
+            if counted(&child.name) {
                 let size = std::fs::metadata(&child.abs).map_or(u64::MAX, |m| m.len());
-                if size <= textio::MAX_FILE_BYTES {
+                let within_budget = self.counted_files < MAX_COUNTED_FILES
+                    && self.counted_bytes.saturating_add(size) <= self.byte_budget;
+                if !within_budget {
+                    self.words_truncated = true;
+                } else if size <= textio::MAX_FILE_BYTES {
+                    self.counted_files += 1;
+                    self.counted_bytes += size;
                     if let Ok(bytes) = std::fs::read(&child.abs) {
                         let n = words(&TextFile::decode(&bytes).raw_text);
                         total += n;
@@ -265,6 +278,9 @@ pub async fn get_project_overview(call: &Call<'_>, args: &Value) -> ToolResult<V
             items: Vec::new(),
             truncated: false,
             counted_files: 0,
+            counted_bytes: 0,
+            byte_budget: MAX_COUNTED_BYTES,
+            words_truncated: false,
             documents: 0,
             folders: 0,
         };
@@ -273,6 +289,7 @@ pub async fn get_project_overview(call: &Call<'_>, args: &Value) -> ToolResult<V
             walk.view.mode.as_str(),
             walk.items,
             walk.truncated,
+            walk.words_truncated,
             total,
             walk.documents,
             walk.folders,
@@ -280,7 +297,7 @@ pub async fn get_project_overview(call: &Call<'_>, args: &Value) -> ToolResult<V
     })
     .await
     .map_err(|error| ToolError::internal(error.to_string()))?;
-    let (sort_mode, items, truncated, total_words, documents, folders) = walk;
+    let (sort_mode, items, truncated, words_truncated, total_words, documents, folders) = walk;
 
     let mut value = json!({
         "project": project.id,
@@ -291,6 +308,7 @@ pub async fn get_project_overview(call: &Call<'_>, args: &Value) -> ToolResult<V
         "documents": documents,
         "folders": folders,
         "truncated": truncated,
+        "words_truncated": words_truncated,
     });
     if let Some(today) = today(call, &project).await {
         value["today"] = today;
@@ -650,4 +668,49 @@ fn snippet(rel: &str, line_no: usize, line: &str, start: usize, end: usize) -> V
         "match_start": match_start,
         "match_end": match_start + match_chars,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mcp::scope::{Mode, Scope, ServerArgs};
+
+    #[test]
+    fn overview_word_counts_stop_at_the_byte_budget() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join("卷一")).unwrap();
+        std::fs::write(tmp.path().join("卷一/a.md"), "风起".repeat(10)).unwrap();
+        std::fs::write(tmp.path().join("卷一/b.md"), "雪落".repeat(10)).unwrap();
+        let args = ServerArgs {
+            projects: vec![tmp.path().to_path_buf()],
+            all_recent: false,
+            mode: Mode::ReadOnly,
+            help: false,
+        };
+        let scope = Scope::build(&args, tmp.path(), Vec::new).unwrap();
+        let project = &scope.projects[0];
+        let walk_with = |budget: u64| {
+            let mut walk = Walk {
+                project,
+                view: ViewOrder {
+                    mode: SortMode::parse(None),
+                    order: HashMap::new(),
+                },
+                meta: Default::default(),
+                items: Vec::new(),
+                truncated: false,
+                counted_files: 0,
+                counted_bytes: 0,
+                byte_budget: budget,
+                words_truncated: false,
+                documents: 0,
+                folders: 0,
+            };
+            let total = walk.walk(&project.root, 1, true);
+            (total, walk.words_truncated)
+        };
+        assert_eq!(walk_with(MAX_COUNTED_BYTES), (40, false));
+        // Each file is 60 bytes: a 100-byte budget counts only the first.
+        assert_eq!(walk_with(100), (20, true));
+    }
 }

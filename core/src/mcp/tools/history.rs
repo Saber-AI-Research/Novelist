@@ -39,6 +39,17 @@ fn not_revertable(message: impl Into<String>) -> ToolError {
     ToolError::new(ErrorCode::NotRevertable, message)
 }
 
+/// `bytes` (just read from disk) must still be what `entry` produced.
+fn require_post_image(entry: &Entry, bytes: &[u8]) -> ToolResult<()> {
+    let current = textio::version_of(bytes);
+    if entry.post_hash.as_deref() != Some(current.as_str()) {
+        return Err(ToolError::version_conflict(Some(&current)).with_hint(
+            "The file changed after this change; edit it directly instead of undoing.",
+        ));
+    }
+    Ok(())
+}
+
 async fn current_version(path: &std::path::Path) -> Option<String> {
     tokio::fs::read(path)
         .await
@@ -46,8 +57,17 @@ async fn current_version(path: &std::path::Path) -> Option<String> {
         .map(|bytes| textio::version_of(&bytes))
 }
 
+/// File versions already hashed during one call, so listing many changes to
+/// one long chapter reads it once.
+type VersionCache = std::collections::HashMap<std::path::PathBuf, Option<String>>;
+
 /// Why `entry` cannot be undone right now, if it cannot.
-async fn check(call: &Call<'_>, project: &Project, entry: &Entry) -> ToolResult<()> {
+async fn check(
+    call: &Call<'_>,
+    project: &Project,
+    entry: &Entry,
+    versions: &mut VersionCache,
+) -> ToolResult<()> {
     let journal = call.journal(project);
     let path = scope::resolve(project, &entry.path, false)?;
     match entry.kind {
@@ -55,7 +75,14 @@ async fn check(call: &Call<'_>, project: &Project, entry: &Entry) -> ToolResult<
             if path.kind != EntryKind::File {
                 return Err(not_revertable(format!("{} no longer exists", entry.path)));
             }
-            let current = current_version(&path.abs).await;
+            let current = match versions.get(&path.abs) {
+                Some(version) => version.clone(),
+                None => {
+                    let version = current_version(&path.abs).await;
+                    versions.insert(path.abs.clone(), version.clone());
+                    version
+                }
+            };
             if current != entry.post_hash {
                 return Err(ToolError::version_conflict(current.as_deref()).with_hint(
                     "The file changed after this change; edit it directly instead of undoing.",
@@ -123,8 +150,9 @@ pub async fn list_agent_changes(call: &Call<'_>, args: &Value) -> ToolResult<Val
     let limit = parsed.limit.unwrap_or(50).clamp(1, 500);
     let entries = call.journal(project).entries()?;
     let mut changes = Vec::new();
+    let mut versions = VersionCache::new();
     for entry in entries.iter().rev().take(limit) {
-        let verdict = check(call, project, entry).await;
+        let verdict = check(call, project, entry, &mut versions).await;
         let mut item = json!({
             "change_id": entry.id,
             "at": entry.at,
@@ -166,13 +194,17 @@ pub async fn revert_agent_change(call: &Call<'_>, args: &Value) -> ToolResult<Va
         )
         .with_hint("Call list_agent_changes for valid ids.")
     })?;
-    check(call, project, &entry).await?;
+    check(call, project, &entry, &mut VersionCache::new()).await?;
     let path = scope::resolve(project, &entry.path, false)?;
     let reverts = Some(entry.id.clone());
 
     match entry.kind {
         Kind::Modify => {
+            // `check` hashed the file a moment ago; the author may have saved
+            // since. These bytes become the write guard, so they must still be
+            // what this change produced.
             let current = tokio::fs::read(&path.abs).await?;
+            require_post_image(&entry, &current)?;
             let pre_image = journal.blob(&entry.id)?;
             let (version, change_id) =
                 replace_bytes(call, project, &path, &current, pre_image, reverts).await?;
@@ -182,6 +214,7 @@ pub async fn revert_agent_change(call: &Call<'_>, args: &Value) -> ToolResult<Va
             let id = Journal::new_id();
             let mut record = call.entry(&id, Kind::Delete, &path.rel);
             let bytes = tokio::fs::read(&path.abs).await?;
+            require_post_image(&entry, &bytes)?;
             if bytes.len() as u64 <= MAX_DELETE_PREIMAGE {
                 journal.stage_blob(&id, &bytes)?;
                 record.blob = true;

@@ -203,6 +203,49 @@ describe('[contract] agent bridge edits', () => {
     expect(view!.state.doc.toString()).toBe('他推开门，雨细落在肩上。');
   });
 
+  it('refuses an edit that arrives after its deadline without touching the text', async () => {
+    const { view } = open('/p/a.md', 'abc');
+    view!.dispatch({ selection: { anchor: 1 } });
+    const read = (await handleAgentBridgeRequest('read', { path: '/p/a.md' })) as any;
+    const late = Date.now() - 1;
+    expect(
+      await refusal('apply', { path: '/p/a.md', token: read.token, changes: [{ from: 0, to: 1, insert: 'x' }], deadline_ms: late }),
+    ).toBe('app_busy');
+    expect(
+      await refusal('selection_edit', { path: '/p/a.md', token: read.token, mode: 'insert', text: 'x', deadline_ms: late }),
+    ).toBe('app_busy');
+    expect(view!.state.doc.toString()).toBe('abc');
+    expect(writeFileIfUnchanged).not.toHaveBeenCalled();
+
+    await handleAgentBridgeRequest('apply', {
+      path: '/p/a.md',
+      token: read.token,
+      changes: [{ from: 0, to: 1, insert: 'x' }],
+      deadline_ms: Date.now() + 60_000,
+    });
+    expect(view!.state.doc.toString()).toBe('xbc');
+  });
+
+  it('reports a failed save after an edit as not_saved and keeps the undoable change', async () => {
+    const { tab, view } = open('/p/a.md', 'abc');
+    const read = (await handleAgentBridgeRequest('read', { path: '/p/a.md' })) as any;
+    writeFileIfUnchanged.mockResolvedValue({ status: 'error', error: 'disk full' });
+    expect(
+      await refusal('apply', { path: '/p/a.md', token: read.token, changes: [{ from: 0, to: 1, insert: 'x' }] }),
+    ).toBe('not_saved');
+    expect(view!.state.doc.toString()).toBe('xbc');
+    expect(tabsStore.findTab(tab.id)!.isDirty).toBe(true);
+    undo(view!);
+    expect(view!.state.doc.toString()).toBe('abc');
+
+    view!.dispatch({ selection: { anchor: 1 } });
+    const again = (await handleAgentBridgeRequest('read', { path: '/p/a.md' })) as any;
+    expect(
+      await refusal('selection_edit', { path: '/p/a.md', token: again.token, mode: 'insert', text: '细' }),
+    ).toBe('not_saved');
+    expect(view!.state.doc.toString()).toBe('a细bc');
+  });
+
   it('saves unsaved author text on request', async () => {
     const { tab, view } = open('/p/a.md', 'abc');
     view!.dispatch({ changes: { from: 3, insert: 'd' } });

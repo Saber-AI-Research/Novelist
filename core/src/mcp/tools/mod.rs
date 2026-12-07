@@ -63,7 +63,7 @@ pub static TOOLS: &[ToolSpec] = &[
         read_only: true,
         destructive: false,
         idempotent: true,
-        description: "The project's files in the author's sidebar order (chapter order), with CJK-aware word counts and modification times, plus totals and today's word count. Call this before reading or editing so you know the structure. Folders deeper than `depth` are listed with `collapsed: true`.",
+        description: "The project's files in the author's sidebar order (chapter order), with CJK-aware word counts and modification times, plus totals and today's word count. Call this before reading or editing so you know the structure. Folders deeper than `depth` are listed with `collapsed: true`. In very large projects word counting stops at a reading budget and `words_truncated` is true.",
         schema: || schema(json!({
             "path": {"type": "string", "description": "Folder to list; the project root when omitted."},
             "depth": {"type": "integer", "minimum": 1, "maximum": 10, "default": 3}

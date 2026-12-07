@@ -26,6 +26,10 @@ pub enum ErrorCode {
     UnresolvedConflict,
     /// The editor is busy (IME composition, not answering); retry shortly.
     EditorBusy,
+    /// The edit is in the author's open editor but could not be saved.
+    NotSaved,
+    /// The app did not confirm an edit: it may or may not have been applied.
+    OutcomeUnknown,
     Internal,
 }
 
@@ -43,6 +47,8 @@ impl ErrorCode {
             ErrorCode::AppNotRunning => "app_not_running",
             ErrorCode::UnresolvedConflict => "unresolved_conflict",
             ErrorCode::EditorBusy => "editor_busy",
+            ErrorCode::NotSaved => "not_saved",
+            ErrorCode::OutcomeUnknown => "outcome_unknown",
             ErrorCode::Internal => "internal",
         }
     }
@@ -172,6 +178,10 @@ mod tests {
             (ErrorCode::TooLarge, "too_large"),
             (ErrorCode::NotRevertable, "not_revertable"),
             (ErrorCode::AppNotRunning, "app_not_running"),
+            (ErrorCode::UnresolvedConflict, "unresolved_conflict"),
+            (ErrorCode::EditorBusy, "editor_busy"),
+            (ErrorCode::NotSaved, "not_saved"),
+            (ErrorCode::OutcomeUnknown, "outcome_unknown"),
             (ErrorCode::Internal, "internal"),
         ];
         for (code, name) in table {
