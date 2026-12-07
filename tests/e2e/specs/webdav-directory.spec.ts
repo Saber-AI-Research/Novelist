@@ -29,6 +29,41 @@ async function fillConnection(page: Page) {
   await page.getByTestId('cloud-password').fill('device-app-password');
 }
 
+/**
+ * Records each `sync_now` with whether a manual sync was running. Every
+ * manual sync goes through `syncCurrentProject`, which marks the toolbar sync
+ * button busy; the scheduled background scan of a sync-enabled project runs
+ * only while it is not, about a second after sync is (re)armed, so on a slow
+ * runner it lands in the middle of the test.
+ */
+async function recordProjectSyncs(page: Page) {
+  // The tab bar shows the sync button while a document is open.
+  await page.getByTestId('sidebar-file-Chapter 1.md').click();
+  await expect(page.getByTestId('project-sync')).toBeAttached();
+  await page.evaluate(() => {
+    const internals: unknown = Reflect.get(window, '__TAURI_INTERNALS__');
+    if (!internals || typeof internals !== 'object' || !('invoke' in internals) || typeof internals.invoke !== 'function') throw new Error('Tauri mock unavailable');
+    const original = internals.invoke.bind(internals);
+    const manual: string[] = [];
+    Reflect.set(window, '__MANUAL_SYNCS__', manual);
+    internals.invoke = (command: string, args: Record<string, unknown>) => {
+      if (command === 'sync_now') {
+        const button = document.querySelector('[data-testid="project-sync"]');
+        // Without the button a call cannot be classified: count it as manual.
+        if (!button) manual.push(`unclassified:${String(args?.projectDir)}`);
+        else if (button.getAttribute('aria-busy') === 'true') manual.push(String(args?.projectDir));
+      }
+      return original(command, args);
+    };
+  });
+}
+
+async function linkedOrManuallySynced(page: Page, mockState: { getInvokeCalls(): Promise<{ command: string }[]> }) {
+  const binds = (await mockState.getInvokeCalls()).filter((call) => call.command === 'bind_cloud_project');
+  const manual = await page.evaluate(() => [...(Reflect.get(window, '__MANUAL_SYNCS__') as string[])]);
+  return { binds, manual };
+}
+
 const modes = [
   { name: 'default application directory', directory: 'Novelist', folder: `${ENDPOINT}Novelist/`, mode: 'Novelist (default)' },
   { name: 'custom nested Unicode directory', directory: '写作/My Drafts', folder: `${ENDPOINT}%E5%86%99%E4%BD%9C/My%20Drafts/`, mode: 'custom directory' },
@@ -166,6 +201,7 @@ test.describe('[contract] Optional WebDAV application directory', () => {
       state.setSyncConfig(project, { enabled: true, webdav_url: 'https://dav.example.com/files/writer/', username: 'writer', password: 'legacy-password', interval_minutes: 30, legacy_remote_acknowledged: true, cloud_account: false });
     }, MOCK_PROJECT_DIR);
     await openRecentProject(app);
+    await recordProjectSyncs(app);
     await openSyncSettings(app, 'project');
     await expect(app.getByTestId('sync-use-endpoint-folder')).toBeChecked();
     await expect(app.getByTestId('sync-directory-mode')).toContainText('endpoint folder (legacy layout)');
@@ -187,14 +223,14 @@ test.describe('[contract] Optional WebDAV application directory', () => {
     expect((await savedSyncConfig(app))?.remote_directory).toBe('');
     expect((await savedSyncConfig(app))?.cloud_account).toBe(false);
     expect((await savedSyncConfig(app))?.enabled).toBe(true);
-    expect((await mockState.getInvokeCalls()).filter((call) => ['bind_cloud_project', 'sync_now'].includes(call.command))).toEqual([]);
+    expect(await linkedOrManuallySynced(app, mockState)).toEqual({ binds: [], manual: [] });
     await app.getByTestId('sync-use-endpoint-folder').uncheck();
     await expect.poll(async () => (await savedSyncConfig(app))?.remote_directory).toBe('Novelist');
     await expect(app.getByTestId('sync-directory-notice')).toContainText('Project sync is paused');
     await expect(app.locator('#sync-enabled')).toHaveAttribute('aria-checked', 'false');
     expect((await savedSyncConfig(app))?.enabled).toBe(false);
     expect((await savedSyncConfig(app))?.legacy_remote_acknowledged).toBe(false);
-    expect((await mockState.getInvokeCalls()).filter((call) => ['bind_cloud_project', 'sync_now'].includes(call.command))).toEqual([]);
+    expect(await linkedOrManuallySynced(app, mockState)).toEqual({ binds: [], manual: [] });
   });
 
   test('requires stopping a shared binding before editing its project directory and does not resume sync', async ({ app, mockState }) => {
