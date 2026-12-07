@@ -129,7 +129,7 @@
     flex-shrink: 0;
     display: flex;
     align-items: stretch;
-    min-height: 44px;
+    min-height: var(--novelist-touch-target);
     padding: 0 env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px);
     background: var(--novelist-bg-secondary);
     border-top: 1px solid var(--novelist-border-subtle, var(--novelist-border));
@@ -150,9 +150,9 @@
     display: none;
   }
   .format-btn {
-    flex: 0 0 44px;
-    width: 44px;
-    height: 44px;
+    flex: 0 0 var(--novelist-touch-target);
+    width: var(--novelist-touch-target);
+    height: var(--novelist-touch-target);
     display: inline-flex;
     align-items: center;
     justify-content: center;

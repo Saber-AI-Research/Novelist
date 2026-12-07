@@ -32,8 +32,9 @@ function expectSanitizerFailure(
   root: DocumentFragment | Element,
   reason: string,
   mode: 'final' | 'preview' = 'final',
+  label = reason,
 ): void {
-  expect(sanitizeGeneratedDom(root, mode)).toEqual({
+  expect.soft(sanitizeGeneratedDom(root, mode), label).toEqual({
     kind: 'error',
     error: { code: 'sanitizer_failure', reason },
   });
@@ -63,63 +64,65 @@ describe('[contract] styled-copy generated DOM sanitizer', () => {
     );
   });
 
-  it.each(['script', 'style', 'svg', 'iframe', 'object', 'form', 'video'])(
-    'rejects the disallowed <%s> element instead of preserving its subtree',
-    (tag) => {
+  it('rejects disallowed elements instead of preserving their subtree', () => {
+    for (const tag of ['script', 'style', 'svg', 'iframe', 'object', 'form', 'video']) {
       const section = element('section');
       section.append(element(tag, 'DROP'));
 
-      expectSanitizerFailure(section, 'disallowed_tag');
-    },
-  );
+      expectSanitizerFailure(section, 'disallowed_tag', 'final', `<${tag}>`);
+    }
+  });
 
-  it.each(['class', 'id', 'data-source', 'onclick', 'onerror', 'srcset', 'role'])(
-    'rejects source metadata attribute %s',
-    (attribute) => {
+  it('rejects source metadata attributes', () => {
+    for (const attribute of ['class', 'id', 'data-source', 'onclick', 'onerror', 'srcset', 'role']) {
       const paragraph = element('p', '正文');
       paragraph.setAttribute(attribute, 'source-value');
 
-      expectSanitizerFailure(paragraph, 'disallowed_attribute');
-    },
-  );
+      expectSanitizerFailure(paragraph, 'disallowed_attribute', 'final', attribute);
+    }
+  });
 
-  it.each(STYLE_ATTACKS)(
-    'rejects generated style bypass $property:$value',
-    ({ property, value }) => {
+  it('rejects every generated style bypass in the attack fixture', () => {
+    expect(STYLE_ATTACKS.length).toBeGreaterThan(0);
+    for (const { property, value } of STYLE_ATTACKS) {
       const paragraph = element('p', '正文');
       paragraph.setAttribute('style', `${property}:${value}`);
 
-      expectSanitizerFailure(paragraph, 'unsafe_style');
-    },
-  );
-
-  it.each([
-    'javascript:alert(1)',
-    'data:text/html,bad',
-    'blob:https://example.com/id',
-    'file:///tmp/private',
-    '/relative',
-    '//protocol.example/path',
-    '#internal',
-  ])('rejects non-HTTP(S) final anchor %s', (href) => {
-    const anchor = element('a', '链接');
-    anchor.setAttribute('href', href);
-
-    expectSanitizerFailure(anchor, 'unsafe_anchor_url');
+      expectSanitizerFailure(paragraph, 'unsafe_style', 'final', `${property}:${value}`);
+    }
   });
 
-  it.each([
-    'http://cdn.example.com/image.png',
-    'data:image/png;base64,AAAA',
-    'data:image/svg+xml;base64,PHN2Zz4=',
-    'blob:https://example.com/id',
-    'file:///tmp/image.png',
-  ])('rejects non-HTTPS final image %s', (src) => {
-    const image = element('img');
-    image.setAttribute('src', src);
-    image.setAttribute('alt', '图片');
+  it('rejects non-HTTP(S) final anchors', () => {
+    for (const href of [
+      'javascript:alert(1)',
+      'data:text/html,bad',
+      'blob:https://example.com/id',
+      'file:///tmp/private',
+      '/relative',
+      '//protocol.example/path',
+      '#internal',
+    ]) {
+      const anchor = element('a', '链接');
+      anchor.setAttribute('href', href);
 
-    expectSanitizerFailure(image, 'unsafe_image_url');
+      expectSanitizerFailure(anchor, 'unsafe_anchor_url', 'final', href);
+    }
+  });
+
+  it('rejects non-HTTPS final images', () => {
+    for (const src of [
+      'http://cdn.example.com/image.png',
+      'data:image/png;base64,AAAA',
+      'data:image/svg+xml;base64,PHN2Zz4=',
+      'blob:https://example.com/id',
+      'file:///tmp/image.png',
+    ]) {
+      const image = element('img');
+      image.setAttribute('src', src);
+      image.setAttribute('alt', '图片');
+
+      expectSanitizerFailure(image, 'unsafe_image_url', 'final', src);
+    }
   });
 
   it('allows branded preview data/blob images only in preview mode', () => {
@@ -132,7 +135,7 @@ describe('[contract] styled-copy generated DOM sanitizer', () => {
       image.setAttribute('alt', '预览图');
 
       expect(sanitizeGeneratedDom(image, 'preview').kind).toBe('ok');
-      expectSanitizerFailure(image, 'unsafe_image_url', 'final');
+      expectSanitizerFailure(image, 'unsafe_image_url', 'final', src);
     }
   });
 

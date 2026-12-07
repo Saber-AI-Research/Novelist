@@ -63,6 +63,43 @@ by **two** independent sources:
    has an independent pending cursor per window, so one window polling cannot
    consume another window's delivery.
 
+Once a dirty tab receives an external change, `TabState.externalConflict`
+keeps its file behind an explicit version choice. The flag is shared by all
+open tabs of that path, inherited by new panes, and follows tab renames.
+Normal saves, autosave, save-all, save-on-close and sync's pre-save barrier
+cannot overwrite it; they return to the version-choice UI. "Decide later" or
+Back hides that UI while retaining the flag and a visible review action.
+Only a successful explicit "Keep mine" write or "Load theirs" reload clears
+it. A failed read/write stays in the dialog, preserves the draft and offers
+retry. Version-choice callbacks carry the original path so a late completion
+cannot dismiss another file's pending dialog.
+
+Each tab also retains `baseContent`: the last disk text accepted at open,
+explicit reload or successful save, distinct from its live draft. Text,
+kanban/canvas and plugin document saves share `tabsStore.saveTab`; structured
+and plugin saves keep their existing no-auto-rename behavior. Normal writes
+use `write_file_if_unchanged` with that baseline, so a change already on disk
+is protected even before notify/poll delivery. A mismatch retains the draft,
+marks every same-path tab conflicted and opens the existing version-choice
+dialog without a second error toast. Already pending background saves do not
+reopen a deferred dialog on every attempt.
+
+The native command resolves the canonical destination and holds the normal
+text-write lock, compares decoded disk text, stages an atomic replacement,
+then checks the original disk bytes again before registering suppression and
+renaming. A missing file is a conflict rather than implicit recreation. An
+equal version is accepted without rewriting. Explicit Keep Mine and Save As
+remain deliberate overwrite paths. Successful completion advances each
+owner's accepted baseline, preserves edits typed in flight, and does not
+replace a newer explicit reload. Plugin snapshot/token validation stays in
+place around the shared save.
+
+This is optimistic checking, not a universal filesystem compare-and-swap:
+an uncooperative OS writer can still race the final check/rename gap. Pending
+conflict state is not a persisted recovery record. Imports, exports, binary
+assets and sidecars retain their separate write contracts; this does not
+claim release acceptance for every writer or process-termination recovery.
+
 The poll exists because the watcher has real coverage gaps that left external
 edits requiring a manual re-open:
 
@@ -112,11 +149,18 @@ which is exactly when the user is looking at it.
 
 ## Encoding-preserving saves
 
-Normal and conditional saves reject text that the original legacy encoding
+Empty-file creation reserves its final path with `create_new` instead of
+`exists()` followed by a truncating write. Existing entries, including dangling
+symlinks, remain intact; concurrent creators retry numbered names. Directory
+creation likewise retries the atomic `create_dir` collision instead of relying
+on a prior existence check. Both operations bound collision attempts. New
+nonempty template/chunk files keep the complete-body staging and no-clobber
+publication path described below.
+
+Normal and conditional saves reject text that the current legacy encoding
 cannot represent, before creating a temporary file or registering watcher
-suppression. The original disk bytes and encoding state remain unchanged;
-the save reports an error rather than silently replacing characters or
-converting to UTF-8.
+suppression. The original disk bytes remain unchanged; the save reports an
+error rather than silently replacing characters or converting to UTF-8.
 
 UTF-16LE and UTF-16BE saves explicitly encode UTF-16 code units with the original
 endianness and BOM, including surrogate pairs. `encoding_rs::Encoding::encode`
@@ -347,6 +391,12 @@ and its sync data are removed and nothing appears. A project whose identity
 already exists in the destination is opened instead of downloaded twice.
 
 ### Resolving conflicts
+
+Both sync settings entries render the same `SyncConflicts` choices. Before a
+frontend choice calls the native resolver, `resolveProjectSyncConflict` saves
+dirty tabs and flushes draft/plugin writes using the manual-sync barrier.
+Unfinished IME or failed saves stop the choice. The frontend then reconciles
+the editor and re-syncs; retryable errors remain beside the choices.
 
 A file changed differently on both sides is never transferred automatically.
 `resolve_sync_conflict(project, path, resolution)` settles one path from

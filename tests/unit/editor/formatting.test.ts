@@ -39,63 +39,40 @@ describe('toggleWrap', () => {
     expect(view.state.doc.toString()).toBe('hello **world**');
   });
 
-  it('strips ** when the selection already wraps the markers', () => {
-    view = makeView('hello **world**');
-    view.dispatch({ selection: { anchor: 6, head: 15 } }); // "**world**"
-    toggleWrap(view, '**');
-    expect(view.state.doc.toString()).toBe('hello world');
+  it('strips ** when the selection covers or sits just inside the markers', () => {
+    for (const [label, anchor, head] of [
+      ['selection already wraps the markers', 6, 15], // "**world**"
+      ['markers immediately surround the selection', 8, 13], // "world"
+    ] as const) {
+      view = makeView('hello **world**');
+      view.dispatch({ selection: { anchor, head } });
+      toggleWrap(view, '**');
+      expect.soft(view.state.doc.toString(), label).toBe('hello world');
+      view.destroy();
+      view = null;
+    }
   });
 
-  it('strips ** when markers immediately surround the selection', () => {
-    view = makeView('hello **world**');
-    view.dispatch({ selection: { anchor: 8, head: 13 } }); // "world"
-    toggleWrap(view, '**');
-    expect(view.state.doc.toString()).toBe('hello world');
-  });
-
-  it('strips ** when caret sits inside a bold run with no selection (CJK)', () => {
-    // Layout: "**姓名**:" — cursor placed between the two CJK chars.
-    const doc = '**姓名**:';
-    view = makeView(doc);
-    // Position between 姓 and 名 is char-index 3 (after "**姓").
-    view.dispatch({ selection: { anchor: 3 } });
-    toggleWrap(view, '**');
-    expect(view.state.doc.toString()).toBe('姓名:');
-  });
-
-  it('strips ** when caret is at the trailing edge of a bold run', () => {
-    // Caret right before the closing ** — CM6 sometimes resolves this to the
-    // marker node itself, so both resolution directions must be considered.
-    const doc = '**hi**';
-    view = makeView(doc);
-    view.dispatch({ selection: { anchor: 4 } }); // just after "hi"
-    toggleWrap(view, '**');
-    expect(view.state.doc.toString()).toBe('hi');
-  });
-
-  it('strips a bold run even with surrounding text on the same line', () => {
-    const doc = 'alpha **bold** beta';
-    view = makeView(doc);
-    // Cursor inside "bold" (between 'b' and 'o')
-    view.dispatch({ selection: { anchor: 8 } });
-    toggleWrap(view, '**');
-    expect(view.state.doc.toString()).toBe('alpha bold beta');
-  });
-
-  it('strips italic (*) when caret is inside an Emphasis node', () => {
-    const doc = 'hello *world*';
-    view = makeView(doc);
-    view.dispatch({ selection: { anchor: 9 } }); // inside "world"
-    toggleWrap(view, '*');
-    expect(view.state.doc.toString()).toBe('hello world');
-  });
-
-  it('strips inline code when caret is inside `...`', () => {
-    const doc = 'run `npm test` here';
-    view = makeView(doc);
-    view.dispatch({ selection: { anchor: 7 } }); // inside "npm test"
-    toggleWrap(view, '`');
-    expect(view.state.doc.toString()).toBe('run npm test here');
+  it('strips the enclosing inline node when the caret sits inside it with no selection', () => {
+    const cases: Array<[string, string, number, string, string]> = [
+      // Layout: "**姓名**:" — caret between 姓 and 名 is char-index 3 (after "**姓").
+      ['bold run (CJK)', '**姓名**:', 3, '**', '姓名:'],
+      // Caret right before the closing ** — CM6 sometimes resolves this to the
+      // marker node itself, so both resolution directions must be considered.
+      ['trailing edge of a bold run', '**hi**', 4, '**', 'hi'],
+      // Cursor inside "bold" (between 'b' and 'o')
+      ['bold run with surrounding text', 'alpha **bold** beta', 8, '**', 'alpha bold beta'],
+      ['italic (*) Emphasis node', 'hello *world*', 9, '*', 'hello world'],
+      ['inline code', 'run `npm test` here', 7, '`', 'run npm test here'],
+    ];
+    for (const [label, doc, anchor, marker, expected] of cases) {
+      view = makeView(doc);
+      view.dispatch({ selection: { anchor } });
+      toggleWrap(view, marker);
+      expect.soft(view.state.doc.toString(), label).toBe(expected);
+      view.destroy();
+      view = null;
+    }
   });
 
   it('[regression] Cmd+B with the caret right after **x** keeps the caret after the text', () => {

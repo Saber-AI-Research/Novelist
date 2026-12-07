@@ -162,7 +162,7 @@
     background: rgba(248, 81, 73, 0.1);
   }
   .act.accept {
-    color: #fff;
+    color: var(--novelist-on-accent);
     background: var(--novelist-accent);
   }
   .act.accept:not(:disabled):hover {

@@ -73,6 +73,7 @@ class UiStore {
   splitRatio = $state(readNumber(SPLIT_RATIO_KEY, 0.5, 0.2, 0.8));
   zenMode = $state(false);
   settingsOpen = $state(false);
+  syncSettingsPane = $state<'cloud' | 'project' | 'account'>('cloud');
   /** Section Settings should show when it next opens (consumed by Settings). */
   settingsInitialSection = $state<string | null>(null);
   /** When on, F12 opens the native WebView DevTools. Persisted per-machine. */

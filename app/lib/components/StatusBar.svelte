@@ -56,4 +56,8 @@
   :global(html[data-layout='phone']) .status-cursor-sep {
     display: none;
   }
+  :global(html[data-mobile='true']) [data-testid='status-bar'] {
+    min-height: 24px;
+    line-height: 1.25;
+  }
 </style>

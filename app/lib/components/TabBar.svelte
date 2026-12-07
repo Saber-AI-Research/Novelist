@@ -3,6 +3,7 @@
   import { uiStore } from '$lib/stores/ui.svelte';
   import { t } from '$lib/i18n';
   import EditorShareMenu from './EditorShareMenu.svelte';
+  import ProjectSyncButton from './ProjectSyncButton.svelte';
   import { SIDEBAR_PATH_MIME, hasSidebarPath, openPathInPane } from '$lib/services/pane-drop';
   import { platform } from '$lib/stores/platform.svelte';
 
@@ -206,6 +207,9 @@
 </div>
   {#if paneTabs.length > 0}
     <div class="share-slot">
+      {#if !platform.touchShell}
+        <ProjectSyncButton />
+      {/if}
       <EditorShareMenu paneId={effectivePaneId} />
     </div>
   {/if}
@@ -214,6 +218,9 @@
 <style>
   .tab-bar-row { position: relative; }
   .share-slot {
+    display: flex;
+    align-items: center;
+    gap: 6px;
     flex-shrink: 0;
     padding: 0 8px;
     position: relative;
@@ -268,7 +275,7 @@
   @media (pointer: coarse) {
     /* !important: the row/button sizes are inline styles. */
     .tab-bar-row {
-      height: 44px !important;
+      height: var(--novelist-touch-target) !important;
     }
     .tab-bar {
       -webkit-overflow-scrolling: touch;
@@ -280,8 +287,8 @@
       user-select: none;
     }
     .close-btn {
-      width: 44px !important;
-      height: 44px !important;
+      width: var(--novelist-touch-target) !important;
+      height: var(--novelist-touch-target) !important;
       margin-left: 0 !important;
       margin-right: -0.75rem;
       font-size: 0.75rem !important;

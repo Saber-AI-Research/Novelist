@@ -43,3 +43,14 @@ export function pathStartsWithChild(path: string, parent: string): boolean {
 export function pathIsWithin(path: string, root: string): boolean {
   return pathsEqual(path, root) || pathStartsWithChild(path, root);
 }
+
+/** `/Users/<name>/…` (macOS) or `/home/<name>/…` (Linux) shown as `~/…`. */
+export function shortenHomePath(path: string): string {
+  for (const home of ['/Users/', '/home/']) {
+    if (!path.startsWith(home)) continue;
+    const rest = path.slice(home.length);
+    const slashIdx = rest.indexOf('/');
+    return slashIdx !== -1 ? '~' + rest.slice(slashIdx) : '~';
+  }
+  return path;
+}

@@ -3,7 +3,7 @@ import {
   EditorView, ViewPlugin, lineNumbers, highlightActiveLine, keymap, drawSelection,
   dropCursor, rectangularSelection, scrollPastEnd, placeholder,
 } from '@codemirror/view';
-import { defaultKeymap, history, historyKeymap, indentWithTab, cursorLineUp, cursorLineDown, selectLineUp, selectLineDown } from '@codemirror/commands';
+import { defaultKeymap, history, historyKeymap, indentWithTab, cursorLineUp, cursorLineDown, selectLineUp, selectLineDown, selectDocStart, selectDocEnd } from '@codemirror/commands';
 import { markdown, markdownLanguage, markdownKeymap } from '@codemirror/lang-markdown';
 import { json } from '@codemirror/lang-json';
 import { GFM } from '@lezer/markdown';
@@ -19,6 +19,7 @@ import { mermaidPlugin } from './mermaid';
 import { mathPlugin } from './math';
 import { tablePlugin } from './table';
 import { imeComposingField, imeGuardPlugin } from './ime-guard';
+import { mobileCaretViewport } from './mobile-caret-viewport';
 import { typewriterPlugin, lineFocusPlugin } from './zen';
 import { codeLanguages } from './languages';
 import { slashCommandExtension } from './slash-commands';
@@ -569,6 +570,7 @@ export function createEditorExtensions(options?: EditorOptions): Extension[] {
     imeComposingField,
     imeGuardPlugin,
     selectedQuoteInputHandler,
+    mobileCaretViewport,
     // NO lineWrapping for tall docs — same reason as large files:
     // CM6's height estimation for unseen wrapped lines is inaccurate,
     // especially with CJK text and bold headings. Over 5000+ lines the
@@ -578,12 +580,7 @@ export function createEditorExtensions(options?: EditorOptions): Extension[] {
     ...(options?.tallDoc ? [] : [EditorView.lineWrapping]),
     novelistTheme,
     keymap.of([
-      // Cmd+Up/Down should move one logical editor line, not jump to the
-      // document edges. CM6's line commands retain the goal column, so an
-      // Up/Down pair returns to the original caret when the intervening line
-      // can represent that column. Shift keeps the native range extension.
-      { key: 'Mod-ArrowUp', run: cursorLineUp, shift: selectLineUp },
-      { key: 'Mod-ArrowDown', run: cursorLineDown, shift: selectLineDown },
+      ...verticalNavigationKeymap,
 
       ...structuralHierarchyKeymap,
       indentWithTab,
@@ -650,6 +647,7 @@ function createLargeFileExtensions(): Extension[] {
     imeComposingField,
     imeGuardPlugin,
     selectedQuoteInputHandler,
+    mobileCaretViewport,
     // NO lineWrapping for large files — CM6's line-height estimation is
     // inaccurate for unseen wrapped lines, causing scroll jumps on click
     // after scrolling tens of thousands of lines. Fixed-width lines have
@@ -659,8 +657,7 @@ function createLargeFileExtensions(): Extension[] {
     novelistSearch,
     keymap.of([
       ...structuralHierarchyKeymap,
-      { key: 'Mod-ArrowUp', run: cursorLineUp, shift: selectLineUp },
-      { key: 'Mod-ArrowDown', run: cursorLineDown, shift: selectLineDown },
+      ...verticalNavigationKeymap,
 
       indentWithTab,
       ...defaultKeymap,
@@ -681,13 +678,19 @@ function createReadOnlyExtensions(): Extension[] {
     novelistTheme,
     novelistSearch,
     keymap.of([
-      { key: 'Mod-ArrowUp', run: cursorLineUp, shift: selectLineUp },
-      { key: 'Mod-ArrowDown', run: cursorLineDown, shift: selectLineDown },
+      ...verticalNavigationKeymap,
       ...searchKeymapNoModF,
       { key: 'Mod-f', run: openOrRefocusSearch },
     ]),
   ];
 }
+
+const verticalNavigationKeymap = [
+  { mac: 'Cmd-Shift-ArrowUp', run: selectDocStart },
+  { mac: 'Cmd-Shift-ArrowDown', run: selectDocEnd },
+  { key: 'Mod-ArrowUp', run: cursorLineUp, shift: selectLineUp },
+  { key: 'Mod-ArrowDown', run: cursorLineDown, shift: selectLineDown },
+];
 
 export function createEditorState(doc: string, extensions: Extension[]): EditorState {
   return EditorState.create({ doc, extensions });

@@ -42,17 +42,21 @@ beforeEach(() => {
 });
 
 describe('[precision] layout classification', () => {
-  it.each([
-    [320, 'phone'], [767, 'phone'], [768, 'tablet'], [1023, 'tablet'], [1199, 'tablet'], [1200, 'desktop'], [2560, 'desktop'],
-  ] as const)('formFactorForWidth(%i) = %s', (width, expected) => {
-    expect(formFactorForWidth(width)).toBe(expected);
+  it('classifies form factor by width at each breakpoint', () => {
+    for (const [width, expected] of [
+      [320, 'phone'], [767, 'phone'], [768, 'tablet'], [1023, 'tablet'], [1199, 'tablet'], [1200, 'desktop'], [2560, 'desktop'],
+    ] as const) {
+      expect.soft(formFactorForWidth(width), `formFactorForWidth(${width})`).toBe(expected);
+    }
   });
 
-  it.each([
-    [false, 390, 'phone'], [false, 900, 'desktop'], [false, 1280, 'desktop'],
-    [true, 390, 'phone'], [true, 834, 'tablet'], [true, 1194, 'tablet'], [true, 1366, 'desktop'],
-  ] as const)('shellLayoutFor(mobile=%s, %i) = %s', (mobile, width, expected) => {
-    expect(shellLayoutFor(mobile, width)).toBe(expected);
+  it('chooses the shell layout from the mobile flag and width', () => {
+    for (const [mobile, width, expected] of [
+      [false, 390, 'phone'], [false, 900, 'desktop'], [false, 1280, 'desktop'],
+      [true, 390, 'phone'], [true, 834, 'tablet'], [true, 1194, 'tablet'], [true, 1366, 'desktop'],
+    ] as const) {
+      expect.soft(shellLayoutFor(mobile, width), `shellLayoutFor(mobile=${mobile}, ${width})`).toBe(expected);
+    }
   });
 });
 

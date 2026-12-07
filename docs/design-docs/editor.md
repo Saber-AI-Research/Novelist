@@ -4,6 +4,29 @@ Novelist's editor is CodeMirror 6 with extensive custom decoration and
 interaction work. These invariants have been stabilized through real
 regressions — preserve them when touching anything under `app/lib/editor/`.
 
+## Mobile keyboard caret visibility
+
+Async file-open focus uses `focusOpenedEditor` in both the editor mount and the
+desktop sidebar's already-open-tab path. It respects another text input and
+visible modal/menu layers; inert drawers do not count as open layers. The
+editor cancels its pending autofocus frame on view cleanup and checks the
+captured view identity before focusing. A late read must not reopen the
+keyboard behind Settings or commit a sidebar rename by stealing its focus.
+
+`app/lib/editor/mobile-caret-viewport.ts` observes the editor scroller's size
+and visual viewport resize/scroll events on mobile. After layout, a CodeMirror
+measure request checks the focused prose caret against the intersection of the
+scroller and visible viewport, then adjusts only the scroller's `scrollTop`.
+This covers Android WebView resize and visual-viewport-only keyboard changes,
+including keyboard candidate-panel height changes. It never dispatches a
+transaction or rewrites the native selection during composition, and ignores
+embedded editing hosts such as table cells. It is included in normal/tall and
+large editable extension sets; observers/listeners are removed on destruction.
+
+Browser regression: `tests/e2e/specs/mobile/keyboard-caret.spec.ts` checks both
+resize paths, continued CJK text insertion, focus retention and keyboard close.
+These geometry simulations do not replace real Android IME acceptance.
+
 ## Zen line focus
 
 `app/lib/editor/zen.ts` provides `typewriterPlugin` and `lineFocusPlugin`.
@@ -36,6 +59,31 @@ decorations and use uniform heading font sizes via
 Huge-file scroll stabilizer: see `docs/design-docs/scroll-stabilizer-bug.md`
 for the three-layer native guard that prevents catastrophic `scrollTop`
 jumps after scrollbar-drag in 150k+ line files.
+
+### Split large documents into editable files
+
+`documentChunks` consumes the captured immutable CodeMirror `Text` lazily.
+It prefers ATX H1 boundaries outside ordinary fenced blocks, then limits every
+part to 512 KiB of UTF-8 text and 5000 logical lines. This also bounds a single
+very long CJK paragraph and a long chapter despite existing H1 headings. No
+surrogate pair is split; joining the parts reproduces the editor text exactly,
+including its final newline state. New files use UTF-8 and the editor's line
+endings; the source file is never rewritten. A hard size boundary may divide
+Markdown syntax across files, so this is a text split rather than an AST export.
+
+`services/document-split.ts` publishes complete parts using the existing native
+`create_file_with_body` operation. Collisions receive unique names; the returned
+paths and actual destination directory are authoritative. Publication stops
+at the first error and reports the exact completed count, leaving those files
+available. A retry creates another directory rather than removing or replacing
+partial output. The editor snapshots the source and destination before async
+work, disables duplicate activation, and reports success/partial failure in
+the read-only banner instead of a blocking success alert. It refreshes only
+the still-current project.
+
+Source splitting has focused unit and browser coverage (including mobile
+widths); simulated file metadata selects the read-only UI in browser fixtures.
+Those fixtures are not a native large-file performance benchmark.
 
 ## CM6 block widget decorations (images)
 

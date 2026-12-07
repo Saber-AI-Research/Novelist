@@ -123,6 +123,37 @@ test.describe('AI Talk — sessions', () => {
     await expect(tabs).toHaveCount(1);
   });
 
+  test('× removes the saved chat so it does not return on reload', async ({ app }) => {
+    await clearAiTalkStorage(app);
+    await enterProject(app);
+    await app.getByTestId('panel-toggle-ai-talk').click();
+    await app.getByTestId('ai-talk-session-new').click();
+    const tabs = app.locator('[data-testid^="ai-talk-session-tab-"]');
+    await expect(tabs).toHaveCount(2);
+    const saved = () => app.evaluate(() => (window as any).__TAURI_MOCK_STATE__.residue.aiSessionCount);
+    await expect.poll(saved).toBe(2);
+
+    const firstTab = tabs.first();
+    await firstTab.hover();
+    await firstTab.locator('[data-testid^="ai-talk-session-close-"]').click();
+    await expect(tabs).toHaveCount(1);
+    await expect.poll(saved).toBe(1);
+    const calls = await app.evaluate(() => (window as any).__TAURI_MOCK_STATE__.invokeCalls
+      .filter((call: { command: string }) => call.command === 'delete_ai_session').length);
+    expect(calls).toBe(1);
+  });
+
+  test('auto-close is off by default and can be changed', async ({ app }) => {
+    await clearAiTalkStorage(app);
+    await enterProject(app);
+    await app.getByTestId('panel-toggle-ai-talk').click();
+    await app.getByRole('button', { name: /settings|设置/i }).first().click();
+    const select = app.getByTestId('ai-talk-auto-close');
+    await expect(select).toHaveValue('never');
+    await select.selectOption('3d');
+    expect(await app.evaluate(() => localStorage.getItem('novelist:ai-talk:auto-close:v1'))).toBe('3d');
+  });
+
   test('preset picker lists built-in presets', async ({ app }) => {
     await clearAiTalkStorage(app);
     await enterProject(app);

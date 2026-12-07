@@ -20,6 +20,7 @@ pub mod naming;
 pub mod plugin;
 pub mod portable;
 pub mod project;
+pub mod projects_folder;
 pub mod publish;
 pub mod recent;
 pub mod settings;

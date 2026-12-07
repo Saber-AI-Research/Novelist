@@ -1,5 +1,6 @@
 <script lang="ts">
   import { aiTalkSettings, PROVIDER_TEMPLATES } from './settings.svelte';
+  import { aiTalkAutoClose, AI_TALK_AUTO_CLOSE_OPTIONS, type AiTalkAutoClose } from './sessions.svelte';
   import PromptPresetManager from './PromptPresetManager.svelte';
   import { t } from '$lib/i18n';
   import SettingsSwitch from '$lib/components/SettingsSwitch.svelte';
@@ -163,6 +164,19 @@
       onCheckedChange={(checked) => aiTalkSettings.update({ includeSelection: checked })}
     />
   </div>
+  <label class="full">
+    <span>{t('settings.aiTalk.autoClose')}</span>
+    <select
+      data-testid="ai-talk-auto-close"
+      value={aiTalkAutoClose.value}
+      onchange={(e) => aiTalkAutoClose.set(e.currentTarget.value as AiTalkAutoClose)}
+    >
+      {#each AI_TALK_AUTO_CLOSE_OPTIONS as option (option)}
+        <option value={option}>{t(`settings.aiTalk.autoClose.${option}`)}</option>
+      {/each}
+    </select>
+    <small class="field-hint">{t('settings.aiTalk.autoCloseHint')}</small>
+  </label>
   <p class="hint">{t('settings.aiTalk.hint')}</p>
 </div>
 
@@ -196,6 +210,10 @@
   .full {
     grid-column: 1 / -1;
   }
+  .field-hint {
+    font-size: 11px;
+    color: var(--novelist-text-tertiary, var(--novelist-text-secondary));
+  }
   .switch-row {
     grid-column: 1 / -1;
   }
@@ -209,7 +227,7 @@
   }
   .delete-confirm p { flex: 1 0 100%; margin: 0; font-size: 12px; overflow-wrap: anywhere; }
   .danger { color: var(--novelist-error, #c43c3c); }
-  button:focus-visible, input:focus-visible, textarea:focus-visible {
+  button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible {
     outline: 2px solid var(--novelist-accent);
     outline-offset: 2px;
   }
@@ -227,6 +245,7 @@
     min-width: 0;
   }
   input,
+  select,
   textarea {
     min-width: 0;
     background: var(--novelist-bg);
@@ -242,6 +261,7 @@
   }
   /* iOS zooms the page when focusing a field under 16px. */
   :global(html[data-mobile='true']) input,
+  :global(html[data-mobile='true']) select,
   :global(html[data-mobile='true']) textarea {
     font-size: 16px;
   }
@@ -300,7 +320,8 @@
     label { grid-column: 1 / -1; }
   }
   :global(html[data-mobile='true']) button { min-height: 44px; font-size: 16px; }
-  :global(html[data-mobile='true']) input { min-height: 44px; }
+  :global(html[data-mobile='true']) input,
+  :global(html[data-mobile='true']) select { min-height: 44px; }
   :global(html[data-mobile='true']) label,
   :global(html[data-mobile='true']) .section-label { font-size: 16px; }
   :global(html[data-mobile='true']) .hint,

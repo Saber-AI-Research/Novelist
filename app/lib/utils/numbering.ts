@@ -19,6 +19,20 @@ export function parseNumber(s: string): ParsedNumber | null {
   return null;
 }
 
+/**
+ * Looser parser used for sidebar chapter sorting so colloquial forms such as
+ * "一百十" (110) or "一千零十二" (1012) still order numerically alongside
+ * canonical forms.
+ */
+export function parseNumberLoose(s: string): number | null {
+  if (/^\d+$/.test(s)) {
+    return parseInt(s, 10);
+  }
+  const cn = parseChineseLowerForSort(s);
+  if (cn !== null) return cn;
+  return parseRoman(s);
+}
+
 export function formatNumber(value: number, style: NumberStyle): string {
   switch (style.kind) {
     case 'arabic':
@@ -52,6 +66,12 @@ function parseChineseLower(s: string): number | null {
   return v;
 }
 
+function parseChineseLowerForSort(s: string): number | null {
+  if (s.length === 0) return null;
+  if (s === '零') return 0;
+  return parseChineseLowerLoose(s);
+}
+
 function parseChineseLowerLoose(s: string): number | null {
   if (s.length === 0) return null;
   // Single digit
@@ -60,20 +80,42 @@ function parseChineseLowerLoose(s: string): number | null {
     const d = CN_LOWER_DIGIT_MAP.get(s);
     return d === undefined || d === 0 ? null : d;
   }
+  // X千 [...] (1000–9999)
+  const qianIdx = s.indexOf('千');
+  if (qianIdx > 0) {
+    if (qianIdx !== 1) return null;
+    const thousands = CN_LOWER_DIGIT_MAP.get(s[0]);
+    if (thousands === undefined || thousands === 0) return null;
+    const rest = s.slice(qianIdx + 1);
+    if (rest.length === 0) return thousands * 1000;
+    if (rest.startsWith('零')) {
+      const afterZero = rest.slice(1);
+      if (afterZero.length === 0 || afterZero.startsWith('零') || afterZero.includes('百')) {
+        return null;
+      }
+      const sub = parseChineseLowerLoose(afterZero);
+      if (sub === null || sub >= 100) return null;
+      return thousands * 1000 + sub;
+    }
+    if (!rest.includes('百')) return null;
+    const sub = parseChineseLowerLoose(rest);
+    if (sub === null || sub >= 1000) return null;
+    return thousands * 1000 + sub;
+  }
   // 十X (11–19)
   if (s.startsWith('十') && s.length === 2) {
     const d = CN_LOWER_DIGIT_MAP.get(s[1]);
-    return d === undefined ? null : 10 + d;
+    return d === undefined || d === 0 ? null : 10 + d;
   }
   // X十 or X十Y (20–99)
   const shiIdx = s.indexOf('十');
   if (shiIdx > 0 && !s.includes('百')) {
     const tens = CN_LOWER_DIGIT_MAP.get(s[shiIdx - 1]);
-    if (tens === undefined) return null;
+    if (tens === undefined || tens === 0) return null;
     if (s.length === shiIdx + 1) return tens * 10;
     if (s.length === shiIdx + 2) {
       const ones = CN_LOWER_DIGIT_MAP.get(s[shiIdx + 1]);
-      if (ones === undefined) return null;
+      if (ones === undefined || ones === 0) return null;
       return tens * 10 + ones;
     }
     return null;
@@ -81,26 +123,40 @@ function parseChineseLowerLoose(s: string): number | null {
   // X百 [零Y | Y十 | Y十Z]
   const baiIdx = s.indexOf('百');
   if (baiIdx > 0) {
-    const hundreds = CN_LOWER_DIGIT_MAP.get(s[baiIdx - 1]);
-    if (hundreds === undefined) return null;
+    if (baiIdx !== 1) return null;
+    const hundreds = CN_LOWER_DIGIT_MAP.get(s[0]);
+    if (hundreds === undefined || hundreds === 0) return null;
     const rest = s.slice(baiIdx + 1);
     if (rest.length === 0) return hundreds * 100;
     // 零Y: 一百零三
     if (rest.startsWith('零') && rest.length === 2) {
       const ones = CN_LOWER_DIGIT_MAP.get(rest[1]);
-      if (ones === undefined) return null;
+      if (ones === undefined || ones === 0) return null;
       return hundreds * 100 + ones;
     }
-    // Y or Y十 or Y十Z
+    // Y十 or Y十Z
     const sub = parseChineseLowerLoose(rest);
-    if (sub === null) return null;
+    if (sub === null || sub >= 100) return null;
     return hundreds * 100 + sub;
   }
   return null;
 }
 
 function formatChineseLower(n: number): string {
-  if (n < 1 || n > 999) throw new Error(`formatChineseLower: out of range ${n}`);
+  if (n < 1 || n > 9999) throw new Error(`formatChineseLower: out of range ${n}`);
+  if (n >= 1000) {
+    const thousands = Math.floor(n / 1000);
+    const rest = n % 1000;
+    const head = CN_LOWER_DIGITS[thousands] + '千';
+    if (rest === 0) return head;
+    if (rest < 10) return head + '零' + CN_LOWER_DIGITS[rest];
+    if (rest < 20) {
+      const ones = rest - 10;
+      return head + '零一十' + (ones === 0 ? '' : CN_LOWER_DIGITS[ones]);
+    }
+    if (rest < 100) return head + '零' + formatChineseLower(rest);
+    return head + formatChineseLower(rest);
+  }
   if (n < 10) return CN_LOWER_DIGITS[n];
   if (n === 10) return '十';
   if (n < 20) return '十' + CN_LOWER_DIGITS[n - 10];
