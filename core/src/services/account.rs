@@ -301,11 +301,67 @@ async fn vault_write(
 
 // Restored user configuration has an independent lifetime from Novelist login.
 pub(crate) async fn config_vault_read(key: &str) -> Result<Option<String>, AppError> {
+    #[cfg(test)]
+    if let Some(vault) = test_config_vault::active() {
+        return Ok(vault.get(key).cloned());
+    }
     vault_read("novelist-config", key).await
 }
 
 pub(crate) async fn config_vault_write(key: &str, value: Option<&str>) -> Result<(), AppError> {
+    #[cfg(test)]
+    if test_config_vault::write(key, value) {
+        return Ok(());
+    }
     vault_write("novelist-config", key, value).await
+}
+
+/// Test seam: an in-memory `novelist-config` vault, so tests whose subject is
+/// not the OS credential store neither need one (Linux CI has no Secret
+/// Service) nor touch the developer's real Keychain. Off unless a test holds
+/// the guard; pair it with `#[serial]` like the other process-wide state.
+#[cfg(test)]
+pub(crate) mod test_config_vault {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    static VAULT: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+
+    fn lock() -> std::sync::MutexGuard<'static, Option<HashMap<String, String>>> {
+        VAULT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) struct Guard(());
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            *lock() = None;
+        }
+    }
+
+    pub(crate) fn install() -> Guard {
+        *lock() = Some(HashMap::new());
+        Guard(())
+    }
+
+    pub(super) fn active() -> Option<HashMap<String, String>> {
+        lock().clone()
+    }
+
+    /// Applies the write when the in-memory vault is installed.
+    pub(super) fn write(key: &str, value: Option<&str>) -> bool {
+        let mut vault = lock();
+        let Some(map) = vault.as_mut() else {
+            return false;
+        };
+        match value {
+            Some(value) => map.insert(key.to_owned(), value.to_owned()),
+            None => map.remove(key),
+        };
+        true
+    }
 }
 
 fn http_client() -> Result<&'static Client, AppError> {
