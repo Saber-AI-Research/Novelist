@@ -57,10 +57,28 @@ export function projectSyncButtonTests(touch: boolean) {
     await expect(app.getByTestId(id)).toBeVisible();
   }
 
+  /**
+   * Opening a synced project starts a full background scan on the first
+   * one-second tick. Let it run and settle it cleanly (the next scan is then
+   * minutes away), so the counts below are the manual action's own and do
+   * not depend on how quickly a loaded runner reaches the click.
+   */
+  async function openSynced(app: Page) {
+    await open(app);
+    await expect.poll(() => app.evaluate(() => (window as unknown as SyncWindow).__MANUAL_SYNC_TEST__.calls)).toBe(1);
+    await app.evaluate((result) => {
+      const state = (window as unknown as SyncWindow).__MANUAL_SYNC_TEST__;
+      state.release(result);
+      state.release = () => {};
+      state.calls = 0;
+      state.saved = undefined;
+    }, { ...SUCCESS, last_sync: null, files_uploaded: 0 });
+  }
+
   test.describe('manual project sync', () => {
     test('saves before syncing, blocks duplicate submissions and reports completion', async ({ app, mockState }, testInfo) => {
       await installSync(app);
-      await open(app);
+      await openSynced(app);
       await app.evaluate(content => (window as unknown as SyncWindow).__test_api__
         .setActiveEditorDocument(content, { anchor: 0, head: 0 }), CONTENT);
       const button = app.getByTestId(id);
@@ -106,7 +124,7 @@ export function projectSyncButtonTests(touch: boolean) {
 
     test('keeps local edits when offline and allows retry', async ({ app }) => {
       await installSync(app);
-      await open(app);
+      await openSynced(app);
       await app.evaluate(content => {
         Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => false });
         return (window as unknown as SyncWindow).__test_api__.setActiveEditorDocument(content, { anchor: 0, head: 0 });
@@ -131,7 +149,7 @@ export function projectSyncButtonTests(touch: boolean) {
 
     test('shows conflicts instead of success and opens resolution settings', async ({ app }) => {
       await installSync(app);
-      await open(app);
+      await openSynced(app);
       await app.getByTestId(id).click();
       await expect.poll(() => app.evaluate(() => (window as unknown as SyncWindow).__MANUAL_SYNC_TEST__.calls)).toBe(1);
       await app.evaluate(result => (window as unknown as SyncWindow).__MANUAL_SYNC_TEST__.release(result), {
@@ -166,7 +184,7 @@ export function projectSyncButtonTests(touch: boolean) {
           return original(command, args);
         };
       }, MOCK_PROJECT_DIR);
-      await open(app);
+      await openSynced(app);
       await app.getByTestId(id).click();
       await expect.poll(() => app.evaluate(() => (window as unknown as SyncWindow).__MANUAL_SYNC_TEST__.calls)).toBe(1);
       await app.evaluate(result => (window as unknown as SyncWindow).__MANUAL_SYNC_TEST__.release(result), {
@@ -193,7 +211,7 @@ export function projectSyncButtonTests(touch: boolean) {
           return original(command, args);
         };
       });
-      await open(app);
+      await openSynced(app);
       await app.getByTestId(id).click();
       await expect.poll(() => app.evaluate(() => (window as unknown as SyncWindow).__MANUAL_SYNC_TEST__.calls)).toBe(1);
       await app.evaluate(result => (window as unknown as SyncWindow).__MANUAL_SYNC_TEST__.release(result), {

@@ -1841,6 +1841,8 @@ mod tests {
     #[tokio::test]
     #[serial(sync_data_dir)]
     async fn restore_retains_directory_without_remote_actions_or_cross_root_adoption() {
+        // A restored profile clears its OS vault slot; keep that in memory.
+        let _vault = crate::services::account::test_config_vault::install();
         let cloud = Cloud::new();
         let old: AccountProfile = serde_json::from_value(
             serde_json::json!({"endpoint":cloud.server.url,"username":USER,"connected_at":"old"}),
