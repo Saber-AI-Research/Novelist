@@ -99,6 +99,8 @@ performance/clarity as long as observable behavior doesn't change.
 | `app/lib/utils/*.ts` | Word count, file sort, placeholder parser, numbering, etc. |
 | `app/lib/updater.ts` + updater signing | App auto-update |
 | WebDAV sync (`get_sync_config`, `sync_now`) | Cross-machine sync |
+| `core/src/mcp/` + `services/file_sort.rs` (`novelist mcp`) | Stdio MCP server for external agents: scope, journal/undo, audit |
+| `services/agent_bridge.rs` + `app/lib/services/agent-bridge.ts` | Opt-in local editor bridge for MCP agents (Settings toggle, status-bar indicator) |
 | Auto-save | `tabsStore` save loop |
 | Cross-window broadcast (`broadcast_file_renamed` + `file-renamed` event) | Multi-window coherence |
 | Startup instrumentation (`startup-timing.ts` + `log_startup_phase`) | Perf telemetry |

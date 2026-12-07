@@ -7,7 +7,8 @@
   import { tabsStore, registerEditorView, unregisterEditorView, saveEditorState, getSavedEditorState, getEditorView } from '$lib/stores/tabs.svelte';
   import { focusOpenedEditor } from '$lib/editor/focus-after-open';
   import { Transaction } from '@codemirror/state';
-  import { remoteChangeAnnotation } from '$lib/editor/annotations';
+  import { agentEditAnnotation, remoteChangeAnnotation } from '$lib/editor/annotations';
+  import { FILE_SIZE_LARGE, FILE_SIZE_READONLY, LARGE_DOC_LINES } from '$lib/editor/size-tiers';
   import { projectStore } from '$lib/stores/project.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { platform } from '$lib/stores/platform.svelte';
@@ -39,10 +40,7 @@ import {
     headings?: HeadingItem[];
   }
 
-  // --- Three-tier thresholds ---
-  const FILE_SIZE_LARGE = 1024 * 1024;          // 1MB — disable WYSIWYG
-  const FILE_SIZE_READONLY = 3.5 * 1024 * 1024; // 3.5MB — read-only mode
-  const LARGE_DOC_LINES = 5000;
+  // --- Three-tier thresholds (shared with the agent bridge) ---
 
   let {
     paneId,
@@ -306,7 +304,15 @@ import {
         queueMicrotask(loadTab);
       }
       if (update.docChanged) {
-        liveWordCount += countWordDelta(update.startState.doc, update.state.doc, update.changes);
+        const delta = countWordDelta(update.startState.doc, update.state.doc, update.changes);
+        liveWordCount += delta;
+        // Agent edits (live bridge) are not the author's writing: move the
+        // session baseline past them so daily statistics skip them.
+        const isAgent = update.transactions.some(tr => tr.annotation(agentEditAnnotation));
+        if (isAgent) {
+          lastKnownWordCount += delta;
+          if (sessionStartTime !== null) sessionLastSampled += delta;
+        }
         const t = getActiveTab();
         if (t) {
           tabsStore.markDirty(t.id);
@@ -324,6 +330,7 @@ import {
                   annotations: [
                     remoteChangeAnnotation.of(true),
                     Transaction.addToHistory.of(false),
+                    ...(isAgent ? [agentEditAnnotation.of(true)] : []),
                   ],
                 });
                 tabsStore.markDirty(other.id);
@@ -334,7 +341,7 @@ import {
         scheduleStatsUpdate(update.state);
         // Start session tracking on first keystroke. Pre-edit word count is
         // the baseline for the additions accumulator.
-        if (sessionStartTime === null) {
+        if (sessionStartTime === null && !isAgent) {
           sessionStartTime = Date.now();
           sessionLastSampled = lastKnownWordCount;
           sessionWordsAdded = 0;

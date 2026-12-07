@@ -36,7 +36,7 @@ tauri-plugin-mobile-support = { path = "plugins/tauri-plugin-mobile-support" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "sync", "process", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "net", "sync", "process", "time"] }
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -92,6 +92,11 @@ arboard = { version = "3", default-features = false, features = ["image-data"] }
 png = "0.17"
 # Explicit platform backends: keyring has no secure default implementation.
 keyring = { version = "3.6.3", default-features = false }
+# `novelist mcp`: stdio MCP server for external agents (feature `mcp`).
+# Desktop only; see docs/design-docs/mcp-agent-interface.md.
+rmcp = { version = "3.12", optional = true, default-features = false, features = ["server", "transport-io"] }
+trash = { version = "5.4", optional = true }
+unicode-normalization = { version = "0.1", optional = true }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["default-tls"] }
@@ -127,7 +132,10 @@ keyring = { version = "3.6.3", default-features = false, features = ["sync-secre
 unexpected_cfgs = "allow"
 
 [features]
-default = ["sync"]
+default = ["sync", "mcp"]
+# The `novelist mcp` subcommand. Its dependencies exist only in the desktop
+# target table, so mobile builds compile none of it even with the feature on.
+mcp = ["dep:rmcp", "dep:trash", "dep:unicode-normalization"]
 dev = ["tauri/devtools", "codegen"]
 codegen = ["dep:specta-typescript"]
 sync = []

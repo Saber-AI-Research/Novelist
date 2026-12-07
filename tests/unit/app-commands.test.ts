@@ -254,7 +254,7 @@ describe('[contract] registerAppCommands — registration shape', () => {
 
     platform.setCapabilities({
       os: 'ios', is_mobile: true, native_menu: false, multi_window: false, pick_directory: false,
-      external_processes: false, self_update: false, cli_shim: false, file_watcher: false,
+      external_processes: false, self_update: false, cli_shim: false, agent_bridge: false, file_watcher: false,
       plugin_install: false, export_formats: [],
     });
     for (const id of gated) expect(availability(id), id).toBe(false);

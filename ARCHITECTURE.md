@@ -79,6 +79,26 @@ flowchart LR
   local writing remains account-free. TLS protects transport, not content
   from the chosen server administrator.
 
+## Agent Interface (MCP)
+
+- `core/src/mcp/` is a stdio MCP server started as `novelist mcp`. `run()`
+  branches to it before Tauri, single-instance and window setup, so it works
+  with the app closed and never touches the GUI process. Desktop only, behind
+  the `mcp` Cargo feature.
+- It reuses the kernel's own file paths (`write_bytes_if_unchanged_inner`,
+  `rename_item_inner` / `move_item_inner`, `template_files`, sidecar
+  migration, `count_words_cjk`) and a Rust port of the sidebar sort
+  (`services/file_sort.rs`, fixture shared with `file-sort.ts`).
+- Changes are journaled per project under the data folder for undo; calls
+  are audited to `logs/agent-log.jsonl`. The running app sees agent writes as
+  external file changes through the watcher.
+- Optional live bridge: with the author's opt-in, `services/agent_bridge.rs`
+  listens on an owner-only local socket / named pipe and forwards requests to
+  a window (`agent-bridge-request` → `app/lib/services/agent-bridge.ts` →
+  `agent_bridge_respond`). Open text tabs are then edited as one undoable
+  CodeMirror transaction and saved by the app; routing lives in
+  `core/src/mcp/live.rs`.
+
 ## Deep Dives
 
 - Editor: [docs/design-docs/editor.md](docs/design-docs/editor.md)
@@ -87,6 +107,7 @@ flowchart LR
 - Settings: [docs/design-docs/settings.md](docs/design-docs/settings.md)
 - Testing: [docs/design-docs/testing.md](docs/design-docs/testing.md)
 - Mobile deployment and accounts: [docs/design-docs/mobile-deployment.md](docs/design-docs/mobile-deployment.md)
+- Agent interface (MCP): [docs/design-docs/mcp-agent-interface.md](docs/design-docs/mcp-agent-interface.md)
 - Feature boundaries: [docs/design-docs/feature-boundaries.md](docs/design-docs/feature-boundaries.md)
 - Reliability: [docs/RELIABILITY.md](docs/RELIABILITY.md)
 - Security: [docs/SECURITY.md](docs/SECURITY.md)

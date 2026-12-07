@@ -25,6 +25,7 @@ export type BooleanCapability =
   | 'external_processes'
   | 'self_update'
   | 'cli_shim'
+  | 'agent_bridge'
   | 'file_watcher'
   | 'plugin_install';
 

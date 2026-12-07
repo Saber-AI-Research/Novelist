@@ -168,7 +168,7 @@ pub(crate) fn decode_bytes(bytes: &[u8]) -> (Option<&'static str>, String) {
 }
 
 /// Encode a UTF-8 string back to the specified encoding.
-fn encode_string(content: &str, encoding_name: &str) -> Result<Vec<u8>, AppError> {
+pub(crate) fn encode_string(content: &str, encoding_name: &str) -> Result<Vec<u8>, AppError> {
     let encoding = encoding_rs::Encoding::for_label(encoding_name.as_bytes())
         .ok_or_else(|| AppError::Custom(format!("Unknown encoding: {}", encoding_name)))?;
     // encoding_rs intentionally encodes UTF-16 labels as UTF-8. Preserve the
@@ -193,7 +193,7 @@ fn encode_string(content: &str, encoding_name: &str) -> Result<Vec<u8>, AppError
     Ok(encoded.into_owned())
 }
 
-fn validate_path(path: &str) -> Result<PathBuf, AppError> {
+pub(crate) fn validate_path(path: &str) -> Result<PathBuf, AppError> {
     if path.contains('\0') {
         return Err(AppError::PathNotAllowed(path.to_string()));
     }
@@ -317,7 +317,7 @@ fn utf16_offset_at_byte(s: &str, byte_idx: usize) -> usize {
         .unwrap_or_else(|| s.encode_utf16().count())
 }
 
-fn fold_with_original_byte_map(s: &str) -> (String, Vec<usize>) {
+pub(crate) fn fold_with_original_byte_map(s: &str) -> (String, Vec<usize>) {
     let mut folded = String::new();
     let mut map = Vec::new();
 
@@ -334,13 +334,13 @@ fn fold_with_original_byte_map(s: &str) -> (String, Vec<usize>) {
     (folded, map)
 }
 
-fn original_byte_for_folded_byte(map: &[usize], folded_byte_idx: usize) -> usize {
+pub(crate) fn original_byte_for_folded_byte(map: &[usize], folded_byte_idx: usize) -> usize {
     map.get(folded_byte_idx)
         .copied()
         .unwrap_or_else(|| map.last().copied().unwrap_or(0))
 }
 
-fn next_char_boundary(s: &str, byte_idx: usize) -> usize {
+pub(crate) fn next_char_boundary(s: &str, byte_idx: usize) -> usize {
     if byte_idx >= s.len() {
         return s.len();
     }
@@ -660,6 +660,58 @@ pub(crate) async fn write_file_if_unchanged_inner(
         return Ok(true);
     }
     write_file_locked(&p, content, enc_state, watcher, owner, Some(&bytes)).await
+}
+
+/// Replace a file's raw bytes only if it still holds exactly
+/// `expected_disk`, using the same per-path lock, sibling temp file and atomic
+/// rename as editor saves. Used by `novelist mcp`, which must write back the
+/// original encoding, BOM and line endings byte for byte (and pre-images when
+/// undoing a change). Returns `false` when the file changed or disappeared.
+/// No watcher suppression: in the GUI this is an ordinary external write.
+#[cfg_attr(not(all(desktop, feature = "mcp")), allow(dead_code))]
+pub(crate) async fn write_bytes_if_unchanged_inner(
+    path: &Path,
+    bytes: Vec<u8>,
+    expected_disk: &[u8],
+) -> Result<bool, AppError> {
+    let p = resolve_text_write_target(&validate_path(&path.to_string_lossy())?)?;
+    let mutex = text_write_lock_for_target(&p)?;
+    let _guard = mutex.lock().await;
+    match tokio::fs::read(&p).await {
+        Ok(current) if current == expected_disk => {}
+        Ok(_) => return Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    }
+    let target = p.clone();
+    let temp_path = tokio::task::spawn_blocking(move || stage_sibling_temp(&target, &bytes))
+        .await
+        .map_err(|e| AppError::Custom(format!("write task failed: {e}")))??;
+    match tokio::fs::read(&p).await {
+        Ok(current) if current == expected_disk => {}
+        Ok(_) => {
+            discard_staged_temp(&temp_path).await;
+            return Ok(false);
+        }
+        Err(error) => {
+            discard_staged_temp(&temp_path).await;
+            if error.kind() == std::io::ErrorKind::NotFound {
+                return Ok(false);
+            }
+            return Err(error.into());
+        }
+    }
+    if let Err(error) = tokio::fs::rename(&temp_path, &p).await {
+        discard_staged_temp(&temp_path).await;
+        return Err(AppError::Custom(format!(
+            "rename {} -> {}: {}",
+            temp_path.display(),
+            p.display(),
+            error
+        )));
+    }
+    crate::services::file_tree_meta::record_file_created_or_modified(&p, false).await;
+    Ok(true)
 }
 
 #[tauri::command]

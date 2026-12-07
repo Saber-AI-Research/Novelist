@@ -28,7 +28,7 @@ const IOS = {
   pick_directory: false,
   external_processes: false,
   self_update: false,
-  cli_shim: false,
+  cli_shim: false, agent_bridge: false,
   file_watcher: false,
   plugin_install: false,
   export_formats: [] as string[],

@@ -24,6 +24,7 @@ export function mockPlatformCapabilities(platform: MockPlatform) {
     external_processes: !mobile,
     self_update: !mobile,
     cli_shim: !mobile,
+    agent_bridge: !mobile,
     file_watcher: !mobile,
     plugin_install: platform !== 'ios',
     export_formats: mobile ? ['markdown', 'html'] : ['html', 'pdf', 'docx', 'epub'],
@@ -225,6 +226,7 @@ export function buildTauriMockScript(config: TauriMockConfig): string {
       const importedLibraryProjects = [];
       const sharedFiles = [];
       let shareError = null;
+      let agentBridgeStatus = { available: !platformCapabilities.is_mobile, enabled: false, listening: false, clients: [], error: null };
       function stagedBytes(base64) {
         try {
           return Uint8Array.from(atob(base64), ch => ch.charCodeAt(0));
@@ -1274,6 +1276,14 @@ export function buildTauriMockScript(config: TauriMockConfig): string {
           }
           case 'restore_snapshot': return null;
           case 'record_writing_stats': return null;
+          case 'get_agent_bridge_status': return { ...agentBridgeStatus };
+          case 'set_agent_bridge_enabled':
+            agentBridgeStatus = { ...agentBridgeStatus, enabled: !!args.enabled, listening: !!args.enabled, clients: args.enabled ? agentBridgeStatus.clients : [] };
+            return { ...agentBridgeStatus };
+          case 'disconnect_agent_bridge_clients':
+            agentBridgeStatus = { ...agentBridgeStatus, clients: [] };
+            return { ...agentBridgeStatus };
+          case 'agent_bridge_respond': return null;
           case 'get_writing_stats': {
             // Mirror core count_words_cjk: each CJK char is a word, runs of
             // other non-space chars are one word. Char codes avoid regex

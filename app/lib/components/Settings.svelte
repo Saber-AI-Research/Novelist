@@ -15,6 +15,7 @@
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { open as openDialog } from '@tauri-apps/plugin-dialog';
   import { platform } from '$lib/stores/platform.svelte';
+  import { agentBridgeStore } from '$lib/stores/agent-bridge.svelte';
   import { pickAndStageFile, pickBrowserFile } from '$lib/services/mobile-files';
   import { convertTyporaTheme } from '$lib/utils/typora-theme';
   import { t, i18n } from '$lib/i18n';
@@ -1418,6 +1419,37 @@
             {t('settings.snapshot.webdavHint')}
           </div>
         </div>
+
+        {#if platform.can('agent_bridge') && agentBridgeStore.status.available}
+          <div class="settings-group" data-testid="settings-agent-section">
+            <h4 class="settings-group-title">{t('settings.group.agents')}</h4>
+            <SettingsSwitch
+              label={t('settings.agentBridge')}
+              description={t('settings.agentBridge.hint')}
+              checked={agentBridgeStore.status.enabled}
+              disabled={agentBridgeStore.busy}
+              testId="settings-agent-bridge-switch"
+              onCheckedChange={(v) => agentBridgeStore.setEnabled(v)}
+            />
+            {#if agentBridgeStore.status.error}
+              <div class="text-xs mt-1" style="color: var(--novelist-danger, #c0392b);" data-testid="settings-agent-bridge-error">
+                {t('settings.agentBridge.error', { detail: agentBridgeStore.status.error })}
+              </div>
+            {/if}
+            {#if agentBridgeStore.connected}
+              <div class="flex items-center gap-2 text-xs mt-2" style="color: var(--novelist-text-secondary);">
+                <span data-testid="settings-agent-bridge-clients">{t('settings.agentBridge.connected', { names: agentBridgeStore.status.clients.join(', ') })}</span>
+                <button
+                  type="button"
+                  class="text-xs px-2 py-0.5 rounded"
+                  style="border: 1px solid var(--novelist-border); color: var(--novelist-text);"
+                  data-testid="settings-agent-bridge-disconnect"
+                  onclick={() => agentBridgeStore.disconnect()}
+                >{t('settings.agentBridge.disconnect')}</button>
+              </div>
+            {/if}
+          </div>
+        {/if}
 
         {#if !platform.isMobile}
           <div class="settings-group" data-testid="settings-developer-section">
