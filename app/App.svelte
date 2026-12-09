@@ -214,7 +214,7 @@
     setDragging: (v) => { isDraggingRightPanel = v; },
     init: (e) => ({
       x: e.clientX,
-      w: isAiTalkRightPanel() ? uiStore.aiTalkPanelWidth : uiStore.rightPanelWidth,
+      w: effectiveRightPanelWidth,
       aiTalk: isAiTalkRightPanel(),
     }),
     // Dragging left increases width (right panel grows leftward)
@@ -250,21 +250,25 @@
     }
   });
 
+  const EDITOR_MIN_WIDTH = 560;
   let activeExtensionPanel = $derived(
     extensionStore.activePanelId
       ? extensionStore.panels.find(p => p.pluginId === extensionStore.activePanelId)
       : undefined,
   );
-  let effectiveRightPanelWidth = $derived(
-    !uiStore.activeRightPanel && activeExtensionPanel?.pluginId === 'ai-talk'
+  let effectiveRightPanelWidth = $derived.by(() => {
+    const desired = !uiStore.activeRightPanel && activeExtensionPanel?.pluginId === 'ai-talk'
       ? uiStore.aiTalkPanelWidth
-      : uiStore.rightPanelWidth,
-  );
+      : uiStore.rightPanelWidth;
+    if (platform.layout !== 'tablet') return desired;
+    const sidebarWidth = !uiStore.sidebarIsDrawer && uiStore.sidebarVisible ? uiStore.sidebarWidth : 0;
+    const maxDocked = platform.viewportWidth - sidebarWidth - EDITOR_MIN_WIDTH;
+    return maxDocked >= 280 ? Math.min(desired, maxDocked) : desired;
+  });
   // --- Touch shell: right-panel sheet + horizontal panel bar ---------------
   // Phone: every right panel (AI Talk included) is a full sheet. Tablet:
   // a panel docks only while the editor keeps a useful width; otherwise it
   // overlays as a side sheet. Desktop layout keeps the docked column.
-  const EDITOR_MIN_WIDTH = 560;
   let rightPanelAsSheet = $derived.by(() => {
     if (platform.layout === 'desktop') return false;
     if (platform.layout === 'phone') return true;
