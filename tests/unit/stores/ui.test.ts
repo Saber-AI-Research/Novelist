@@ -21,7 +21,7 @@ import { platform } from '$lib/stores/platform.svelte';
 
 const IOS_CAPABILITIES = {
   os: 'ios', is_mobile: true, native_menu: false, multi_window: false, pick_directory: false,
-  external_processes: false, self_update: false, cli_shim: false, file_watcher: false,
+  external_processes: false, self_update: false, cli_shim: false, agent_bridge: false, file_watcher: false,
   plugin_install: false, export_formats: [],
 } as const;
 
@@ -48,22 +48,20 @@ function resetStore() {
 describe('[contract] uiStore — sidebar + outline toggles', () => {
   beforeEach(resetStore);
 
-  it('toggleSidebar flips sidebarVisible', () => {
+  it('toggleSidebar / toggleOutline / toggleZen / toggleSettings flip their respective booleans', () => {
     expect(uiStore.sidebarVisible).toBe(true);
     uiStore.toggleSidebar();
     expect(uiStore.sidebarVisible).toBe(false);
     uiStore.toggleSidebar();
     expect(uiStore.sidebarVisible).toBe(true);
-  });
 
-  it('toggleOutline flips outlineVisible', () => {
+    resetStore();
     uiStore.toggleOutline();
     expect(uiStore.outlineVisible).toBe(true);
     uiStore.toggleOutline();
     expect(uiStore.outlineVisible).toBe(false);
-  });
 
-  it('toggleZen + toggleSettings flip their respective booleans', () => {
+    resetStore();
     uiStore.toggleZen();
     expect(uiStore.zenMode).toBe(true);
     uiStore.toggleSettings();
@@ -108,14 +106,10 @@ describe('[contract] uiStore — touch shell', () => {
 describe('[contract] uiStore.toggleRightPanel (mutual exclusion)', () => {
   beforeEach(resetStore);
 
-  it('opens the panel when none is active', () => {
+  it('closes the active panel when the same id is toggled again', () => {
     uiStore.toggleDraft();
     expect(uiStore.activeRightPanel).toBe('draft');
     expect(uiStore.draftVisible).toBe(true);
-  });
-
-  it('closes the active panel when the same id is toggled again', () => {
-    uiStore.toggleDraft();
     uiStore.toggleDraft();
     expect(uiStore.activeRightPanel).toBeNull();
     expect(uiStore.draftVisible).toBe(false);
@@ -150,36 +144,40 @@ describe('[contract] uiStore.toggleRightPanel (mutual exclusion)', () => {
 describe('[contract] uiStore.setSidebarWidth / setRightPanelWidth / setSplitRatio', () => {
   beforeEach(resetStore);
 
-  it('setSidebarWidth clamps into [160, 480] and persists to localStorage', () => {
-    uiStore.setSidebarWidth(50);
-    expect(uiStore.sidebarWidth).toBe(160);
-    expect(localStorage.getItem('novelist-sidebar-width')).toBe('160');
-
-    uiStore.setSidebarWidth(9999);
-    expect(uiStore.sidebarWidth).toBe(480);
-
-    uiStore.setSidebarWidth(300);
-    expect(uiStore.sidebarWidth).toBe(300);
-    expect(localStorage.getItem('novelist-sidebar-width')).toBe('300');
-  });
-
-  it('setRightPanelWidth clamps into [180, 500] and persists', () => {
-    uiStore.setRightPanelWidth(10);
-    expect(uiStore.rightPanelWidth).toBe(180);
-    uiStore.setRightPanelWidth(9999);
-    expect(uiStore.rightPanelWidth).toBe(500);
-    uiStore.setRightPanelWidth(300);
-    expect(localStorage.getItem('novelist-right-panel-width')).toBe('300');
-  });
-
-  it('setSplitRatio clamps into [0.2, 0.8] and persists', () => {
-    uiStore.setSplitRatio(0);
-    expect(uiStore.splitRatio).toBe(0.2);
-    uiStore.setSplitRatio(1);
-    expect(uiStore.splitRatio).toBe(0.8);
-    uiStore.setSplitRatio(0.4);
-    expect(uiStore.splitRatio).toBeCloseTo(0.4);
-    expect(localStorage.getItem('novelist-split-ratio')).toBe('0.4');
+  it('each setter clamps into its range and persists to localStorage', () => {
+    const rows: Array<{
+      label: string;
+      set: (v: number) => void;
+      get: () => number;
+      key: string;
+      low: number; min: number;
+      high: number; max: number;
+      mid: number; midStored: string;
+    }> = [
+      {
+        label: 'setSidebarWidth [160, 480]', set: v => uiStore.setSidebarWidth(v), get: () => uiStore.sidebarWidth,
+        key: 'novelist-sidebar-width', low: 50, min: 160, high: 9999, max: 480, mid: 300, midStored: '300',
+      },
+      {
+        label: 'setRightPanelWidth [180, 500]', set: v => uiStore.setRightPanelWidth(v), get: () => uiStore.rightPanelWidth,
+        key: 'novelist-right-panel-width', low: 10, min: 180, high: 9999, max: 500, mid: 300, midStored: '300',
+      },
+      {
+        label: 'setSplitRatio [0.2, 0.8]', set: v => uiStore.setSplitRatio(v), get: () => uiStore.splitRatio,
+        key: 'novelist-split-ratio', low: 0, min: 0.2, high: 1, max: 0.8, mid: 0.4, midStored: '0.4',
+      },
+    ];
+    for (const row of rows) {
+      resetStore();
+      row.set(row.low);
+      expect.soft(row.get(), `${row.label} low`).toBe(row.min);
+      expect.soft(localStorage.getItem(row.key), `${row.label} low stored`).toBe(String(row.min));
+      row.set(row.high);
+      expect.soft(row.get(), `${row.label} high`).toBe(row.max);
+      row.set(row.mid);
+      expect.soft(row.get(), `${row.label} mid`).toBeCloseTo(row.mid);
+      expect.soft(localStorage.getItem(row.key), `${row.label} mid stored`).toBe(row.midStored);
+    }
   });
 });
 
@@ -216,12 +214,11 @@ describe('[contract] uiStore zoom', () => {
     expect(localStorage.getItem('novelist-zoom')).toBe('1');
   });
 
-  it('setZoom rounds to one decimal place', () => {
+  it('setZoom rounds to one decimal place and writes width/height inverse scale when zoom !== 1', () => {
     uiStore.setZoom(1.23456);
     expect(uiStore.zoomLevel).toBe(1.2);
-  });
 
-  it('setZoom writes width/height inverse scale when zoom !== 1', () => {
+    resetStore();
     uiStore.setZoom(2);
     expect(document.documentElement.style.width).toBe('50%');
     expect(document.documentElement.style.height).toBe('50%');
@@ -229,23 +226,27 @@ describe('[contract] uiStore zoom', () => {
 });
 
 describe('[contract] pickAutoZoomFromScreen', () => {
-  it('returns 1.0 for normal logical widths', () => {
-    expect(pickAutoZoomFromScreen({ logicalWidth: 1024, devicePixelRatio: 1 })).toBe(1.0);
-    expect(pickAutoZoomFromScreen({ logicalWidth: 1920, devicePixelRatio: 1 })).toBe(1.0);
-    expect(pickAutoZoomFromScreen({ logicalWidth: 2559, devicePixelRatio: 1 })).toBe(1.0);
-  });
-
-  it('uses mild auto zoom for very wide unscaled displays', () => {
-    expect(pickAutoZoomFromScreen({ logicalWidth: 2560, devicePixelRatio: 1 })).toBe(1.1);
-    expect(pickAutoZoomFromScreen({ logicalWidth: 3439, devicePixelRatio: 1 })).toBe(1.1);
-    expect(pickAutoZoomFromScreen({ logicalWidth: 3840, devicePixelRatio: 1 })).toBe(1.2);
-    expect(pickAutoZoomFromScreen({ logicalWidth: 7680, devicePixelRatio: 1 })).toBe(1.2);
-  });
-
-  it('does not compound Windows/OS DPI scaling', () => {
-    expect(pickAutoZoomFromScreen({ logicalWidth: 2560, devicePixelRatio: 1.5 })).toBe(1.0);
-    expect(pickAutoZoomFromScreen({ logicalWidth: 1920, devicePixelRatio: 2 })).toBe(1.0);
-    expect(pickAutoZoomFromScreen({ logicalWidth: 3840, devicePixelRatio: 2 })).toBe(1.0);
+  it('picks 1.0 for normal widths, mild zoom for very wide unscaled displays, and never compounds OS DPI scaling', () => {
+    for (const [logicalWidth, devicePixelRatio, expected] of [
+      // normal logical widths
+      [1024, 1, 1.0],
+      [1920, 1, 1.0],
+      [2559, 1, 1.0],
+      // very wide unscaled displays
+      [2560, 1, 1.1],
+      [3439, 1, 1.1],
+      [3840, 1, 1.2],
+      [7680, 1, 1.2],
+      // Windows/OS DPI scaling is not compounded
+      [2560, 1.5, 1.0],
+      [1920, 2, 1.0],
+      [3840, 2, 1.0],
+    ] as const) {
+      expect.soft(
+        pickAutoZoomFromScreen({ logicalWidth, devicePixelRatio }),
+        `${logicalWidth}@${devicePixelRatio}x`,
+      ).toBe(expected);
+    }
   });
 });
 
@@ -254,11 +255,14 @@ describe('[contract] autoInitZoomFromScreen — first-launch behavior', () => {
     localStorage.clear();
   });
 
-  it('on fresh storage, picks zoom from the logical screen profile and writes the flag', () => {
-    const calls: number[] = [];
-    autoInitZoomFromScreen({ setZoom: (l) => calls.push(l) }, { logicalWidth: 3840, devicePixelRatio: 1 });
-    expect(calls).toEqual([1.2]);
-    expect(localStorage.getItem('novelist-zoom-auto-inited')).toBe('1');
+  it('on fresh storage, picks zoom from the logical screen profile (1.0 on low-DPI) and writes the flag', () => {
+    for (const [logicalWidth, expected] of [[3840, 1.2], [1920, 1.0]] as const) {
+      localStorage.clear();
+      const calls: number[] = [];
+      autoInitZoomFromScreen({ setZoom: (l) => calls.push(l) }, { logicalWidth, devicePixelRatio: 1 });
+      expect.soft(calls, `${logicalWidth}`).toEqual([expected]);
+      expect.soft(localStorage.getItem('novelist-zoom-auto-inited'), `${logicalWidth}`).toBe('1');
+    }
   });
 
   it('skips entirely when auto-inited flag is already set', () => {
@@ -274,13 +278,6 @@ describe('[contract] autoInitZoomFromScreen — first-launch behavior', () => {
     autoInitZoomFromScreen({ setZoom: (l) => calls.push(l) }, { logicalWidth: 3840, devicePixelRatio: 1 });
     expect(calls).toEqual([]);
     expect(localStorage.getItem('novelist-zoom')).toBe('0.8');
-    expect(localStorage.getItem('novelist-zoom-auto-inited')).toBe('1');
-  });
-
-  it('handles low-DPI displays — picks 1.0 and still records the flag', () => {
-    const calls: number[] = [];
-    autoInitZoomFromScreen({ setZoom: (l) => calls.push(l) }, { logicalWidth: 1920, devicePixelRatio: 1 });
-    expect(calls).toEqual([1.0]);
     expect(localStorage.getItem('novelist-zoom-auto-inited')).toBe('1');
   });
 });
@@ -343,24 +340,24 @@ describe('[contract] uiStore.setTheme', () => {
 describe('[contract] uiStore.updateEditorSettings', () => {
   beforeEach(resetStore);
 
-  it('merges the partial patch into editorSettings and persists to localStorage', () => {
+  it('merges partial patches, persists them, and applies CSS custom properties on the root', () => {
     uiStore.updateEditorSettings({ fontSize: 20 });
     expect(uiStore.editorSettings.fontSize).toBe(20);
     // Other defaults preserved.
     expect(uiStore.editorSettings.fontFamily).toBeTruthy();
     const stored = JSON.parse(localStorage.getItem('novelist-settings')!);
     expect(stored.fontSize).toBe(20);
-  });
 
-  it('applies CSS custom properties for font + layout on the root', () => {
+    // CSS custom properties for font + layout
+    resetStore();
     uiStore.updateEditorSettings({ fontSize: 18, lineHeight: 2.0, maxWidth: 800 });
     const root = document.documentElement;
     expect(root.style.getPropertyValue('--novelist-editor-font-size')).toBe('18px');
     expect(root.style.getPropertyValue('--novelist-editor-line-height')).toBe('2');
     expect(root.style.getPropertyValue('--novelist-editor-max-width')).toBe('800px');
-  });
 
-  it('multiple partial updates accumulate', () => {
+    // multiple partial updates accumulate
+    resetStore();
     uiStore.updateEditorSettings({ fontSize: 18 });
     uiStore.updateEditorSettings({ lineHeight: 2.2 });
     expect(uiStore.editorSettings.fontSize).toBe(18);

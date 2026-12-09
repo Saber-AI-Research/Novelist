@@ -191,6 +191,29 @@ test('[regression] plugin frames run in opaque origins and cannot script the hos
 });
 
 test.describe('[regression] shared plugin document sessions', () => {
+  test('preserves an unannounced disk version until the user chooses it', async ({ app, mockState }) => {
+    const { left, right } = await openChapterInBothPanes(app, mockState);
+    const external = withSecondTranslation(CHAPTER, '来自电脑的译文');
+    await mockState.setFileContent(CHAPTER_PATH, external);
+    await left.getByTestId('book-translation-translation-segment-0001').fill('手机上的未保存译文');
+    const dialog = app.getByRole('dialog', { name: 'External Change Detected' });
+    await expect(dialog).toBeVisible();
+    expect(await mockState.getFileContent(CHAPTER_PATH)).toBe(external);
+    await expect(left.getByTestId('book-translation-translation-segment-0001')).toHaveValue('手机上的未保存译文');
+    await dialog.getByRole('button', { name: 'Decide Later', exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(app.getByTestId('external-conflict-notice')).toBeVisible();
+    await app.getByTestId('external-conflict-review').click();
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole('button', { name: 'Load Theirs', exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    for (const frame of [left, right]) {
+      await expect(frame.getByTestId('book-translation-translation-segment-0001')).toHaveValue('');
+      await expect(frame.getByTestId('book-translation-translation-segment-0002')).toHaveValue('来自电脑的译文');
+    }
+    expect(await mockState.getFileContent(CHAPTER_PATH)).toBe(external);
+    await expect(app.locator('[data-testid="tab-0001.novtrans"] .dirty-dot')).toHaveCount(0);
+  });
   test('keeps sequential edits from both split panes and marks both tabs saved', async ({ app, mockState }) => {
     const { left, right } = await openChapterInBothPanes(app, mockState);
 

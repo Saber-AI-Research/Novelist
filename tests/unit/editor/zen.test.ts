@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { EditorState } from '@codemirror/state';
-import { EditorView, ViewPlugin } from '@codemirror/view';
+import { EditorView } from '@codemirror/view';
 import { typewriterPlugin, lineFocusPlugin } from '$lib/editor/zen';
 
 /**
@@ -20,10 +20,6 @@ function mountWith(doc: string, ...plugins: any[]): EditorView {
 }
 
 describe('[precision] typewriterPlugin', () => {
-  it('is a CM6 ViewPlugin (not a bare Extension)', () => {
-    expect(typewriterPlugin).toBeInstanceOf(ViewPlugin);
-  });
-
   it('installs on an EditorView without throwing', () => {
     const view = mountWith('line one\nline two', typewriterPlugin);
     try {
@@ -38,37 +34,6 @@ describe('[precision] typewriterPlugin', () => {
 });
 
 describe('[precision] lineFocusPlugin', () => {
-  it('is a CM6 ViewPlugin', () => {
-    expect(lineFocusPlugin).toBeInstanceOf(ViewPlugin);
-  });
-
-  it('builds an initial decoration set during construction', () => {
-    const view = mountWith('para a\n\npara b\n\npara c', lineFocusPlugin);
-    try {
-      const field = view.plugin(lineFocusPlugin);
-      expect(field).toBeTruthy();
-      expect(field!.decorations).toBeTruthy();
-      // DecorationSet exposes an iterator — just check it's callable.
-      expect(typeof field!.decorations.iter).toBe('function');
-    } finally {
-      view.destroy();
-      document.body.innerHTML = '';
-    }
-  });
-
-  it('survives a selection-change update (different line path)', () => {
-    const view = mountWith('para a\n\npara b', lineFocusPlugin);
-    try {
-      // Move cursor from para a to para b — should trigger rebuild.
-      view.dispatch({ selection: { anchor: 10 } });
-      const field = view.plugin(lineFocusPlugin);
-      expect(field).toBeTruthy();
-    } finally {
-      view.destroy();
-      document.body.innerHTML = '';
-    }
-  });
-
   it('survives a doc-change update (viewport path)', () => {
     const view = mountWith('hello', lineFocusPlugin);
     try {

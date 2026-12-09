@@ -5,8 +5,10 @@
   import { createEditorExtensions, createEditorState, highlightMatchCompartment, reconfigureEditorState } from '$lib/editor/setup';
   import { highlightSelectionMatches } from '@codemirror/search';
   import { tabsStore, registerEditorView, unregisterEditorView, saveEditorState, getSavedEditorState, getEditorView } from '$lib/stores/tabs.svelte';
+  import { focusOpenedEditor } from '$lib/editor/focus-after-open';
   import { Transaction } from '@codemirror/state';
-  import { remoteChangeAnnotation } from '$lib/editor/annotations';
+  import { agentEditAnnotation, remoteChangeAnnotation } from '$lib/editor/annotations';
+  import { FILE_SIZE_LARGE, FILE_SIZE_READONLY, LARGE_DOC_LINES } from '$lib/editor/size-tiers';
   import { projectStore } from '$lib/stores/project.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { platform } from '$lib/stores/platform.svelte';
@@ -28,6 +30,7 @@ import {
   import { pathBasename, pathDirname, pathJoin, pathStartsWithChild } from '$lib/utils/path';
   import { registerRenameFlushProvider } from '$lib/services/rename-coordinator';
   import { writeDraftNoteStrict } from '$lib/services/draft-notes';
+  import { splitDocument } from '$lib/services/document-split';
 
   interface Props {
     paneId?: string;
@@ -37,10 +40,7 @@ import {
     headings?: HeadingItem[];
   }
 
-  // --- Three-tier thresholds ---
-  const FILE_SIZE_LARGE = 1024 * 1024;          // 1MB — disable WYSIWYG
-  const FILE_SIZE_READONLY = 3.5 * 1024 * 1024; // 3.5MB — read-only mode
-  const LARGE_DOC_LINES = 5000;
+  // --- Three-tier thresholds (shared with the agent bridge) ---
 
   let {
     paneId,
@@ -53,6 +53,7 @@ import {
   let effectivePaneId = $derived(paneId ?? tabsStore.activePaneId);
   let editorContainer: HTMLDivElement;
   let view: EditorView | null = null;
+  let autoFocusFrame: number | undefined;
   let currentTabId: string | null = null;
   let currentTabVersion: number = -1;
   let currentZenMode: boolean = false;
@@ -64,6 +65,8 @@ import {
   // second Save As picker or error dialog. Writes of one file are serialized
   // by `tabsStore.saveTab`.
   let isSaving = false;
+  let splitting = $state(false);
+  let splitResult = $state<{ path: string; error: boolean; message: string } | null>(null);
 
   // Recovery banner state (replaces modal dialog for better UX)
   let recoveryAvailable = $state(false);
@@ -301,7 +304,15 @@ import {
         queueMicrotask(loadTab);
       }
       if (update.docChanged) {
-        liveWordCount += countWordDelta(update.startState.doc, update.state.doc, update.changes);
+        const delta = countWordDelta(update.startState.doc, update.state.doc, update.changes);
+        liveWordCount += delta;
+        // Agent edits (live bridge) are not the author's writing: move the
+        // session baseline past them so daily statistics skip them.
+        const isAgent = update.transactions.some(tr => tr.annotation(agentEditAnnotation));
+        if (isAgent) {
+          lastKnownWordCount += delta;
+          if (sessionStartTime !== null) sessionLastSampled += delta;
+        }
         const t = getActiveTab();
         if (t) {
           tabsStore.markDirty(t.id);
@@ -319,6 +330,7 @@ import {
                   annotations: [
                     remoteChangeAnnotation.of(true),
                     Transaction.addToHistory.of(false),
+                    ...(isAgent ? [agentEditAnnotation.of(true)] : []),
                   ],
                 });
                 tabsStore.markDirty(other.id);
@@ -329,7 +341,7 @@ import {
         scheduleStatsUpdate(update.state);
         // Start session tracking on first keystroke. Pre-edit word count is
         // the baseline for the additions accumulator.
-        if (sessionStartTime === null) {
+        if (sessionStartTime === null && !isAgent) {
           sessionStartTime = Date.now();
           sessionLastSampled = lastKnownWordCount;
           sessionWordsAdded = 0;
@@ -345,6 +357,11 @@ import {
     if (isSaving) return;
     const tab = getActiveTab();
     if (!tab || !view) return;
+
+    if (tab.externalConflict) {
+      if (!tabsStore.isTabImeComposing(tab.id)) window.dispatchEvent(new CustomEvent('novelist-review-external-conflicts'));
+      return;
+    }
 
     // Cmd+S on a clean tab: nothing to write, but the user may have just
     // typed an H1 then triggered autosave (or come back to a placeholder
@@ -468,66 +485,30 @@ import {
 
   /** Split a large read-only file into chapters based on H1 headings */
   async function splitIntoChunks() {
-    if (!view || !projectStore.dirPath) return;
-    const doc = view.state.doc;
-    const chunks: { name: string; content: string }[] = [];
-    let currentChunk = '';
-    let chunkIndex = 0;
-    let chunkName = 'part-001';
-
-    for (let i = 1; i <= doc.lines; i++) {
-      const lineText = doc.line(i).text;
-      if (lineText.startsWith('# ') && currentChunk.length > 0) {
-        chunks.push({ name: chunkName, content: currentChunk });
-        chunkIndex++;
-        chunkName = `part-${String(chunkIndex + 1).padStart(3, '0')}`;
-        currentChunk = lineText + '\n';
-      } else {
-        currentChunk += lineText + '\n';
-      }
-    }
-    if (currentChunk.length > 0) {
-      chunks.push({ name: chunkName, content: currentChunk });
-    }
-
-    if (chunks.length <= 1) {
-      // No H1 headings found — split by line count
-      const LINES_PER_CHUNK = 5000;
-      chunks.length = 0;
-      let idx = 0;
-      for (let start = 1; start <= doc.lines; start += LINES_PER_CHUNK) {
-        const end = Math.min(start + LINES_PER_CHUNK - 1, doc.lines);
-        let content = '';
-        for (let i = start; i <= end; i++) {
-          content += doc.line(i).text + '\n';
-        }
-        idx++;
-        chunks.push({ name: `part-${String(idx).padStart(3, '0')}`, content });
-      }
-    }
-
-    // Create chunks directory and write files
     const tab = getActiveTab();
-    const baseName = tab?.fileName?.replace(/\.md$/, '') ?? 'split';
-    const mkdirResult = await commands.createDirectory(projectStore.dirPath, `${baseName}-chunks`);
-    if (mkdirResult.status !== 'ok') {
-      console.error('Failed to create chunks directory:', mkdirResult.error);
-      return;
+    if (!view || !tab || splitting) return;
+    const projectDir = projectStore.dirPath;
+    const parent = projectDir || pathDirname(tab.filePath);
+    if (!parent) return;
+    const doc = view.state.doc;
+    const sourcePath = tab.filePath;
+    splitting = true;
+    splitResult = null;
+    try {
+      const result = await splitDocument(parent, tab.fileName, doc);
+      const directory = result.directory ? pathBasename(result.directory) : '';
+      const successKey = result.files.length === 1 ? 'editor.splitResultOne' : 'editor.splitResult';
+      const partialKey = result.files.length === 1 ? 'editor.splitPartialOne' : 'editor.splitPartial';
+      const text = result.error
+        ? t(result.files.length ? partialKey : 'editor.splitFailed', { count: result.files.length, directory, error: result.error })
+        : t(successKey, { count: result.files.length, directory });
+      splitResult = { path: sourcePath, error: !!result.error, message: text };
+      if (projectDir && projectStore.dirPath === projectDir) {
+        await projectStore.refreshFolder(projectDir);
+      }
+    } finally {
+      splitting = false;
     }
-    const chunksDir = mkdirResult.data;
-
-    for (const chunk of chunks) {
-      await commands.createFile(chunksDir, `${chunk.name}.md`);
-      await commands.writeFile(pathJoin(chunksDir, `${chunk.name}.md`), chunk.content);
-    }
-
-    // Refresh file tree
-    const filesResult = await commands.listDirectory(projectStore.dirPath, null);
-    if (filesResult.status === 'ok') {
-      projectStore.updateFiles(filesResult.data);
-    }
-
-    alert(t('editor.splitResult', { count: chunks.length, name: baseName }));
   }
 
 
@@ -535,6 +516,8 @@ import {
   // --- Tab lifecycle ---
 
   function cleanupCurrentView(discardState = false) {
+    if (autoFocusFrame !== undefined) cancelAnimationFrame(autoFocusFrame);
+    autoFocusFrame = undefined;
     flushWritingStats();
     if (view && currentTabId) {
       // A closed tab keeps no state: storing it would only leak.
@@ -628,12 +611,10 @@ import {
     // and a lazy chunk load, so it can land after e.g. a sidebar double-click
     // has opened the inline rename input; taking focus would blur (commit)
     // that rename and send the next keystrokes into the document instead.
-    requestAnimationFrame(() => {
-      const active = document.activeElement;
-      const typingElsewhere = active instanceof HTMLElement
-        && (active.isContentEditable || active.matches('input, textarea, select'))
-        && !view?.dom.contains(active);
-      if (!typingElsewhere) view?.focus();
+    const openedView = view;
+    autoFocusFrame = requestAnimationFrame(() => {
+      autoFocusFrame = undefined;
+      if (view === openedView) focusOpenedEditor(openedView);
     });
 
     (window as any).__novelist_view = view;
@@ -724,7 +705,7 @@ import {
       <button
         data-testid="recovery-accept"
         class="px-2 py-0.5 rounded text-xs cursor-pointer"
-        style="background: var(--novelist-warning, #e8a838); color: #fff;"
+        style="background: var(--novelist-warning, #e8a838); color: #2c210a;"
         onclick={acceptRecovery}
       >{t('recovery.recover')}</button>
       <button
@@ -736,14 +717,28 @@ import {
     </div>
   {/if}
   {#if isReadOnly}
-    <div data-testid="readonly-banner" class="shrink-0 flex items-center gap-2 px-3 py-1.5 text-xs" style="background: color-mix(in srgb, var(--novelist-accent) 15%, var(--novelist-bg)); color: var(--novelist-accent); border-bottom: 1px solid var(--novelist-border);">
-      <span>{t('editor.readOnly', { size: (readOnlyFileSize / 1024 / 1024).toFixed(1) })}</span>
+    <div data-testid="readonly-banner" class="shrink-0 flex flex-wrap items-center gap-2 px-3 py-1.5 text-xs" style="background: color-mix(in srgb, var(--novelist-accent) 15%, var(--novelist-bg)); color: var(--novelist-text); border-bottom: 1px solid var(--novelist-border);">
+      <span class="flex-1 min-w-0">{t('editor.readOnly', { size: (readOnlyFileSize / 1024 / 1024).toFixed(1) })}</span>
       <button
-        class="px-2 py-0.5 rounded text-xs cursor-pointer"
-        style="background: var(--novelist-accent); color: #fff;"
+        type="button"
+        class="split-chunks-button px-2 py-0.5 rounded text-xs cursor-pointer"
+        style="background: var(--novelist-accent); color: var(--novelist-on-accent);"
+        disabled={splitting}
+        aria-busy={splitting}
         onclick={splitIntoChunks}
-      >{t('editor.splitChunks')}</button>
+      >{t(splitting ? 'editor.splitting' : 'editor.splitChunks')}</button>
+      {#if splitResult && splitResult.path === getActiveTab()?.filePath}
+        <p class="split-result w-full" data-testid="split-result" role={splitResult.error ? 'alert' : 'status'}>{splitResult.message}</p>
+      {/if}
     </div>
   {/if}
   <div class="flex-1 min-h-0 w-full" data-testid="editor-container" bind:this={editorContainer}></div>
 </div>
+
+<style>
+  .split-result { overflow-wrap: anywhere; }
+  .split-chunks-button:disabled { opacity: 0.6; cursor: default; }
+  @media (pointer: coarse) {
+    .split-chunks-button { min-height: var(--novelist-touch-target); min-width: var(--novelist-touch-target); }
+  }
+</style>

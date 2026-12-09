@@ -91,6 +91,7 @@ async function openAccountPanel(page: Page) {
     api.toggleSettings();
   });
   await page.getByTestId('settings-section-sync').click();
+  await page.getByTestId('settings-sync-pane-account').click();
   await expect(page.getByTestId('account-login')).toBeEnabled();
 }
 
@@ -115,11 +116,52 @@ async function accountRequests(page: Page) {
 }
 
 test.describe('[contract] Optional Novelist account configuration sync', () => {
+  test('denied secure-store write stops waiting without offering replacement recovery keys', async ({ app }, testInfo) => {
+    await installAccountBridge(app);
+    await openAccountPanel(app);
+    await signIn(app);
+    await app.evaluate(() => {
+      const bridge = Reflect.get(window, '__TAURI_INTERNALS__') as {
+        invoke(command: string, args: Record<string, unknown>): Promise<unknown>;
+      };
+      const original = bridge.invoke.bind(bridge);
+      bridge.invoke = async (command, args) => {
+        if (command === 'account_recovery_key') throw new Error('account_secure_storage_unavailable synthetic-secret-must-not-appear');
+        return original(command, args);
+      };
+    });
+    // Public synthetic fixture key; no operating-system store is accessed.
+    await app.getByTestId('account-recovery-key').fill(RECOVERY_KEY);
+    await app.getByTestId('account-unlock').click();
+    await expect(app.getByTestId('account-panel')).toHaveAttribute('aria-busy', 'false');
+    await expect(app.getByTestId('account-error')).toHaveText('Secure storage is unavailable. Credential access has stopped; you can continue writing locally.');
+    await expect(app.getByTestId('account-identity')).toContainText('writer');
+    await expect(app.getByTestId('account-recovery')).toHaveCount(0);
+    await expect(app.getByTestId('account-generate-key')).toHaveCount(0);
+    await expect(app.getByTestId('account-recovery-key')).toHaveCount(0);
+    await expect(app.getByTestId('account-panel')).not.toContainText('synthetic-secret');
+    expect(await accountRequests(app)).toEqual([{ method: 'GET', path: '/v1/config' }]);
+    const mutations = await app.evaluate(() => {
+      const bridge = Reflect.get(window, '__ACCOUNT_UI_BRIDGE__') as { calls: string[] };
+      return bridge.calls.filter(command => ['account_save_state', 'account_forget'].includes(command));
+    });
+    expect(mutations).toEqual([]);
+    // A separate successful action clears the ordinary error but cannot make
+    // the recovery form reappear before secure storage is confirmed usable.
+    await app.getByTestId('account-devices-refresh').click();
+    await expect(app.getByTestId('account-error')).toHaveText('Secure storage is unavailable. Credential access has stopped; you can continue writing locally.');
+    await expect(app.getByTestId('account-recovery')).toHaveCount(0);
+
+    await app.getByTestId('account-error').scrollIntoViewIfNeeded();
+    await app.screenshot({ path: testInfo.outputPath('secure-storage-unavailable.png') });
+  });
   test('works without a project and requires saved key, explicit scope, preview, and commit before enabling', async ({ app }) => {
     await installAccountBridge(app);
     await openAccountPanel(app);
+    await app.getByTestId('settings-sync-pane-cloud').click();
     await expect(app.getByTestId('cloud-account-panel')).toBeVisible();
     await expect(app.getByTestId('cloud-account-panel').getByText('WebDAV connection', { exact: true })).toBeVisible();
+    await app.getByTestId('settings-sync-pane-account').click();
     await expect(app.getByTestId('account-endpoint')).toHaveValue('');
     await expect(app.getByTestId('account-password')).toHaveAttribute('type', 'password');
     await app.getByTestId('account-generate-key').click();
@@ -137,7 +179,7 @@ test.describe('[contract] Optional Novelist account configuration sync', () => {
     await expect(app.getByTestId('account-unlock')).toBeDisabled();
     await app.getByTestId('account-key-saved').check();
     await app.getByTestId('account-use-generated-key').click();
-    await expect(app.getByTestId('account-state')).toHaveText('Sync paused');
+    await expect(app.getByTestId('account-state')).toHaveText('Configuration sync paused');
     await expect(app.getByTestId('account-generated-key')).toHaveCount(0);
     expect((await accountRequests(app)).filter((request) => request.method === 'PUT')).toEqual([]);
     await app.getByTestId('account-category-shortcuts').check();
@@ -215,6 +257,7 @@ test.describe('[contract] Optional Novelist account configuration sync', () => {
     });
     expect(calls).toContain('account_forget');
     expect(calls).not.toContain('account_config_remove_restored_webdav');
+    await app.getByTestId('settings-sync-pane-cloud').click();
     await expect(app.getByTestId('cloud-connect-form')).toBeVisible();
   });
 
@@ -237,6 +280,7 @@ test.describe('[contract] Optional Novelist account configuration sync', () => {
     await app.getByTestId('account-keep-connections').uncheck();
     await app.getByTestId('account-delete-confirm').click();
     await expect(app.getByTestId('account-state')).toHaveText('Signed out');
+    await app.getByTestId('settings-sync-pane-cloud').click();
     await expect(app.getByTestId('cloud-connect-form')).toBeVisible();
     const calls = await app.evaluate(() => {
       const bridge: unknown = Reflect.get(window, '__ACCOUNT_UI_BRIDGE__');

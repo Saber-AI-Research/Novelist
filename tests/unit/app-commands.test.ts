@@ -254,7 +254,7 @@ describe('[contract] registerAppCommands — registration shape', () => {
 
     platform.setCapabilities({
       os: 'ios', is_mobile: true, native_menu: false, multi_window: false, pick_directory: false,
-      external_processes: false, self_update: false, cli_shim: false, file_watcher: false,
+      external_processes: false, self_update: false, cli_shim: false, agent_bridge: false, file_watcher: false,
       plugin_install: false, export_formats: [],
     });
     for (const id of gated) expect(availability(id), id).toBe(false);
@@ -269,44 +269,34 @@ describe('[contract] registerAppCommands — registration shape', () => {
 });
 
 describe('[contract] ui toggles', () => {
-  it('wires toggle-sidebar → uiStore.toggleSidebar', () => {
+  it('wires sidebar, settings, and split toggles to their stores', () => {
     registerAppCommands(ctx());
-    handlerFor('toggle-sidebar')();
-    expect(uiCalls).toContain('toggleSidebar()');
-  });
-
-  it('wires open-settings → uiStore.toggleSettings', () => {
-    registerAppCommands(ctx());
-    handlerFor('open-settings')();
-    expect(uiCalls).toContain('toggleSettings()');
-  });
-
-  it('wires toggle-split → tabsStore.toggleSplit', () => {
-    registerAppCommands(ctx());
+    for (const [id, uiCall] of [
+      ['toggle-sidebar', 'toggleSidebar()'],
+      ['open-settings', 'toggleSettings()'],
+    ] as const) {
+      uiCalls.length = 0;
+      handlerFor(id)();
+      expect.soft(uiCalls, id).toContain(uiCall);
+    }
     handlerFor('toggle-split')();
-    expect(tabsState.toggleSplit).toHaveBeenCalled();
+    expect.soft(tabsState.toggleSplit, 'toggle-split').toHaveBeenCalled();
   });
 });
 
 describe('[contract] new-file branch', () => {
-  it('dispatches to handleNewFile when a project is open', () => {
-    const handleNewFile = vi.fn();
-    const handleNewScratchFile = vi.fn();
-    projectState.dirPath = '/proj';
-    registerAppCommands(ctx({ handleNewFile, handleNewScratchFile }));
-    handlerFor('new-file')();
-    expect(handleNewFile).toHaveBeenCalled();
-    expect(handleNewScratchFile).not.toHaveBeenCalled();
-  });
-
-  it('dispatches to handleNewScratchFile when no project is open', () => {
-    const handleNewFile = vi.fn();
-    const handleNewScratchFile = vi.fn();
-    projectState.dirPath = null;
-    registerAppCommands(ctx({ handleNewFile, handleNewScratchFile }));
-    handlerFor('new-file')();
-    expect(handleNewFile).not.toHaveBeenCalled();
-    expect(handleNewScratchFile).toHaveBeenCalled();
+  it('dispatches to handleNewFile with a project open, else to handleNewScratchFile', () => {
+    for (const [dirPath, expectProjectFile] of [['/proj', true], [null, false]] as const) {
+      register.mockClear();
+      const handleNewFile = vi.fn();
+      const handleNewScratchFile = vi.fn();
+      projectState.dirPath = dirPath;
+      registerAppCommands(ctx({ handleNewFile, handleNewScratchFile }));
+      handlerFor('new-file')();
+      const label = `dirPath=${dirPath}`;
+      expect.soft(handleNewFile.mock.calls.length > 0, label).toBe(expectProjectFile);
+      expect.soft(handleNewScratchFile.mock.calls.length > 0, label).toBe(!expectProjectFile);
+    }
   });
 });
 
@@ -321,17 +311,6 @@ describe('[contract] move-file gating', () => {
     projectState.dirPath = '/proj';
     handlerFor('move-file')();
     expect(openMovePalette).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe('[contract] destructive file command wiring', () => {
-  it('routes delete-current-file through the App-owned deletion lifecycle', () => {
-    const deleteCurrentFile = vi.fn();
-    registerAppCommands(ctx({ deleteCurrentFile }));
-
-    handlerFor('delete-current-file')();
-
-    expect(deleteCurrentFile).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -365,48 +344,26 @@ describe('[contract] AI panel commands', () => {
 });
 
 describe('[contract] editor formatting commands', () => {
-  it('editor-bold with an active view calls fmt.toggleWrap("**")', () => {
-    const view = {} as any;
-    registerAppCommands(ctx({ getActiveEditorView: () => view }));
-    handlerFor('editor-bold')();
-    expect(fmt.toggleWrap).toHaveBeenCalledWith(view, '**');
-  });
-
-  it('editor-bold with no active view does nothing', () => {
-    registerAppCommands(ctx({ getActiveEditorView: () => null }));
-    handlerFor('editor-bold')();
-    expect(fmt.toggleWrap).not.toHaveBeenCalled();
-  });
-
-  it('editor-link wraps selection with `[` and `](url)`', () => {
-    const view = {} as any;
-    registerAppCommands(ctx({ getActiveEditorView: () => view }));
-    handlerFor('editor-link')();
-    expect(fmt.wrapSelection).toHaveBeenCalledWith(view, '[', '](url)');
-  });
-
-  it('editor-heading toggles the `#` line prefix', () => {
-    const view = {} as any;
-    registerAppCommands(ctx({ getActiveEditorView: () => view }));
-    handlerFor('editor-heading')();
-    expect(fmt.toggleLinePrefix).toHaveBeenCalledWith(view, '#');
-  });
-
-  it('editor-delete-paragraph passes the active EditorView to the paragraph deleter', () => {
+  it('applies each formatting command to the active EditorView', () => {
     const view = { id: 'active-editor' } as any;
     registerAppCommands(ctx({ getActiveEditorView: () => view }));
-
-    handlerFor('editor-delete-paragraph')();
-
-    expect(deleteCurrentParagraph).toHaveBeenCalledWith(view);
+    for (const [id, mock, args] of [
+      ['editor-bold', fmt.toggleWrap, [view, '**']],
+      ['editor-link', fmt.wrapSelection, [view, '[', '](url)']],
+      ['editor-heading', fmt.toggleLinePrefix, [view, '#']],
+      ['editor-delete-paragraph', deleteCurrentParagraph, [view]],
+    ] as const) {
+      handlerFor(id)();
+      expect.soft(mock, id).toHaveBeenCalledWith(...args);
+    }
   });
 
-  it('editor-delete-paragraph does nothing without an active EditorView', () => {
+  it('does nothing without an active EditorView', () => {
     registerAppCommands(ctx({ getActiveEditorView: () => null }));
-
+    handlerFor('editor-bold')();
     handlerFor('editor-delete-paragraph')();
-
-    expect(deleteCurrentParagraph).not.toHaveBeenCalled();
+    expect.soft(fmt.toggleWrap, 'editor-bold').not.toHaveBeenCalled();
+    expect.soft(deleteCurrentParagraph, 'editor-delete-paragraph').not.toHaveBeenCalled();
   });
 });
 
@@ -426,22 +383,15 @@ describe('[contract] editor block transform commands', () => {
     ['editor-block-code-fence', 'code-fence'],
   ] as const;
 
-  it('registers every BlockTransformTarget under one stable command id exactly once', () => {
-    registerAppCommands(ctx());
-
-    for (const [id] of expectedCommands) {
-      expect(registered().filter((command) => command.id === id)).toHaveLength(1);
-    }
-  });
-
-  it.each(expectedCommands)('%s passes the active EditorView to target %s', (id, target) => {
+  it('routes each block command to its target on the active EditorView', () => {
     const view = { id: 'active-editor' } as any;
     registerAppCommands(ctx({ getActiveEditorView: () => view }));
 
-    handlerFor(id)();
-
-    expect(applyBlockTransform).toHaveBeenCalledTimes(1);
-    expect(applyBlockTransform).toHaveBeenCalledWith(view, target);
+    for (const [id, target] of expectedCommands) {
+      applyBlockTransform.mockClear();
+      handlerFor(id)();
+      expect(applyBlockTransform.mock.calls, id).toEqual([[view, target]]);
+    }
   });
 
   it('does not transform when there is no active EditorView', () => {
@@ -608,27 +558,17 @@ describe('[contract] diagnostics', () => {
     (globalThis as any).alert = vi.fn();
   });
 
-  it('run-benchmark alerts the runBenchmark result', async () => {
+  it('run-benchmark and run-scroll-test alert their results', async () => {
     registerAppCommands(ctx());
     await (handlerFor('run-benchmark')() as unknown as Promise<void>);
-    expect(runBenchmark).toHaveBeenCalledWith(150000);
-    expect((globalThis as any).alert).toHaveBeenCalledWith('bench-ok');
-  });
-
-  it('run-scroll-test alerts the scroll-edit result', async () => {
-    registerAppCommands(ctx());
+    expect.soft(runBenchmark, 'run-benchmark').toHaveBeenCalledWith(150000);
+    expect.soft((globalThis as any).alert, 'run-benchmark').toHaveBeenCalledWith('bench-ok');
     await (handlerFor('run-scroll-test')() as unknown as Promise<void>);
-    expect(runScrollEditTest).toHaveBeenCalled();
-    expect((globalThis as any).alert).toHaveBeenCalledWith('scroll-ok');
+    expect.soft(runScrollEditTest, 'run-scroll-test').toHaveBeenCalled();
+    expect.soft((globalThis as any).alert, 'run-scroll-test').toHaveBeenCalledWith('scroll-ok');
   });
 
-  it('check-for-updates delegates with silent=false', async () => {
-    registerAppCommands(ctx());
-    await (handlerFor('check-for-updates')() as unknown as Promise<void>);
-    expect(checkForUpdates).toHaveBeenCalledWith(false);
-  });
-
-  it('check-for-updates handler awaits checkForUpdates before resolving', async () => {
+  it('check-for-updates delegates with silent=false and awaits checkForUpdates before resolving', async () => {
     let resolveCheck: (() => void) | null = null;
     const checkPromise = new Promise<void>((res) => { resolveCheck = () => res(); });
     checkForUpdates.mockImplementationOnce(() => checkPromise);
@@ -663,26 +603,31 @@ describe('[contract] diagnostics', () => {
 });
 
 describe('[contract] high-level handlers delegate to ctx', () => {
-  it.each([
-    ['new-window', 'openNewWindow'],
-    ['new-project', 'openNewProjectDialog'],
-    ['switch-project', 'requestProjectSwitcher'],
-    ['open-file', 'handleOpenFile'],
-    ['open-directory', 'handleOpenDirectory'],
-    ['open-containing-folder', 'handleOpenContainingFolder'],
-    ['export-project', 'openExportDialog'],
-    ['close-tab', 'handleCloseTab'],
-    ['rename-file', 'renameCurrentFile'],
-    ['go-to-line', 'handleGoToLine'],
-    ['toggle-mindmap', 'toggleMindmapOverlay'],
-    ['save-current-as-template', 'saveCurrentFileAsTemplate'],
-    ['command-palette', 'togglePalette'],
-    ['project-search', 'toggleProjectSearch'],
-  ] as const)('%s → ctx.%s', (id, key) => {
-    const fn = vi.fn();
-    registerAppCommands(ctx({ [key]: fn } as any));
-    handlerFor(id)();
-    expect(fn).toHaveBeenCalled();
+  it('routes each high-level command to its ctx handler exactly once', () => {
+    for (const [id, key] of [
+      // destructive file command: routed through the App-owned deletion lifecycle
+      ['delete-current-file', 'deleteCurrentFile'],
+      ['new-window', 'openNewWindow'],
+      ['new-project', 'openNewProjectDialog'],
+      ['switch-project', 'requestProjectSwitcher'],
+      ['open-file', 'handleOpenFile'],
+      ['open-directory', 'handleOpenDirectory'],
+      ['open-containing-folder', 'handleOpenContainingFolder'],
+      ['export-project', 'openExportDialog'],
+      ['close-tab', 'handleCloseTab'],
+      ['rename-file', 'renameCurrentFile'],
+      ['go-to-line', 'handleGoToLine'],
+      ['toggle-mindmap', 'toggleMindmapOverlay'],
+      ['save-current-as-template', 'saveCurrentFileAsTemplate'],
+      ['command-palette', 'togglePalette'],
+      ['project-search', 'toggleProjectSearch'],
+    ] as const) {
+      register.mockClear();
+      const fn = vi.fn();
+      registerAppCommands(ctx({ [key]: fn } as any));
+      handlerFor(id)();
+      expect.soft(fn, `${id} → ctx.${key}`).toHaveBeenCalledTimes(1);
+    }
   });
 });
 

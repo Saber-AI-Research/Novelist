@@ -1,6 +1,6 @@
 # Execution Plans
 
-Last updated: 2026-11-03
+Last updated: 2026-12-07
 
 Execution plans are temporary working artifacts. Once a plan has shipped,
 move it to `completed/` or delete it if the durable decision has already
@@ -8,6 +8,8 @@ been captured in design docs.
 
 ## Active
 
+- [2026-12-06 MCP agent interface: phases 1–2 implemented, release acceptance pending](active/2026-12-06-mcp-agent-interface.md)
+- [2026-11-30 WebDAV sync reliability (Mac ↔ Android)](active/2026-11-30-webdav-sync-reliability.md)
 - [2026-11-03 mobile and WebDAV release readiness](active/2026-11-03-release-readiness.md)
 - [2026-11-03 optional account and configuration sync: platform acceptance pending](active/2026-11-03-optional-account-and-config-sync.md)
 - [2026-10-29 three-round AI Talk, Android and mobile review](active/2026-10-29-three-round-code-review.md)

@@ -50,11 +50,17 @@ pub async fn disconnect_cloud_account() -> Result<CloudDisconnect, AppError> {
     cloud::disconnect().await
 }
 
+/// One page of remote projects (`offset` defaults to 0). Local copies and
+/// local-only projects are looked up in the mobile library, or on desktop in
+/// the remembered projects folder (Welcome screen), when there is one.
 #[tauri::command]
 #[specta::specta]
-pub async fn list_cloud_projects() -> Result<CloudProjectList, AppError> {
-    let library = portable::library_root().ok();
-    cloud::list_projects(library).await
+pub async fn list_cloud_projects(offset: Option<u32>) -> Result<CloudProjectList, AppError> {
+    let local_parent: Option<PathBuf> = match portable::library_root() {
+        Ok(library) => Some(library.to_path_buf()),
+        Err(_) => crate::commands::projects_folder::remembered_projects_folder().await,
+    };
+    cloud::list_projects_page(local_parent.as_deref(), offset.unwrap_or(0) as usize).await
 }
 
 /// Mobile downloads into the project library (`parent_dir` must be `null`);

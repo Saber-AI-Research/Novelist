@@ -14,6 +14,10 @@ const { writeFile } = vi.hoisted(() => ({ writeFile: vi.fn() }));
 vi.mock('$lib/ipc/commands', () => ({
   commands: {
     writeFile,
+    writeFileIfUnchanged: async (path: string, content: string) => {
+      const result = await writeFile(path, content);
+      return result.status === 'ok' ? { status: 'ok', data: true } : result;
+    },
     registerWriteIgnore: vi.fn().mockResolvedValue({ status: 'ok', data: null }),
     unregisterOpenFile: vi.fn().mockResolvedValue({ status: 'ok', data: null }),
   },

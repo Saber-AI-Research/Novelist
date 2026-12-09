@@ -16,7 +16,7 @@
   import { formatShortcut, shortcutsStore } from '$lib/stores/shortcuts.svelte';
   import { t } from '$lib/i18n';
   import FileTreeNode from '$lib/components/FileTreeNode.svelte';
-  import { compareByMode, type SortMode } from '$lib/utils/file-sort';
+  import type { SortMode } from '$lib/utils/file-sort';
   import {
     currentFilenameTemplateRaw,
     persistManagedNameEnrollment,
@@ -53,6 +53,7 @@
   let sortMenuOpen = $state(false);
 
   const sortOptions: Array<{ id: SortMode; labelKey: string }> = [
+    { id: 'custom', labelKey: 'sidebar.sort.custom' },
     { id: 'numeric-asc', labelKey: 'sidebar.sort.numericAsc' },
     { id: 'numeric-desc', labelKey: 'sidebar.sort.numericDesc' },
     { id: 'name-asc', labelKey: 'sidebar.sort.nameAsc' },
@@ -212,9 +213,7 @@
   let filesContainer = $state<HTMLDivElement | null>(null);
 
   let sortedFiles = $derived.by<FileNode[]>(() => {
-    return [...projectStore.files].sort((a, b) =>
-      compareByMode(a, b, projectStore.sortMode)
-    );
+    return [...projectStore.files].sort(projectStore.compareNodes);
   });
 
   let selectedPaths = $state<string[]>([]);
@@ -228,7 +227,7 @@
       visible.push(node);
       if (node.is_dir && node.expanded && node.children) {
         visible.push(...flattenVisibleNodes(
-          [...node.children].sort((a, b) => compareByMode(a, b, projectStore.sortMode)),
+          [...node.children].sort(projectStore.compareNodes),
         ));
       }
     }
@@ -823,6 +822,7 @@
   function clearAllDragOverFlags(nodes: FileNode[]) {
     for (const n of nodes) {
       if (n.dragOver) n.dragOver = false;
+      if (n.dropPosition) n.dropPosition = null;
       if (n.children) clearAllDragOverFlags(n.children);
     }
   }
@@ -832,30 +832,74 @@
     return targetPath === source.path || pathStartsWithChild(targetPath, source.path);
   }
 
+  function computeReorderPosition(e: DragEvent, target: FileNode): 'before' | 'after' | 'into' {
+    const el = e.currentTarget as HTMLElement | null;
+    const rect = el?.getBoundingClientRect();
+    const ratio = rect && rect.height > 0 ? (e.clientY - rect.top) / rect.height : 0.5;
+    if (!target.is_dir) {
+      return ratio < 0.5 ? 'before' : 'after';
+    }
+    if (ratio < 0.25) return 'before';
+    if (ratio > 0.75) return 'after';
+    return 'into';
+  }
+
   function handleDragOverFolder(e: DragEvent, target: FileNode) {
-    if (!draggedNode) return;
-    if (!target.is_dir) return;
+    if (!draggedNode || draggedNode.path === target.path) return;
     if (isDescendant(draggedNode, target.path)) {
       if (e.dataTransfer) e.dataTransfer.dropEffect = 'none';
       return;
     }
+    const isSameGroupSibling =
+      draggedNode.is_dir === target.is_dir &&
+      pathDirname(draggedNode.path) === pathDirname(target.path);
+
+    if (!target.is_dir) {
+      if (!isSameGroupSibling) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+      clearAllDragOverFlags(projectStore.files);
+      target.dropPosition = computeReorderPosition(e, target) === 'before' ? 'before' : 'after';
+      return;
+    }
+
     e.preventDefault();
+    e.stopPropagation();
     if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+    clearAllDragOverFlags(projectStore.files);
+    if (isSameGroupSibling) {
+      const zone = computeReorderPosition(e, target);
+      if (zone === 'before' || zone === 'after') {
+        target.dropPosition = zone;
+        return;
+      }
+    }
     target.dragOver = true;
   }
 
   function handleDragLeaveFolder(_e: DragEvent, target: FileNode) {
     target.dragOver = false;
+    target.dropPosition = null;
   }
 
   async function handleDropOnFolder(e: DragEvent, target: FileNode) {
     e.preventDefault();
+    e.stopPropagation();
+    const reorderPos = target.dropPosition;
     target.dragOver = false;
+    target.dropPosition = null;
     const source = draggedNode;
     draggedNode = null;
-    if (!source || !target.is_dir) return;
+    if (!source || source.path === target.path) return;
+
+    if (reorderPos === 'before' || reorderPos === 'after') {
+      await projectStore.reorderSibling(source.path, target.path, reorderPos);
+      return;
+    }
+
+    if (!target.is_dir) return;
     if (isDescendant(source, target.path)) return;
-    if (source.path === target.path) return;
 
     const parentPath = pathDirname(source.path);
     if (!parentPath || parentPath === target.path) return; // no-op: already in that folder
@@ -875,6 +919,11 @@
 
     await projectStore.refreshFolder(parentPath);
     await projectStore.refreshFolder(target.path);
+  }
+
+  async function handleMoveSibling(entry: FileNode, delta: -1 | 1) {
+    closeContextMenu();
+    await projectStore.moveSiblingStep(entry.path, delta);
   }
 
   // Root drop zone handlers (drop onto empty sidebar area = move to project root).
@@ -1261,6 +1310,12 @@
       {:else}
         <!-- Touch has no drag-drop in the tree (see FileTreeNode); move via the palette. -->
         <button role="menuitem" class="context-menu-item" data-testid="context-menu-move-to" onclick={() => moveEntry(contextMenu!.entry)}>{t('touch.moveTo')}</button>
+      {/if}
+      {#if projectStore.canMoveSibling(contextMenu.entry.path, -1)}
+        <button role="menuitem" class="context-menu-item" data-testid="context-menu-move-up" onclick={() => handleMoveSibling(contextMenu!.entry, -1)}>{t('sidebar.moveUp')}</button>
+      {/if}
+      {#if projectStore.canMoveSibling(contextMenu.entry.path, 1)}
+        <button role="menuitem" class="context-menu-item" data-testid="context-menu-move-down" onclick={() => handleMoveSibling(contextMenu!.entry, 1)}>{t('sidebar.moveDown')}</button>
       {/if}
       {#if !contextMenu.entry.is_dir}
         <button role="menuitem" class="context-menu-item" onclick={() => handleDuplicate(contextMenu!.entry)}>{t('sidebar.duplicate')}</button>

@@ -21,19 +21,24 @@ import {
   updateManagedNameAnchor,
 } from '$lib/services/managed-name-persistence';
 import { isImeComposing } from '$lib/editor/ime-guard';
+import { mergeEditorText } from '$lib/services/editor-merge';
 import type { EditorView } from '@codemirror/view';
-import type { EditorState } from '@codemirror/state';
+import { Transaction, type EditorState } from '@codemirror/state';
 
 interface TabState {
   id: string;
   filePath: string;
   fileName: string;
   content: string;
+  /** Last disk text explicitly accepted by this tab, never its live draft. */
+  baseContent: string;
   isDirty: boolean;
   scrollPosition: number;
   cursorPosition: number;
   version: number;
   externalState: 'present' | 'deleted';
+  /** A detected external edit still needs an explicit winner. Follows renames. */
+  externalConflict?: boolean;
   /**
    * Deprecated since v0.2.4 — see spec 2026-05-07-v0.2.4-rename-and-macros.md.
    * Field retained so existing call sites and IPC mocks compile; no longer
@@ -75,6 +80,7 @@ export type SaveTabResult =
   | { status: 'saved'; filePath: string }
   | { status: 'clean' }
   | { status: 'missing' }
+  | { status: 'conflict' }
   | { status: 'error'; error: string };
 
 /** Surface a failed save in the app's operation-error toast. */
@@ -89,8 +95,14 @@ export function reportSaveFailure(fileName: string, error: unknown) {
 async function writeDocument(
   filePath: string,
   content: string,
-): Promise<{ status: 'ok' } | { status: 'error'; error: string }> {
+  expectedContent?: string,
+): Promise<{ status: 'ok' } | { status: 'conflict' } | { status: 'error'; error: string }> {
   try {
+    if (expectedContent !== undefined) {
+      const result = await commands.writeFileIfUnchanged(filePath, content, expectedContent);
+      if (result.status === 'error') return { status: 'error', error: String(result.error) };
+      return { status: result.data ? 'ok' : 'conflict' };
+    }
     await commands.registerWriteIgnore(filePath);
     const result = await commands.writeFile(filePath, content);
     return result.status === 'ok' ? { status: 'ok' } : { status: 'error', error: String(result.error) };
@@ -311,6 +323,7 @@ class TabsStore {
       if (dup.content !== (getEditorContent(kept.id) ?? kept.content)) return false;
       kept.isDirty = true;
     }
+    kept.externalConflict ||= dup.externalConflict;
     savedEditorStates.delete(dup.id);
     editorViews.delete(dup.id);
     return true;
@@ -639,11 +652,13 @@ class TabsStore {
       filePath,
       fileName: sibling ? sibling.fileName : displayName(),
       content: text,
+      baseContent: sibling ? sibling.baseContent : content,
       isDirty: sibling?.isDirty ?? false,
       scrollPosition: 0,
       cursorPosition: 0,
       version: 0,
       externalState: sibling?.externalState ?? 'present',
+      externalConflict: sibling?.externalConflict ?? false,
       justCreated: options.justCreated === true,
       lastSyncedH1: sibling ? sibling.lastSyncedH1 : extractFirstH1(text) ?? '',
     };
@@ -811,6 +826,10 @@ class TabsStore {
 
   /** Save a tab that is about to close. False keeps it open. */
   private async saveBeforeClose(id: string): Promise<boolean> {
+    if (this.findTab(id)?.externalConflict) {
+      window.dispatchEvent(new CustomEvent('novelist-review-external-conflicts'));
+      return false;
+    }
     const name = this.findTab(id)?.fileName ?? '';
     const result = await this.saveTab(id);
     if (result.status === 'error') {
@@ -881,25 +900,60 @@ class TabsStore {
    * After the write it runs the H1 rename and `markWritten` for every tab of
    * the file. `force` writes a clean tab too (conflict "Keep mine").
    */
-  async saveTab(id: string, options: { force?: boolean } = {}): Promise<SaveTabResult> {
+  async saveTab(id: string, options: { force?: boolean; autoRename?: boolean } = {}): Promise<SaveTabResult> {
     const initial = this.findTab(id);
     if (!initial) return { status: 'missing' };
     return this.withWriteLock(initial.filePath, async (): Promise<SaveTabResult> => {
       const tab = this.findTab(id);
       if (!tab) return { status: 'missing' };
       this.syncFromView(id);
+      if (tab.externalConflict && !options.force) {
+        return { status: 'conflict' };
+      }
       if (!tab.isDirty && !options.force) return { status: 'clean' };
-      const { filePath, content } = tab;
-      const written = await writeDocument(filePath, content);
+      const { filePath } = tab;
+      let { content, baseContent } = tab;
+      let previousBases = new Map(this.findAllByPath(filePath).map(owner => [owner.id, owner.baseContent]));
+      let written = await writeDocument(filePath, content, options.force ? undefined : baseContent);
+      const disk = written.status === 'conflict' ? await this.readDisk(filePath) : null;
+      // Deleted on disk (e.g. by another device's sync) while this tab holds
+      // edits. An edit wins over a deletion, as in sync: recreate the file
+      // instead of reporting a conflict that blocks every later save.
+      if (disk?.missing) {
+        written = await writeDocument(filePath, content);
+      }
+      // The file changed on disk since this tab loaded it (typically a sync
+      // download). Merge it into the editor when the edits do not overlap,
+      // then write the combined text instead of raising a conflict.
+      if (written.status === 'conflict' && disk?.text !== undefined && await this.mergeDisk(filePath, disk.text)) {
+        const merged = this.findTab(id);
+        if (!merged) return { status: 'missing' };
+        this.syncFromView(id);
+        ({ content, baseContent } = merged);
+        previousBases = new Map(this.findAllByPath(filePath).map(owner => [owner.id, owner.baseContent]));
+        written = await writeDocument(filePath, content, baseContent);
+      }
+      if (written.status === 'conflict') {
+        this.markExternalConflict(filePath);
+        window.dispatchEvent(new CustomEvent('novelist-review-external-conflicts'));
+        return { status: 'conflict' };
+      }
       if (written.status === 'error') return written;
       let finalPath = filePath;
-      try {
-        finalPath = await this.tryRenameAfterSave(filePath, content);
-      } catch (e) {
-        console.warn('[tabs] auto-rename after save failed:', e);
-        finalPath = this.findTab(id)?.filePath ?? filePath;
+      if (options.autoRename !== false && this.findTab(id)?.baseContent === baseContent) {
+        try {
+          finalPath = await this.tryRenameAfterSave(filePath, content);
+        } catch (e) {
+          console.warn('[tabs] auto-rename after save failed:', e);
+          finalPath = this.findTab(id)?.filePath ?? filePath;
+        }
       }
-      this.markWritten(finalPath, content);
+      this.markWritten(finalPath, content, previousBases, baseContent);
+      // Every write path (auto-save, Cmd+S, save-all, save-on-close) tells
+      // project sync, so saved chapters upload without waiting for a scan.
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('novelist-file-saved', { detail: { filePath: finalPath } }));
+      }
       return { status: 'saved', filePath: finalPath };
     });
   }
@@ -910,9 +964,15 @@ class TabsStore {
    * keys typed during the write are not on disk. A clean tab whose text
    * differs is a stale copy and is reloaded with the written text.
    */
-  markWritten(filePath: string, content: string) {
+  markWritten(filePath: string, content: string, previousBases?: ReadonlyMap<string, string>, defaultBase?: string) {
     for (const tab of this.findAllByPath(filePath)) {
+      // A newer explicit disk reload can arrive while IPC is resolving.
+      // Its accepted version must not be replaced by this older completion.
+      const previousBase = previousBases?.get(tab.id) ?? defaultBase;
+      if (previousBase !== undefined && tab.baseContent !== previousBase && tab.baseContent !== content) continue;
       tab.externalState = 'present';
+      tab.baseContent = content;
+      tab.externalConflict = false;
       if ((getEditorContent(tab.id) ?? tab.content) === content) {
         tab.content = content;
         tab.isDirty = false;
@@ -1031,7 +1091,7 @@ class TabsStore {
   markSaved(id: string) {
     for (const pane of this.panes) {
       const tab = pane.tabs.find(t => t.id === id);
-      if (tab) { tab.isDirty = false; tab.externalState = 'present'; return; }
+      if (tab) { tab.isDirty = false; tab.externalState = 'present'; tab.baseContent = tab.content; return; }
     }
   }
 
@@ -1061,8 +1121,10 @@ class TabsStore {
       const tab = pane.tabs.find(t => t.id === id);
       if (tab) {
         tab.content = newContent;
+        tab.baseContent = newContent;
         tab.isDirty = false;
         tab.externalState = 'present';
+        tab.externalConflict = false;
         tab.version += 1;
         // External-edit policy: refresh anchor silently so the next save
         // doesn't see a stale `lastSyncedH1` and try to rename based on
@@ -1075,11 +1137,95 @@ class TabsStore {
     }
   }
 
+  /**
+   * `filePath` changed on disk to `diskContent` (a sync download or merge,
+   * or another program) while a tab of it may hold unsaved edits. Clean tabs
+   * reload. For unsaved edits, the disk changes are merged into the live
+   * editor (three-way, against the text the tab was loaded from) and every
+   * tab of the file is rebased on `diskContent`, so the next save writes
+   * both sets of edits. The caret and undo history stay; the merge itself is
+   * not undoable. Returns false when the edits overlap, the unsaved text has
+   * no live editor, or an IME composition is active: the caller then keeps
+   * the existing conflict handling.
+   */
+  async mergeDiskContent(filePath: string, diskContent: string): Promise<boolean> {
+    // Typing during the merge round trip invalidates it; recompute a few times.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const tabs = this.findAllByPath(filePath);
+      if (tabs.length === 0) return true;
+      if (!tabs.some(tab => tab.isDirty)) {
+        for (const tab of tabs) this.reloadContent(tab.id, diskContent);
+        return true;
+      }
+      const tab = this.freshestTabForPath(filePath);
+      const view = tab ? editorViews.get(tab.id) : undefined;
+      if (!tab || !view || isImeComposing(view)) return false;
+      const base = tab.baseContent;
+      const ours = view.state.doc.toString();
+      const edits = base === diskContent ? [] : await mergeEditorText(base, ours, diskContent);
+      if (!edits) return false;
+      if (editorViews.get(tab.id) !== view || this.findTab(tab.id)?.baseContent !== base
+        || view.state.doc.toString() !== ours) continue;
+      if (isImeComposing(view)) return false;
+      // Not annotated as remote: the editor propagates it to split panes.
+      if (edits.length > 0) {
+        view.dispatch({ changes: edits, annotations: Transaction.addToHistory.of(false) });
+      }
+      const merged = view.state.doc.toString();
+      for (const owner of this.findAllByPath(filePath)) {
+        owner.baseContent = diskContent;
+        owner.externalConflict = false;
+        owner.externalState = 'present';
+        // The H1 anchor follows the disk text, as for a reload; see reloadContent.
+        owner.lastSyncedH1 = extractFirstH1(diskContent) ?? '';
+      }
+      this.syncFromView(tab.id);
+      for (const owner of this.findAllByPath(filePath)) {
+        owner.isDirty = (getEditorContent(owner.id) ?? owner.content) !== diskContent;
+      }
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('novelist-tab-merged', { detail: { filePath } }));
+      }
+      return true;
+    }
+    return false;
+  }
+
+  /** Read `filePath` and merge it into its tabs; false if unreadable or overlapping. */
+  /** The file's text on disk, `missing` when it is gone, null if unreadable. */
+  private async readDisk(filePath: string): Promise<{ text?: string; missing?: true } | null> {
+    try {
+      const disk = await commands.readFile(filePath);
+      if (disk.status === 'ok') return { text: disk.data };
+      return String(disk.error).startsWith('File not found:') ? { missing: true } : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async mergeDisk(filePath: string, disk: string): Promise<boolean> {
+    try {
+      return await this.mergeDiskContent(filePath, disk);
+    } catch (error) {
+      // Merging is an improvement over the conflict prompt, never a new failure.
+      console.warn('[tabs] merge after a conflicting save failed:', error);
+      return false;
+    }
+  }
+
   markExternalDeleted(id: string) {
     for (const pane of this.panes) {
       const tab = pane.tabs.find(t => t.id === id);
       if (tab) { tab.externalState = 'deleted'; return; }
     }
+  }
+
+  markExternalConflict(filePath: string) {
+    for (const tab of this.findAllByPath(filePath)) tab.externalConflict = true;
+  }
+
+  hasExternalConflict(filePath: string): boolean {
+    return this.findAllByPath(filePath).some(tab => tab.externalConflict === true);
   }
 
   isTabImeComposing(id: string): boolean {
@@ -1123,10 +1269,16 @@ class TabsStore {
    */
   async saveAllDirty(): Promise<boolean> {
     let allSaved = true;
+    let needsExternalChoice = false;
     for (const id of this.dirtyTabs.map(tab => tab.id)) {
       const tab = this.findTab(id);
       // Already written along with a same-file tab in another pane.
       if (!tab?.isDirty) continue;
+      if (tab.externalConflict) {
+        needsExternalChoice = true;
+        allSaved = false;
+        continue;
+      }
       const name = tab.fileName;
       const result = await this.saveTab(id);
       if (result.status === 'error') {
@@ -1134,6 +1286,7 @@ class TabsStore {
         allSaved = false;
       }
     }
+    if (needsExternalChoice) window.dispatchEvent(new CustomEvent('novelist-review-external-conflicts'));
     return allSaved && this.dirtyTabs.length === 0;
   }
 

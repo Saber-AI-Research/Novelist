@@ -217,31 +217,33 @@ describe('[contract] styled-copy asset session', () => {
     expect(ipc.uploads).toEqual([]);
   });
 
-  it.each([
-    'image/png',
-    'image/jpeg',
-    'image/gif',
-    'image/webp',
-  ])('brands validated %s bytes as a preview data URL', async (mime) => {
-    const { createStyledCopyAssetSession } = await import('$lib/services/styled-copy-assets');
-    ipc.readResults.set('/documents/image.bin', {
-      status: 'ok',
-      data: { bytes: [0, 1, 2], mime },
-    });
-    const session = createStyledCopyAssetSession({
-      assets: [image('image-1', 'image.bin')],
-      documentDir: '/documents',
-      target: 'wechat',
-      wechatTheme: 'minimal',
-    });
+  it('brands validated image bytes as a preview data URL for every allowed MIME type', async () => {
+    for (const mime of [
+      'image/png',
+      'image/jpeg',
+      'image/gif',
+      'image/webp',
+    ]) {
+      const { createStyledCopyAssetSession } = await import('$lib/services/styled-copy-assets');
+      ipc.readResults.set('/documents/image.bin', {
+        status: 'ok',
+        data: { bytes: [0, 1, 2], mime },
+      });
+      const session = createStyledCopyAssetSession({
+        assets: [image('image-1', 'image.bin')],
+        documentDir: '/documents',
+        target: 'wechat',
+        wechatTheme: 'minimal',
+      });
 
-    const result = await session.resolvePreview();
-    expect(result.kind).toBe('ok');
-    if (result.kind !== 'ok') return;
-    expect(result.value['image-1']).toEqual({
-      kind: 'preview',
-      url: `data:${mime};base64,AAEC`,
-    });
+      const result = await session.resolvePreview();
+      expect.soft(result.kind, mime).toBe('ok');
+      if (result.kind !== 'ok') continue;
+      expect.soft(result.value['image-1'], mime).toEqual({
+        kind: 'preview',
+        url: `data:${mime};base64,AAEC`,
+      });
+    }
   });
 
   it('encodes a large bounded preview without argument spreading', async () => {

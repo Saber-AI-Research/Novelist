@@ -690,7 +690,7 @@ pub async fn create_file_with_body(
         return Err(AppError::NotADirectory(parent.display().to_string()));
     }
 
-    tokio::task::spawn_blocking(move || {
+    let created = tokio::task::spawn_blocking(move || {
         let p = Path::new(&filename);
         let stem = p
             .file_stem()
@@ -722,7 +722,10 @@ pub async fn create_file_with_body(
         }
     })
     .await
-    .map_err(|error| AppError::Custom(format!("create template file task: {error}")))?
+    .map_err(|error| AppError::Custom(format!("create template file task: {error}")))??;
+    crate::services::file_tree_meta::record_file_created_or_modified(Path::new(&created), true)
+        .await;
+    Ok(created)
 }
 
 // ---------------------------------------------------------------------------

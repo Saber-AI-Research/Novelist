@@ -213,7 +213,7 @@ describe('image context menu', () => {
     const { platform } = await import('$lib/stores/platform.svelte');
     platform.setCapabilities({
       os: 'android', is_mobile: true, native_menu: false, multi_window: false, pick_directory: false,
-      external_processes: false, self_update: false, cli_shim: false, file_watcher: false,
+      external_processes: false, self_update: false, cli_shim: false, agent_bridge: false, file_watcher: false,
       plugin_install: true, export_formats: ['markdown', 'html'],
     });
     mount('![local](img/a.png)\nend', [wysiwygImageDocumentDir('/project')]);

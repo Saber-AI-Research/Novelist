@@ -50,11 +50,15 @@ const TEMP_MARKER: &str = ".novelist-tmp";
 /// in-flight transaction journals stay behind.
 const METADATA_FILES: &[&str] = &[
     "project.toml",
+    "sync-name.json",
     "sync-identity.json",
+    "view.json",
+    "file-meta.json",
     "literary-study.json",
     "book-translation.json",
 ];
 const METADATA_DIRS: &[&str] = &[
+    "images",
     "ai",
     "chats",
     "drafts",
@@ -216,7 +220,7 @@ fn list_projects_in(root: &Path) -> Result<Vec<LibraryProject>, AppError> {
     Ok(projects)
 }
 
-fn project_display_name(project: &Path) -> Option<String> {
+pub(crate) fn project_display_name(project: &Path) -> Option<String> {
     #[derive(Deserialize)]
     struct ProjectToml {
         project: ProjectName,

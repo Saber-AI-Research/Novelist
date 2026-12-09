@@ -1,6 +1,6 @@
 # Security
 
-Last updated: 2026-04-25
+Last updated: 2026-12-07
 
 Novelist is a local desktop app, so the main security concerns are file
 safety, plugin isolation, update integrity, sync boundaries, and command
@@ -49,10 +49,38 @@ surface discipline.
   cards, `project.toml` and file downloads are size- and count-bounded, and a
   listing href escaping its folder rejects the whole listing. See
   `docs/design-docs/file-lifecycle.md` (Cloud account).
+- `novelist mcp` is a local MCP server for external agents. It speaks only
+  over the stdio pipes of the process that launched it: no port, no socket,
+  no network client, no sync or snapshot upload. Access is limited to the
+  projects named on the command line (or the current project folder) and to
+  the chosen mode (`read-only` / `write` / `full`). Paths are
+  project-relative; `..`, absolute paths, dot entries (`.novelist/`, `.git/`)
+  and symbolic links are refused component by component, so settings, sync
+  configuration and credentials are unreachable. Writes are version-checked
+  and atomic; deletion goes to the system Trash only. Pre-images live in an
+  owner-only (`0700`/`0600`) journal under the data folder, bounded to 500
+  entries and 64 MiB per project; the audit log records tool, path, result
+  and duration, never document text. Residual risks: the check-then-rename
+  window matches existing commands, and prompt injection inside manuscript
+  text is contained only by scope, mode and undo. See
+  `docs/design-docs/mcp-agent-interface.md`.
+- The agent editor bridge (`services/agent_bridge.rs`) is off by default and
+  desktop-only. When the author turns it on, the GUI listens on a Unix socket
+  in an owner-only (`0700`) data folder (`0600` socket) or a local-only named
+  pipe on Windows. Clients must present a 32-byte token from an owner-only
+  discovery file; the token changes on every start and is compared in
+  constant time. Turning it off or quitting removes the endpoint and the
+  discovery file. The bridge only edits tabs already open, adds no file
+  access of its own, and scope checks stay in the MCP process. Its setting
+  lives in `agent-settings.json`, outside configuration sync.
 
 ## Rules For New Work
 
 - Do not add HTTP API calls or AI model integrations to the desktop kernel.
+  The stdio MCP server (and a future local IPC endpoint that is off by
+  default and owner-only) is not a network client and hosts no model.
+- Never expose sync, account, publishing, image hosting, plugin install,
+  settings writes or the updater through the MCP server.
 - Do not grant plugins filesystem or network access without a product and
   security review.
 - Validate paths at Rust command boundaries.

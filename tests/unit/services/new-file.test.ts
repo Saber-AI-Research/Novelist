@@ -347,44 +347,29 @@ describe('[contract] createNewFileInProject', () => {
     expect(h.cmd.createFile).toHaveBeenCalledWith('/proj', 'Chapter 1.md');
   });
 
-  it('inferNextName sees siblings when detectFromFolder is true', async () => {
-    h.projectState.dirPath = '/proj';
-    h.newFileState.detectFromFolder = true;
-    h.cmd.listDirectory
-      .mockResolvedValueOnce({ status: 'ok', data: [] })
-      .mockResolvedValueOnce({
-        status: 'ok',
-        data: [
-          { name: 'Chapter 1.md', is_dir: false, path: '/proj/Chapter 1.md', size: 0, mtime: 0 },
-          { name: 'Chapter 2.md', is_dir: false, path: '/proj/Chapter 2.md', size: 0, mtime: 0 },
-        ],
-      })
-      .mockResolvedValueOnce({ status: 'ok', data: [] });
-    h.cmd.createFile.mockResolvedValue({ status: 'ok', data: '/proj/Chapter 3.md' });
-    h.cmd.readFile.mockResolvedValue({ status: 'ok', data: '' });
-    await createNewFileInProject();
-    expect(h.cmd.createFile).toHaveBeenCalledWith('/proj', 'Chapter 3.md');
-  });
-
   it('inferNextName always consults the sibling list — the legacy detectFromFolder flag is gone', async () => {
     // Folder-detection is now implicit (we always pass siblings); the toggle
     // was removed because templates with `{N}` already signal numbering intent.
     h.projectState.dirPath = '/proj';
-    h.newFileState.detectFromFolder = false; // ignored
-    h.cmd.listDirectory
-      .mockResolvedValueOnce({ status: 'ok', data: [] })
-      .mockResolvedValueOnce({
-        status: 'ok',
-        data: [
-          { name: 'Chapter 1.md', is_dir: false, path: '/proj/Chapter 1.md', size: 0, mtime: 0 },
-          { name: 'Chapter 2.md', is_dir: false, path: '/proj/Chapter 2.md', size: 0, mtime: 0 },
-        ],
-      })
-      .mockResolvedValueOnce({ status: 'ok', data: [] });
-    h.cmd.createFile.mockResolvedValue({ status: 'ok', data: '/proj/Chapter 3.md' });
-    h.cmd.readFile.mockResolvedValue({ status: 'ok', data: '' });
-    await createNewFileInProject();
-    expect(h.cmd.createFile).toHaveBeenCalledWith('/proj', 'Chapter 3.md');
+    for (const detectFromFolder of [true, false]) {
+      h.newFileState.detectFromFolder = detectFromFolder; // ignored
+      h.cmd.listDirectory.mockReset();
+      h.cmd.createFile.mockReset();
+      h.cmd.listDirectory
+        .mockResolvedValueOnce({ status: 'ok', data: [] })
+        .mockResolvedValueOnce({
+          status: 'ok',
+          data: [
+            { name: 'Chapter 1.md', is_dir: false, path: '/proj/Chapter 1.md', size: 0, mtime: 0 },
+            { name: 'Chapter 2.md', is_dir: false, path: '/proj/Chapter 2.md', size: 0, mtime: 0 },
+          ],
+        })
+        .mockResolvedValueOnce({ status: 'ok', data: [] });
+      h.cmd.createFile.mockResolvedValue({ status: 'ok', data: '/proj/Chapter 3.md' });
+      h.cmd.readFile.mockResolvedValue({ status: 'ok', data: '' });
+      await createNewFileInProject();
+      expect.soft(h.cmd.createFile, `detectFromFolder=${detectFromFolder}`).toHaveBeenCalledWith('/proj', 'Chapter 3.md');
+    }
   });
 
   it('refreshes a non-root target dir via expandFolder + refreshFolder', async () => {
@@ -616,7 +601,7 @@ describe('[contract] persistManagedNameEnrollment (shared Sidebar + Cmd+N helper
     });
   });
 
-  it('does not enroll when the source template lacks canonical {title}', async () => {
+  it('does not enroll when the source template lacks canonical {title}, including typo tokens', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
       await persistManagedNameEnrollment(
@@ -627,6 +612,10 @@ describe('[contract] persistManagedNameEnrollment (shared Sidebar + Cmd+N helper
         'Managed-name enrollment failed during sidebar header new-file creation',
       );
       expect(h.cmd.computeDocumentKey).not.toHaveBeenCalled();
+      // typo tokens like {Title} and { title } are not the canonical slot
+      await persistManagedNameEnrollment('/proj', '/proj/a.md', 'Chapter {Title}', '', 'w1');
+      await persistManagedNameEnrollment('/proj', '/proj/b.md', 'Chapter { title }', '', 'w2');
+      await persistManagedNameEnrollment('/proj', '/proj/c.md', 'Chapter {TITLE}', '', 'w3');
       expect(h.cmd.writeManagedNameState).not.toHaveBeenCalled();
       expect(warn).not.toHaveBeenCalled();
     } finally {
@@ -634,15 +623,17 @@ describe('[contract] persistManagedNameEnrollment (shared Sidebar + Cmd+N helper
     }
   });
 
-  it.each([
-    '/proj/board.kanban',
-    '/proj/plot.canvas',
-    '/proj/notes.txt',
-    '/proj/plugin.json',
-  ])('does not enroll non-Markdown file %s', async (filePath) => {
-    await persistManagedNameEnrollment('/proj', filePath, '{title}', '', 'warning');
-    expect(h.cmd.computeDocumentKey).not.toHaveBeenCalled();
-    expect(h.cmd.writeManagedNameState).not.toHaveBeenCalled();
+  it('does not enroll non-Markdown files', async () => {
+    for (const filePath of [
+      '/proj/board.kanban',
+      '/proj/plot.canvas',
+      '/proj/notes.txt',
+      '/proj/plugin.json',
+    ]) {
+      await persistManagedNameEnrollment('/proj', filePath, '{title}', '', 'warning');
+      expect.soft(h.cmd.computeDocumentKey, filePath).not.toHaveBeenCalled();
+      expect.soft(h.cmd.writeManagedNameState, filePath).not.toHaveBeenCalled();
+    }
   });
 
   it('confirms successful enrollment through an authoritative persistence read', async () => {
@@ -705,19 +696,6 @@ describe('[contract] persistManagedNameEnrollment (shared Sidebar + Cmd+N helper
       '/proj/真实标题.md',
       expect.objectContaining({ currentH1: '真实标题' }),
     );
-  });
-
-  it('rejects typo tokens like {Title} and { title } without enrollment', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    try {
-      await persistManagedNameEnrollment('/proj', '/proj/a.md', 'Chapter {Title}', '', 'w1');
-      await persistManagedNameEnrollment('/proj', '/proj/b.md', 'Chapter { title }', '', 'w2');
-      await persistManagedNameEnrollment('/proj', '/proj/c.md', 'Chapter {TITLE}', '', 'w3');
-      expect(h.cmd.writeManagedNameState).not.toHaveBeenCalled();
-      expect(warn).not.toHaveBeenCalled();
-    } finally {
-      warn.mockRestore();
-    }
   });
 
   it('logs the static safe warning without leaking file paths when write fails', async () => {

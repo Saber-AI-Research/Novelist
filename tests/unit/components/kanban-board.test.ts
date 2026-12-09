@@ -11,25 +11,26 @@ describe('parseKanbanBoard', () => {
     expect(result.board.columns.map((c) => c.name)).toEqual(DEFAULTS);
   });
 
-  it('rejects a file with git conflict markers instead of returning an empty board', () => {
-    const conflicted = [
-      '<<<<<<< HEAD',
-      '{"columns":[{"id":"a","name":"Mine","cards":[]}]}',
-      '=======',
-      '{"columns":[{"id":"a","name":"Theirs","cards":[]}]}',
-      '>>>>>>> origin/main',
-    ].join('\n');
-    expect(parseKanbanBoard(conflicted, DEFAULTS).ok).toBe(false);
-  });
-
-  it('rejects a truncated (half-synced) file', () => {
-    expect(parseKanbanBoard('{"columns":[{"id":"a","name":"T', DEFAULTS).ok).toBe(false);
-  });
-
-  it('rejects JSON that is not a board', () => {
-    expect(parseKanbanBoard('{"nodes":[]}', DEFAULTS).ok).toBe(false);
-    expect(parseKanbanBoard('[1,2]', DEFAULTS).ok).toBe(false);
-    expect(parseKanbanBoard('{"columns":[{"cards":"nope"}]}', DEFAULTS).ok).toBe(false);
+  it('rejects unreadable content instead of returning an empty board', () => {
+    for (const [label, raw] of [
+      [
+        'git conflict markers',
+        [
+          '<<<<<<< HEAD',
+          '{"columns":[{"id":"a","name":"Mine","cards":[]}]}',
+          '=======',
+          '{"columns":[{"id":"a","name":"Theirs","cards":[]}]}',
+          '>>>>>>> origin/main',
+        ].join('\n'),
+      ],
+      ['truncated (half-synced) file', '{"columns":[{"id":"a","name":"T'],
+      // JSON that is not a board
+      ['not a board: nodes', '{"nodes":[]}'],
+      ['not a board: array', '[1,2]'],
+      ['not a board: cards not a list', '{"columns":[{"cards":"nope"}]}'],
+    ]) {
+      expect.soft(parseKanbanBoard(raw, DEFAULTS).ok, label).toBe(false);
+    }
   });
 
   it('round-trips a board and drops drag-and-drop shadow fields', () => {
