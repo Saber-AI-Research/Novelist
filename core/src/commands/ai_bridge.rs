@@ -19,7 +19,8 @@ use tokio::sync::Notify;
 
 use crate::error::AppError;
 
-const REQUEST_TIMEOUT_SECS: u64 = 120;
+const CONNECT_TIMEOUT_SECS: u64 = 20;
+const READ_TIMEOUT_SECS: u64 = 90;
 const MAX_BODY_BYTES: usize = 2 * 1024 * 1024; // 2 MB — guards against runaway requests.
 
 /// Ceiling on the response we'll buffer from an (untrusted) endpoint. Caps the
@@ -57,15 +58,24 @@ pub struct AiFetchRequest {
 }
 
 /// State shared across commands — holds cancellation handles for in-flight
-/// streams so `ai_fetch_stream_cancel` can poke them.
+/// streams so `ai_fetch_stream_cancel` can poke them, plus a shared HTTP client.
 pub struct AiBridgeState {
     streams: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
+    client: Option<reqwest::Client>,
+}
+
+fn build_http_client() -> Result<reqwest::Client, reqwest::Error> {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
+        .read_timeout(Duration::from_secs(READ_TIMEOUT_SECS))
+        .build()
 }
 
 impl AiBridgeState {
     pub fn new() -> Self {
         Self {
             streams: Arc::new(Mutex::new(HashMap::new())),
+            client: build_http_client().ok(),
         }
     }
 }
@@ -197,6 +207,7 @@ fn start_stream(
 
     let app_for_task = app.clone();
     let stream_id_for_task = stream_id.clone();
+    let shared_client = state.client.clone();
     let cleanup = StreamCleanup {
         streams: state.streams.clone(),
         id: stream_id.clone(),
@@ -210,18 +221,18 @@ fn start_stream(
             let _ = app_for_task.emit(&channel, event);
         };
 
-        let client = match reqwest::Client::builder()
-            .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
-            .build()
-        {
-            Ok(c) => c,
-            Err(e) => {
-                emit(AiStreamEvent::Error {
-                    message: format!("Failed to build HTTP client: {e}"),
-                    status: None,
-                });
-                return;
-            }
+        let client = match shared_client {
+            Some(c) => c,
+            None => match build_http_client() {
+                Ok(c) => c,
+                Err(e) => {
+                    emit(AiStreamEvent::Error {
+                        message: format!("Failed to build HTTP client: {e}"),
+                        status: None,
+                    });
+                    return;
+                }
+            },
         };
 
         let mut builder = client.post(url).body(req.body);
@@ -465,6 +476,12 @@ pub fn ai_fetch_stream_cancel(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_client_initializes_in_bridge_state() {
+        let state = AiBridgeState::new();
+        assert!(state.client.is_some());
+    }
 
     #[test]
     fn cleanup_removes_completed_streams_without_removing_reused_ids() {

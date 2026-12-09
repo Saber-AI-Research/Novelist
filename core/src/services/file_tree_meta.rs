@@ -20,6 +20,7 @@ use walkdir::WalkDir;
 
 pub const VIEW_SIDECAR_REL: &str = ".novelist/view.json";
 pub const FILE_META_SIDECAR_REL: &str = ".novelist/file-meta.json";
+pub const PROJECT_TOML_REL: &str = ".novelist/project.toml";
 
 const SCHEMA_VERSION: u32 = 1;
 const MAX_SIDECAR_BYTES: u64 = 4 * 1024 * 1024;
@@ -299,6 +300,13 @@ pub async fn record_file_created_or_modified(target: &Path, is_create: bool) {
     };
     let mut meta = read_file_meta(&project_root).await;
     let now = now_epoch_ms();
+    if !is_create {
+        if let Some(existing) = meta.files.get(&rel) {
+            if (now - existing.modified_at).abs() < 10_000 {
+                return;
+            }
+        }
+    }
     let disk_times = std::fs::metadata(target).ok().map(|m| os_times(&m));
     let entry = meta.files.entry(rel).or_insert_with(|| {
         if is_create {
@@ -531,8 +539,73 @@ pub async fn seed_missing_project_file_meta(project_dir: &Path) -> Result<bool, 
     }
 }
 
+/// Best-effort confined OS `mtime` restoration from `.novelist/file-meta.json`
+/// scoped to `downloaded_paths` (never walking the whole project tree).
+pub(crate) fn apply_file_meta_times_for_paths_confined(
+    root: &cap_std::fs::Dir,
+    downloaded_paths: &[String],
+) {
+    if downloaded_paths.is_empty() {
+        return;
+    }
+    let Ok(bytes) = crate::services::webdav::read_confined(root, Path::new(FILE_META_SIDECAR_REL))
+    else {
+        return;
+    };
+    if bytes.len() > MAX_SIDECAR_BYTES as usize {
+        return;
+    }
+    let Ok(meta) = serde_json::from_slice::<ProjectFileMeta>(&bytes) else {
+        return;
+    };
+    let mut seen = HashSet::new();
+    for rel in downloaded_paths {
+        let Some(clean) = normalize_rel_string(rel) else {
+            continue;
+        };
+        if !seen.insert(clean.clone()) {
+            continue;
+        }
+        let Some(times) = meta.files.get(&clean) else {
+            continue;
+        };
+        if times.modified_at <= 0 {
+            continue;
+        }
+        let Ok(parent) = crate::services::webdav::confined_parent(root, Path::new(&clean), false)
+        else {
+            continue;
+        };
+        let Some(file_name) = Path::new(&clean).file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let Ok(fs_meta) = parent.symlink_metadata(file_name) else {
+            continue;
+        };
+        if !fs_meta.is_file() {
+            continue;
+        }
+        let desired = UNIX_EPOCH + Duration::from_millis(times.modified_at as u64);
+        let needs_update = fs_meta
+            .modified()
+            .ok()
+            .and_then(|t| system_time_to_ms(t.into_std()))
+            .map(|cur| (cur - times.modified_at).abs() > 1_000)
+            .unwrap_or(true);
+        if !needs_update {
+            continue;
+        }
+        let mut opts = cap_std::fs::OpenOptions::new();
+        opts.write(true);
+        if let Ok(file) = parent.open_with(file_name, &opts) {
+            let _ = file.into_std().set_modified(desired);
+        }
+    }
+}
+
 /// Best-effort OS `mtime` restoration from `.novelist/file-meta.json` after
 /// WebDAV downloads complete, keeping Finder / external tools aligned.
+#[allow(dead_code)]
 pub fn apply_file_meta_times_to_disk_sync(project_dir: &Path) {
     let meta_path = project_dir.join(FILE_META_SIDECAR_REL);
     let Some(meta) = read_bounded_json::<ProjectFileMeta>(&meta_path) else {
@@ -601,10 +674,13 @@ pub fn resolve_entry_times(
     }
 }
 
-/// True when `relative` is one of the JSON sidecars reconciled with CRDT
-/// structural merge instead of line-based text diff.
+/// True when `relative` is one of the structured sidecars reconciled with
+/// schema-aware structural merge instead of line-based text diff.
 pub fn is_crdt_json_sidecar(relative: &str) -> bool {
-    matches!(relative, VIEW_SIDECAR_REL | FILE_META_SIDECAR_REL)
+    matches!(
+        relative,
+        VIEW_SIDECAR_REL | FILE_META_SIDECAR_REL | PROJECT_TOML_REL
+    )
 }
 
 pub fn merge_crdt_sidecar(
@@ -616,8 +692,185 @@ pub fn merge_crdt_sidecar(
     match relative {
         FILE_META_SIDECAR_REL => merge_file_meta_bytes(base, local, remote),
         VIEW_SIDECAR_REL => merge_folder_view_bytes(base, local, remote),
+        PROJECT_TOML_REL => merge_project_toml_bytes(base, local, remote),
         _ => None,
     }
+}
+
+fn is_absolute_os_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    path.starts_with('/')
+        || path.starts_with('\\')
+        || (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
+}
+
+fn merge_order_string_arrays(
+    base: Option<&[String]>,
+    local: &[String],
+    remote: &[String],
+    local_wins_tie: bool,
+) -> Vec<String> {
+    let base_set: HashSet<&str> = base.into_iter().flatten().map(String::as_str).collect();
+    let local_set: HashSet<&str> = local.iter().map(String::as_str).collect();
+    let remote_set: HashSet<&str> = remote.iter().map(String::as_str).collect();
+
+    let local_kept: Vec<String> = local
+        .iter()
+        .filter(|item| !base_set.contains(item.as_str()) || remote_set.contains(item.as_str()))
+        .cloned()
+        .collect();
+    let remote_kept: Vec<String> = remote
+        .iter()
+        .filter(|item| !base_set.contains(item.as_str()) || local_set.contains(item.as_str()))
+        .cloned()
+        .collect();
+
+    let (primary, secondary) = if local_wins_tie {
+        (local_kept, remote_kept)
+    } else {
+        (remote_kept, local_kept)
+    };
+    let mut merged = Vec::with_capacity(primary.len() + secondary.len());
+    let mut seen = HashSet::new();
+    for item in primary.into_iter().chain(secondary) {
+        if !item.trim().is_empty() && seen.insert(item.clone()) {
+            merged.push(item);
+        }
+    }
+    normalize_order_list(merged)
+}
+
+fn merge_toml_value(
+    base: Option<&toml::Value>,
+    local: &toml::Value,
+    remote: &toml::Value,
+    field_path: &str,
+    local_wins_tie: bool,
+) -> toml::Value {
+    if local == remote {
+        return local.clone();
+    }
+    if let (Some(lt), Some(rt)) = (local.as_table(), remote.as_table()) {
+        return toml::Value::Table(merge_toml_tables(
+            base.and_then(toml::Value::as_table),
+            lt,
+            rt,
+            field_path,
+            local_wins_tie,
+        ));
+    }
+    if field_path == "outline.order" {
+        if let (Some(la), Some(ra)) = (local.as_array(), remote.as_array()) {
+            let l_strs: Option<Vec<String>> =
+                la.iter().map(|v| v.as_str().map(str::to_owned)).collect();
+            let r_strs: Option<Vec<String>> =
+                ra.iter().map(|v| v.as_str().map(str::to_owned)).collect();
+            let b_strs: Option<Vec<String>> = base
+                .and_then(toml::Value::as_array)
+                .and_then(|ba| ba.iter().map(|v| v.as_str().map(str::to_owned)).collect());
+            if let (Some(ls), Some(rs)) = (l_strs, r_strs) {
+                let merged = merge_order_string_arrays(b_strs.as_deref(), &ls, &rs, local_wins_tie);
+                return toml::Value::Array(merged.into_iter().map(toml::Value::String).collect());
+            }
+        }
+    }
+    if matches!(
+        field_path,
+        "new_file.default_dir" | "new_file.last_used_dir"
+    ) {
+        if let (Some(ls), Some(rs)) = (local.as_str(), remote.as_str()) {
+            let l_abs = is_absolute_os_path(ls);
+            let r_abs = is_absolute_os_path(rs);
+            if l_abs != r_abs {
+                return if l_abs { remote.clone() } else { local.clone() };
+            }
+        }
+    }
+    if local_wins_tie {
+        local.clone()
+    } else {
+        remote.clone()
+    }
+}
+
+fn merge_toml_tables(
+    base: Option<&toml::Table>,
+    local: &toml::Table,
+    remote: &toml::Table,
+    prefix: &str,
+    local_wins_tie: bool,
+) -> toml::Table {
+    let mut keys: std::collections::BTreeSet<String> =
+        local.keys().chain(remote.keys()).cloned().collect();
+    if let Some(b) = base {
+        keys.extend(b.keys().cloned());
+    }
+    let mut merged = toml::Table::new();
+    for key in keys {
+        let field_path = if prefix.is_empty() {
+            key.clone()
+        } else {
+            format!("{prefix}.{key}")
+        };
+        let b_val = base.and_then(|t| t.get(&key));
+        let l_val = local.get(&key);
+        let r_val = remote.get(&key);
+        let chosen: Option<toml::Value> = match (b_val, l_val, r_val) {
+            (_, Some(lv), Some(rv)) if lv == rv => Some(lv.clone()),
+            (Some(bv), Some(lv), rr) if lv == bv => rr.cloned(),
+            (Some(bv), ll, Some(rv)) if rv == bv => ll.cloned(),
+            (bv, Some(lv), Some(rv)) => {
+                Some(merge_toml_value(bv, lv, rv, &field_path, local_wins_tie))
+            }
+            (_, Some(v), None) | (_, None, Some(v)) => {
+                if matches!(
+                    field_path.as_str(),
+                    "new_file.default_dir" | "new_file.last_used_dir"
+                ) && v.as_str().is_some_and(is_absolute_os_path)
+                {
+                    None
+                } else {
+                    Some(v.clone())
+                }
+            }
+            (_, None, None) => None,
+        };
+        if let Some(val) = chosen {
+            merged.insert(key, val);
+        }
+    }
+    merged
+}
+
+pub fn merge_project_toml_bytes(
+    base: Option<&[u8]>,
+    local: &[u8],
+    remote: &[u8],
+) -> Option<Vec<u8>> {
+    let local_str = std::str::from_utf8(local).ok()?;
+    let remote_str = std::str::from_utf8(remote).ok()?;
+    let _ = toml::from_str::<ProjectConfig>(local_str).ok()?;
+    let _ = toml::from_str::<ProjectConfig>(remote_str).ok()?;
+    let local_table: toml::Table = toml::from_str(local_str).ok()?;
+    let remote_table: toml::Table = toml::from_str(remote_str).ok()?;
+    let base_table: Option<toml::Table> = base
+        .and_then(|b| std::str::from_utf8(b).ok())
+        .and_then(|s| toml::from_str::<toml::Table>(s).ok());
+
+    let local_canonical = toml::to_string(&local_table).ok()?;
+    let remote_canonical = toml::to_string(&remote_table).ok()?;
+    let local_wins_tie = local_canonical >= remote_canonical;
+
+    let merged = merge_toml_tables(
+        base_table.as_ref(),
+        &local_table,
+        &remote_table,
+        "",
+        local_wins_tie,
+    );
+    let rendered = toml::to_string(&merged).ok()?;
+    let _ = toml::from_str::<ProjectConfig>(&rendered).ok()?;
+    Some(rendered.into_bytes())
 }
 
 pub fn merge_file_meta_bytes(base: Option<&[u8]>, local: &[u8], remote: &[u8]) -> Option<Vec<u8>> {
@@ -917,5 +1170,110 @@ mod tests {
 
         let view = read_folder_view(dir.path()).await.unwrap();
         assert_eq!(view.order, vec!["大纲/终版总纲.md"]);
+    }
+
+    #[test]
+    fn crdt_project_toml_merge_commutes_and_merges_outline_order_and_portable_dirs() {
+        let base = br#"
+[project]
+name = "Book"
+type = "novel"
+version = "0.1.0"
+
+[outline]
+order = ["ch1.md", "ch2.md"]
+
+[writing]
+daily_goal = 2000
+auto_save_minutes = 5
+
+[new_file]
+template = "Ch-{N}"
+"#;
+        let mac = br#"
+[project]
+name = "Book"
+type = "novel"
+version = "0.1.0"
+
+[outline]
+order = ["ch2.md", "ch3.md"]
+
+[writing]
+daily_goal = 3000
+auto_save_minutes = 5
+
+[new_file]
+template = "Ch-{N}"
+last_used_dir = "/Users/mac/Novelist/Book/chapters"
+"#;
+        let phone = br#"
+[project]
+name = "Book"
+type = "novel"
+version = "0.1.0"
+
+[outline]
+order = ["ch1.md", "ch2.md", "ch4.md"]
+
+[writing]
+daily_goal = 2000
+auto_save_minutes = 5
+
+[new_file]
+template = "Scene-{N}"
+last_used_dir = "chapters"
+"#;
+        let ab = merge_project_toml_bytes(Some(base), mac, phone).unwrap();
+        let ba = merge_project_toml_bytes(Some(base), phone, mac).unwrap();
+        assert_eq!(ab, ba, "TOML 3-way CRDT merge must commute");
+
+        let parsed: ProjectConfig = toml::from_str(std::str::from_utf8(&ab).unwrap()).unwrap();
+        assert_eq!(parsed.writing.daily_goal, 3000);
+        assert_eq!(parsed.new_file.template.as_deref(), Some("Scene-{N}"));
+        assert_eq!(parsed.new_file.last_used_dir.as_deref(), Some("chapters"));
+        assert!(!parsed.outline.order.contains(&"ch1.md".to_owned()));
+        assert!(parsed.outline.order.contains(&"ch2.md".to_owned()));
+        assert!(parsed.outline.order.contains(&"ch3.md".to_owned()));
+        assert!(parsed.outline.order.contains(&"ch4.md".to_owned()));
+    }
+
+    #[tokio::test]
+    async fn record_file_modified_throttles_within_ten_seconds() {
+        let dir = TempDir::new().unwrap();
+        std::fs::create_dir_all(dir.path().join(".novelist")).unwrap();
+        let chapter = dir.path().join("ch1.md");
+        std::fs::write(&chapter, "# Ch1").unwrap();
+
+        let recent_ts = now_epoch_ms() - 2_000;
+        let mut initial = ProjectFileMeta::default();
+        initial.files.insert(
+            "ch1.md".into(),
+            LogicalFileTimes {
+                created_at: recent_ts - 10_000,
+                modified_at: recent_ts,
+            },
+        );
+        std::fs::write(
+            dir.path().join(FILE_META_SIDECAR_REL),
+            serde_json::to_vec_pretty(&initial).unwrap(),
+        )
+        .unwrap();
+
+        record_file_created_or_modified(&chapter, false).await;
+        let after_throttled = read_file_meta(dir.path()).await;
+        assert_eq!(after_throttled.files["ch1.md"].modified_at, recent_ts);
+
+        let stale_ts = now_epoch_ms() - 15_000;
+        initial.files.get_mut("ch1.md").unwrap().modified_at = stale_ts;
+        std::fs::write(
+            dir.path().join(FILE_META_SIDECAR_REL),
+            serde_json::to_vec_pretty(&initial).unwrap(),
+        )
+        .unwrap();
+
+        record_file_created_or_modified(&chapter, false).await;
+        let after_stale = read_file_meta(dir.path()).await;
+        assert!(after_stale.files["ch1.md"].modified_at > stale_ts);
     }
 }

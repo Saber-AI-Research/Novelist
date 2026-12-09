@@ -143,7 +143,11 @@ struct PendingFsEvent {
 fn is_temp_write_path(path: &Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
-        .map(|name| name.ends_with(".novelist-tmp"))
+        .map(|name| {
+            name.ends_with(".novelist-tmp")
+                || ((name.starts_with(".novelist-sync-") || name.starts_with(".sync-identity-"))
+                    && name.ends_with(".tmp"))
+        })
         .unwrap_or(false)
 }
 

@@ -24,7 +24,7 @@ use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
-    sync::{Arc, LazyLock, Mutex},
+    sync::{Arc, LazyLock, Mutex, Weak},
 };
 
 const MAGIC: &[u8] = b"NOVELIST-E2EE1\0";
@@ -53,6 +53,8 @@ pub(crate) struct Key {
 static KEYS: LazyLock<Mutex<BTreeMap<String, Arc<Key>>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
 static POLICY_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static DISCOVERY_LOCKS: LazyLock<Mutex<BTreeMap<String, Weak<tokio::sync::Mutex<()>>>>> =
+    LazyLock::new(|| Mutex::new(BTreeMap::new()));
 /// When each scope was last probed for a password header. A probe is reused
 /// for `DISCOVERY_TTL` so per-second editor syncs and settings refreshes do not
 /// each cost a WebDAV round trip, while every transfer path (sync sessions,
@@ -450,6 +452,17 @@ async fn load_key(id: &str, policy: &Policy) -> Result<Arc<Key>, AppError> {
 /// transfer. A locked or malformed encrypted folder never falls back to plain
 /// uploads just because this device has not seen its configuration before.
 /// `force`: probe even if a recent probe found nothing (before a write).
+fn discovery_lock(id: &str) -> Result<Arc<tokio::sync::Mutex<()>>, AppError> {
+    let mut locks = DISCOVERY_LOCKS.lock().map_err(|_| err())?;
+    locks.retain(|_, weak| weak.strong_count() > 0);
+    if let Some(existing) = locks.get(id).and_then(Weak::upgrade) {
+        return Ok(existing);
+    }
+    let created = Arc::new(tokio::sync::Mutex::new(()));
+    locks.insert(id.to_owned(), Arc::downgrade(&created));
+    Ok(created)
+}
+
 async fn discover_password_policy(
     endpoint: &str,
     auth: &WebDavAuth,
@@ -459,11 +472,15 @@ async fn discover_password_policy(
     if !force && discovery_fresh(&id)? {
         return Ok(());
     }
-    let _guard = POLICY_LOCK.lock().await;
+    let scope_lock = discovery_lock(&id)?;
+    let _scope_guard = scope_lock.lock().await;
     if !force && discovery_fresh(&id)? {
         return Ok(());
     }
-    let prior = policies()?.remove(&id);
+    let prior = {
+        let _guard = POLICY_LOCK.lock().await;
+        policies()?.remove(&id)
+    };
     if prior
         .as_ref()
         .is_none_or(|policy| policy.password.is_none())
@@ -474,13 +491,14 @@ async fn discover_password_policy(
         {
             let password: PasswordKey = serde_json::from_slice(&file.bytes).map_err(|_| err())?;
             password.validate()?;
-            if prior
-                .as_ref()
-                .is_some_and(|policy| policy.key_id != password.key_id)
-            {
+            let _guard = POLICY_LOCK.lock().await;
+            let mut all = policies()?;
+            let current_prior = all.get(&id).or(prior.as_ref());
+            if current_prior.is_some_and(|policy| policy.key_id != password.key_id) {
                 return Err(err());
             }
-            let mut all = policies()?;
+            let vault_slot = current_prior.and_then(|policy| policy.vault_slot.clone());
+            let remember_key = current_prior.and_then(|policy| policy.remember_key);
             all.insert(
                 id.clone(),
                 Policy {
@@ -488,8 +506,8 @@ async fn discover_password_policy(
                     username: auth.username.clone(),
                     key_id: password.key_id.clone(),
                     password: Some(password),
-                    vault_slot: prior.as_ref().and_then(|policy| policy.vault_slot.clone()),
-                    remember_key: prior.as_ref().and_then(|policy| policy.remember_key),
+                    vault_slot,
+                    remember_key,
                 },
             );
             sidecar::atomic_write_bytes(&policy_path(), &serde_json::to_vec(&all)?).await?;

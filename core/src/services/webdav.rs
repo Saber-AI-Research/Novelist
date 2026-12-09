@@ -22,6 +22,9 @@ pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 /// Drop pooled connections before typical server keep-alive limits expire.
 pub(crate) const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(4);
+pub(crate) const TCP_KEEPALIVE: Duration = Duration::from_secs(15);
+pub(crate) const HTTP2_KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(15);
+pub(crate) const HTTP2_KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 pub struct WebDavAuth {
@@ -225,15 +228,6 @@ fn request_error(method: &str, error: reqwest::Error) -> AppError {
     AppError::Custom(message)
 }
 
-/// A send that failed before any response arrived, e.g. a pooled connection
-/// the OS closed while the app was in the background. A connection that could
-/// not be opened (even by timing out) never carried the request, so it is
-/// always retryable. Other timeouts are excluded: the server may still be
-/// working on the first request.
-fn retryable_send(error: &reqwest::Error) -> bool {
-    error.is_connect() || (!error.is_timeout() && error.is_request())
-}
-
 /// How a send may be repeated.
 #[derive(Clone, Copy, PartialEq)]
 enum Replay {
@@ -274,20 +268,43 @@ async fn send_idempotent(
 /// completed") and surfaced a transient blip as a sync failure. The second
 /// attempt opens a new connection at once; a third waits briefly, for a
 /// network that is still coming back (Wi-Fi roaming, wake from sleep).
+/// Pauses before each retry of a send that failed without a response.
+const RETRY_DELAYS: [Duration; 2] = [Duration::ZERO, Duration::from_millis(500)];
+
 async fn send_retrying(
     request: reqwest::RequestBuilder,
     method: &str,
     replay: Replay,
 ) -> Result<(reqwest::Response, bool), AppError> {
+    send_retrying_with_info(request, method, replay)
+        .await
+        .map(|(response, retried, _)| (response, retried))
+}
+
+async fn send_retrying_with_info(
+    request: reqwest::RequestBuilder,
+    method: &str,
+    replay: Replay,
+) -> Result<(reqwest::Response, bool, bool), AppError> {
     // At most one timed-out read is repeated: a server that stalls twice in a
     // row is unlikely to answer a third time within the sync's patience.
     let mut timeout_retries = usize::from(replay == Replay::ReadOnly);
+    let mut connect_retries = 1usize;
+    let mut used_timeout_retry = false;
     let mut retryable = |error: &reqwest::Error| {
-        if retryable_send(error) {
+        if error.is_connect() {
+            if connect_retries > 0 {
+                connect_retries -= 1;
+                return true;
+            }
+            return false;
+        }
+        if !error.is_timeout() && error.is_request() {
             return true;
         }
         if error.is_timeout() && timeout_retries > 0 {
             timeout_retries -= 1;
+            used_timeout_retry = true;
             return true;
         }
         false
@@ -299,28 +316,38 @@ async fn send_retrying(
         Err(error) if retryable(&error) => error,
         result => {
             return result
-                .map(|response| (response, false))
+                .map(|response| (response, false, false))
                 .map_err(|e| request_error(method, e))
         }
     };
-    for delay in RETRY_DELAYS {
+    // A connect failure already failed opening a new connection, so retrying at
+    // Duration::ZERO immediately is wasted; skip straight to the brief backoff.
+    let delays = if error.is_connect() {
+        &RETRY_DELAYS[1..]
+    } else {
+        &RETRY_DELAYS[..]
+    };
+    for &delay in delays {
         let Some(request) = retry.take() else { break };
         retry = request.try_clone();
+        #[cfg(test)]
+        let delay = if delay > Duration::ZERO {
+            Duration::from_millis(1)
+        } else {
+            delay
+        };
         tokio::time::sleep(delay).await;
         match fresh_connection_client(method)?.execute(request).await {
             Err(next) if retryable(&next) => error = next,
             result => {
                 return result
-                    .map(|response| (response, true))
+                    .map(|response| (response, true, used_timeout_retry))
                     .map_err(|e| request_error(method, e))
             }
         }
     }
     Err(request_error(method, error))
 }
-
-/// Pauses before each retry of a send that failed without a response.
-const RETRY_DELAYS: [Duration; 2] = [Duration::ZERO, Duration::from_millis(500)];
 
 /// A client that keeps no idle connections, so every request it sends opens
 /// a new one. Like the shared sync client it never follows redirects, so
@@ -331,6 +358,10 @@ fn fresh_connection_client(method: &str) -> Result<Client, AppError> {
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(REQUEST_TIMEOUT)
+            .tcp_keepalive(TCP_KEEPALIVE)
+            .http2_keep_alive_interval(HTTP2_KEEP_ALIVE_INTERVAL)
+            .http2_keep_alive_timeout(HTTP2_KEEP_ALIVE_TIMEOUT)
+            .http2_keep_alive_while_idle(true)
             .pool_max_idle_per_host(0)
             .build()
             .ok()
@@ -429,7 +460,8 @@ const LISTING_RETRY_DELAYS: [Duration; 2] =
 const LISTING_RETRY_DELAYS: [Duration; 2] = [Duration::from_millis(1), Duration::from_millis(1)];
 
 /// Depth:1 PROPFIND of `url` returning its body, or `None` for 404. A body
-/// that fails mid-stream is re-requested (bounded); HTTP errors never are.
+/// that fails mid-stream is re-requested on a fresh connection (bounded); a
+/// body timeout repeats at most once total, and HTTP errors never are.
 async fn propfind_listing(
     client: &Client,
     url: Url,
@@ -439,7 +471,12 @@ async fn propfind_listing(
 ) -> Result<Option<Vec<u8>>, AppError> {
     let mut attempt = 0;
     loop {
-        let response = propfind(client, url.clone(), auth, "1", body).await?;
+        let (response, used_timeout_retry) = if attempt == 0 {
+            propfind_with_replay(client, url.clone(), auth, "1", body, Replay::ReadOnly).await?
+        } else {
+            let fresh = fresh_connection_client("PROPFIND")?;
+            propfind_with_replay(&fresh, url.clone(), auth, "1", body, Replay::Unsent).await?
+        };
         if response.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
         }
@@ -451,9 +488,21 @@ async fn propfind_listing(
         }
         match read_body(response, limit).await {
             Ok(bytes) => return Ok(Some(bytes)),
-            Err(BodyError::Transport(_)) if attempt < LISTING_RETRY_DELAYS.len() => {
-                tokio::time::sleep(LISTING_RETRY_DELAYS[attempt]).await;
-                attempt += 1;
+            Err(BodyError::Transport(err)) => {
+                if err.is_timeout() {
+                    if attempt == 0 && !used_timeout_retry {
+                        tokio::time::sleep(LISTING_RETRY_DELAYS[0]).await;
+                        attempt += 1;
+                        continue;
+                    }
+                    return Err(BodyError::Transport(err).into_app("PROPFIND"));
+                }
+                if attempt < LISTING_RETRY_DELAYS.len() {
+                    tokio::time::sleep(LISTING_RETRY_DELAYS[attempt]).await;
+                    attempt += 1;
+                } else {
+                    return Err(BodyError::Transport(err).into_app("PROPFIND"));
+                }
             }
             Err(error) => return Err(error.into_app("PROPFIND")),
         }
@@ -625,7 +674,9 @@ pub(crate) async fn put_bytes(
     let (response, retried) = send_retrying(request.body(bytes), "PUT", Replay::Unsent).await?;
     if retried && response.status() == reqwest::StatusCode::PRECONDITION_FAILED {
         if let Some(sent) = sent {
-            if let Some(etag) = put_already_applied(client, request_url, auth, &sent).await? {
+            if let Some(etag) =
+                put_already_applied(client, request_url.clone(), auth, &sent).await?
+            {
                 return Ok(etag);
             }
         }
@@ -640,11 +691,34 @@ pub(crate) async fn put_bytes(
             response.status()
         )));
     }
-    Ok(response
+    let raw_etag = response
         .headers()
         .get(reqwest::header::ETAG)
-        .and_then(|value| value.to_str().ok())
-        .and_then(strong_etag))
+        .and_then(|value| value.to_str().ok());
+    let etag = raw_etag.and_then(strong_etag);
+    if etag.is_some() || raw_etag.is_some_and(is_weak_etag) {
+        return Ok(etag);
+    }
+    // Some WebDAV servers omit ETag from 201/204 PUT responses; a tiny Depth:0
+    // PROPFIND avoids 30s poll throttling and redundant full downloads next run.
+    Ok(probe_url_etag(client, &request_url, auth)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|(strong, _)| strong))
+}
+
+/// Verify exact directory-entry name on case-insensitive filesystems so a
+/// case-only remote rename (`chapter.md` -> `Chapter.md`) cannot masquerade
+/// as the old path and delete the file across devices.
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
+fn has_exact_entry(dir: &Dir, expected: &std::ffi::OsStr) -> Result<bool, AppError> {
+    for entry in dir.entries()? {
+        if entry?.file_name() == expected {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Open a relative parent chain without following a symlink at any component.
@@ -667,6 +741,13 @@ pub(crate) fn confined_parent(root: &Dir, relative: &Path, create: bool) -> Resu
                 Err(error) => return Err(error.into()),
             }
         }
+        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
+        if !create && !has_exact_entry(&dir, name)? {
+            return Err(AppError::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "Directory casing does not match",
+            )));
+        }
         dir = dir.open_dir_nofollow(name)?;
     }
     Ok(dir)
@@ -675,6 +756,13 @@ pub(crate) fn confined_parent(root: &Dir, relative: &Path, create: bool) -> Resu
 pub(crate) fn read_confined(root: &Dir, relative: &Path) -> Result<Vec<u8>, AppError> {
     let parent = confined_parent(root, relative, false)?;
     let name = relative.file_name().ok_or_else(invalid_path)?;
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
+    if !has_exact_entry(&parent, name)? {
+        return Err(AppError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "File casing does not match",
+        )));
+    }
     let mut options = OpenOptions::new();
     options.read(true).follow(FollowSymlinks::No);
     let mut file = parent.open_with(name, &options)?;
@@ -694,11 +782,24 @@ pub(crate) fn read_confined(root: &Dir, relative: &Path) -> Result<Vec<u8>, AppE
 /// Only the exact same-origin, same-path trailing slash may be canonicalized.
 pub(crate) async fn propfind(
     client: &Client,
-    mut url: Url,
+    url: Url,
     auth: &WebDavAuth,
     depth: &'static str,
     body: &'static str,
 ) -> Result<reqwest::Response, AppError> {
+    propfind_with_replay(client, url, auth, depth, body, Replay::ReadOnly)
+        .await
+        .map(|(response, _)| response)
+}
+
+async fn propfind_with_replay(
+    client: &Client,
+    mut url: Url,
+    auth: &WebDavAuth,
+    depth: &'static str,
+    body: &'static str,
+    replay: Replay,
+) -> Result<(reqwest::Response, bool), AppError> {
     type Cache = std::collections::HashMap<(String, String), std::time::Instant>;
     static CANONICAL: std::sync::LazyLock<std::sync::Mutex<Cache>> =
         std::sync::LazyLock::new(Default::default);
@@ -711,6 +812,7 @@ pub(crate) async fn propfind(
     if cached && !url.path().ends_with('/') {
         url.set_path(&format!("{}/", url.path()));
     }
+    let mut used_timeout_retry = false;
     for attempt in 0..2 {
         let request = client
             .request(
@@ -727,7 +829,9 @@ pub(crate) async fn propfind(
         // connection, at the exact same URL with the same credentials, and
         // repeat one stalled (timed-out) listing. Never retry an HTTP
         // response or redirect.
-        let (response, _) = send_retrying(request, "PROPFIND", Replay::ReadOnly).await?;
+        let (response, _, timeout_retried) =
+            send_retrying_with_info(request, "PROPFIND", replay).await?;
+        used_timeout_retry |= timeout_retried;
         if attempt == 0
             && !url.path().ends_with('/')
             && matches!(response.status().as_u16(), 301 | 307 | 308)
@@ -753,9 +857,60 @@ pub(crate) async fn propfind(
             }
             cache.insert(key.clone(), std::time::Instant::now());
         }
-        return Ok(response);
+        return Ok((response, used_timeout_retry));
     }
     unreachable!()
+}
+
+async fn probe_url_etag(
+    client: &Client,
+    request_url: &Url,
+    auth: &WebDavAuth,
+) -> Result<Option<(Option<String>, bool)>, AppError> {
+    let response = propfind(
+        client,
+        request_url.clone(),
+        auth,
+        "0",
+        r#"<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:getetag/></d:prop></d:propfind>"#,
+    )
+    .await?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    if !response.status().is_success() {
+        return Err(AppError::Custom(format!(
+            "WebDAV PROPFIND returned {}",
+            response.status()
+        )));
+    }
+    let xml = read_body_bounded(response, 16 * 1024, "PROPFIND").await?;
+    let xml = std::str::from_utf8(&xml)
+        .map_err(|_| AppError::Custom("Invalid WebDAV listing XML".into()))?;
+    let parsed = parse_propfind_entries(xml)?;
+    for item in parsed {
+        if relative_href(request_url, &item.entry.href).is_ok_and(|rel| rel.is_empty()) {
+            return Ok(Some((item.entry.etag, item.weak_etag)));
+        }
+    }
+    Ok(None)
+}
+
+/// Probe only the remote resource's ETag (strong validator and whether a weak
+/// validator was present) via Depth:0 PROPFIND, without downloading file bytes.
+pub(crate) async fn probe_strong_etag(
+    client: &Client,
+    base_url: &str,
+    remote_path: &str,
+    auth: &WebDavAuth,
+) -> Result<Option<(Option<String>, bool)>, AppError> {
+    let encryption =
+        crate::services::project_encryption::transport(base_url, remote_path, auth).await?;
+    let request_url = match &encryption {
+        Some(cipher) => cipher.url()?,
+        None => remote_url(base_url, remote_path)?,
+    };
+    probe_url_etag(client, &request_url, auth).await
 }
 
 pub async fn list_remote(
@@ -887,6 +1042,9 @@ async fn create_collection_at(
             "The WebDAV path already exists but is not a collection".into(),
         ));
     }
+    if response.status() == reqwest::StatusCode::CONFLICT {
+        forget_collections(url.as_str(), &auth.username);
+    }
     Err(AppError::Custom(format!(
         "WebDAV MKCOL returned {}",
         response.status()
@@ -907,13 +1065,22 @@ type EnsuredCollections = std::collections::HashMap<(String, String, String), st
 static ENSURED_COLLECTIONS: std::sync::LazyLock<std::sync::Mutex<EnsuredCollections>> =
     std::sync::LazyLock::new(Default::default);
 
-/// Forget every folder confirmed for this endpoint and user: a write just
-/// proved one of them missing (e.g. removed by another device).
+fn same_or_nested_endpoint(a: &str, b: &str) -> bool {
+    let a = a.trim_end_matches('/');
+    let b = b.trim_end_matches('/');
+    a == b
+        || a.strip_prefix(b).is_some_and(|rest| rest.starts_with('/'))
+        || b.strip_prefix(a).is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// Forget every folder confirmed for this endpoint (or any parent/child URL of
+/// it) and user: a write just proved one of them missing (e.g. removed by
+/// another device).
 fn forget_collections(endpoint: &str, username: &str) {
     ENSURED_COLLECTIONS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .retain(|(url, user, _), _| !(url == endpoint && user == username));
+        .retain(|(url, user, _), _| !(user == username && same_or_nested_endpoint(url, endpoint)));
 }
 
 /// Create each parent before its child, checking existing resources are folders.
@@ -946,33 +1113,41 @@ pub(crate) async fn ensure_collections_cached(
     if directory.is_empty() {
         return validate_remote_path(directory);
     }
+    validate_remote_path(directory)?;
     // The same logical folder is a different remote collection once the
     // project is encrypted (or encrypted under another key).
     let namespace = crate::services::project_encryption::transport(endpoint, directory, auth)
         .await?
         .map(|cipher| cipher.namespace())
         .unwrap_or_default();
-    let key = (
-        endpoint.to_owned(),
-        auth.username.clone(),
-        format!("{namespace}|{directory}"),
-    );
-    {
-        let ensured = ENSURED_COLLECTIONS
+    let mut segments: Vec<&str> = directory
+        .match_indices('/')
+        .map(|(index, _)| &directory[..index])
+        .collect();
+    segments.push(directory);
+    for segment in segments {
+        let key = (
+            endpoint.to_owned(),
+            auth.username.clone(),
+            format!("{namespace}|{segment}"),
+        );
+        let hit = ENSURED_COLLECTIONS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&key)
+            .is_some_and(|at| at.elapsed() < ENSURED_COLLECTION_TTL);
+        if hit {
+            continue;
+        }
+        create_collection(client, endpoint, segment, auth).await?;
+        let mut ensured = ENSURED_COLLECTIONS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if ensured
-            .get(&key)
-            .is_some_and(|at| at.elapsed() < ENSURED_COLLECTION_TTL)
-        {
-            return Ok(());
+        if ensured.len() > 4096 {
+            ensured.retain(|_, at| at.elapsed() < ENSURED_COLLECTION_TTL);
         }
+        ensured.insert(key, std::time::Instant::now());
     }
-    ensure_collections(client, endpoint, directory, auth).await?;
-    ENSURED_COLLECTIONS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(key, std::time::Instant::now());
     Ok(())
 }
 
@@ -1054,12 +1229,90 @@ pub async fn test_connection(
     Ok(false)
 }
 
+struct ParsedPropfindEntry {
+    entry: DavEntry,
+    weak_etag: bool,
+}
+
+#[derive(Default)]
+struct PropstatAccum {
+    last_modified: Option<String>,
+    content_length: Option<u64>,
+    is_collection: bool,
+    etag: Option<String>,
+    weak_etag: bool,
+    status: Option<u16>,
+}
+
+struct ResponseAccum {
+    entry: DavEntry,
+    weak_etag: bool,
+    response_status: Option<u16>,
+    saw_propstat: bool,
+    committed_ok_propstat: bool,
+    propstat: Option<PropstatAccum>,
+}
+
+impl ResponseAccum {
+    fn new() -> Self {
+        Self {
+            entry: DavEntry {
+                href: String::new(),
+                last_modified: None,
+                content_length: None,
+                is_collection: false,
+                etag: None,
+            },
+            weak_etag: false,
+            response_status: None,
+            saw_propstat: false,
+            committed_ok_propstat: false,
+            propstat: None,
+        }
+    }
+
+    fn apply_propstat(&mut self, ps: PropstatAccum) -> Result<(), AppError> {
+        if let Some(code) = ps.status {
+            if !(200..=299).contains(&code) {
+                if !matches!(code, 403 | 404) {
+                    return Err(AppError::Custom(
+                        "WebDAV listing contains a failed resource".into(),
+                    ));
+                }
+                return Ok(());
+            }
+        }
+        if ps.last_modified.is_some() {
+            self.entry.last_modified = ps.last_modified;
+        }
+        if ps.content_length.is_some() {
+            self.entry.content_length = ps.content_length;
+        }
+        if ps.etag.is_some() {
+            self.entry.etag = ps.etag;
+            self.weak_etag = false;
+        } else if ps.weak_etag && self.entry.etag.is_none() {
+            self.weak_etag = true;
+        }
+        self.entry.is_collection |= ps.is_collection;
+        self.committed_ok_propstat = true;
+        Ok(())
+    }
+}
+
 /// Parse XML structurally: namespace prefixes and escaped href text are not fixed.
 fn parse_propfind_response(xml: &str) -> Result<Vec<DavEntry>, AppError> {
+    Ok(parse_propfind_entries(xml)?
+        .into_iter()
+        .map(|item| item.entry)
+        .collect())
+}
+
+fn parse_propfind_entries(xml: &str) -> Result<Vec<ParsedPropfindEntry>, AppError> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);
     let mut entries = Vec::new();
-    let mut current: Option<DavEntry> = None;
+    let mut current: Option<ResponseAccum> = None;
     let mut saw_multistatus = false;
     loop {
         match reader
@@ -1072,57 +1325,114 @@ fn parse_propfind_response(xml: &str) -> Result<Vec<DavEntry>, AppError> {
                     if current.is_some() {
                         return Err(invalid_path());
                     }
-                    current = Some(DavEntry {
-                        href: String::new(),
-                        last_modified: None,
-                        content_length: None,
-                        is_collection: false,
-                        etag: None,
-                    });
+                    current = Some(ResponseAccum::new());
+                }
+                b"propstat" if current.is_some() => {
+                    let resp = current.as_mut().unwrap();
+                    if resp.propstat.is_some() {
+                        return Err(invalid_path());
+                    }
+                    resp.saw_propstat = true;
+                    resp.propstat = Some(PropstatAccum::default());
                 }
                 b"href" | b"getlastmodified" | b"getcontentlength" | b"getetag" | b"status"
                     if current.is_some() =>
                 {
                     let text = reader.read_text(tag.name()).map_err(|_| invalid_path())?;
                     let text = quick_xml::escape::unescape(&text).map_err(|_| invalid_path())?;
-                    let entry = current.as_mut().unwrap();
+                    let resp = current.as_mut().unwrap();
                     match tag.local_name().as_ref() {
-                        b"href" => entry.href = text.into_owned(),
-                        b"getlastmodified" => entry.last_modified = Some(text.into_owned()),
-                        b"getcontentlength" => entry.content_length = text.parse().ok(),
-                        b"getetag" => entry.etag = strong_etag(&text),
+                        b"href" => resp.entry.href = text.into_owned(),
+                        b"getlastmodified" => {
+                            if let Some(ps) = resp.propstat.as_mut() {
+                                ps.last_modified = Some(text.into_owned());
+                            } else {
+                                resp.entry.last_modified = Some(text.into_owned());
+                            }
+                        }
+                        b"getcontentlength" => {
+                            if let Some(ps) = resp.propstat.as_mut() {
+                                ps.content_length = text.parse().ok();
+                            } else {
+                                resp.entry.content_length = text.parse().ok();
+                            }
+                        }
+                        b"getetag" => {
+                            let strong = strong_etag(&text);
+                            let weak = strong.is_none() && is_weak_etag(&text);
+                            if let Some(ps) = resp.propstat.as_mut() {
+                                ps.etag = strong;
+                                ps.weak_etag = weak;
+                            } else {
+                                resp.entry.etag = strong;
+                                resp.weak_etag = weak;
+                            }
+                        }
                         b"status" => {
                             let code = text
                                 .split_whitespace()
                                 .nth(1)
                                 .and_then(|s| s.parse::<u16>().ok());
-                            if !matches!(code, Some(200..=299) | Some(404)) {
-                                return Err(AppError::Custom(
-                                    "WebDAV listing contains a failed resource".into(),
-                                ));
+                            if let Some(ps) = resp.propstat.as_mut() {
+                                ps.status = code;
+                            } else {
+                                if !matches!(code, Some(200..=299) | Some(404)) {
+                                    return Err(AppError::Custom(
+                                        "WebDAV listing contains a failed resource".into(),
+                                    ));
+                                }
+                                resp.response_status = code;
                             }
                         }
                         _ => {}
                     }
                 }
                 b"collection" if current.is_some() => {
-                    current.as_mut().unwrap().is_collection = true
+                    let resp = current.as_mut().unwrap();
+                    if let Some(ps) = resp.propstat.as_mut() {
+                        ps.is_collection = true;
+                    } else {
+                        resp.entry.is_collection = true;
+                    }
                 }
                 _ => {}
             },
             Event::Empty(tag) => match tag.local_name().as_ref() {
                 b"multistatus" => saw_multistatus = true,
                 b"collection" if current.is_some() => {
-                    current.as_mut().unwrap().is_collection = true
+                    let resp = current.as_mut().unwrap();
+                    if let Some(ps) = resp.propstat.as_mut() {
+                        ps.is_collection = true;
+                    } else {
+                        resp.entry.is_collection = true;
+                    }
                 }
                 _ => {}
             },
+            Event::End(tag) if tag.local_name().as_ref() == b"propstat" => {
+                if let Some(resp) = current.as_mut() {
+                    if let Some(ps) = resp.propstat.take() {
+                        resp.apply_propstat(ps)?;
+                    }
+                }
+            }
             Event::End(tag) if tag.local_name().as_ref() == b"response" => {
-                let entry = current.take().ok_or_else(invalid_path)?;
-                if entry.href.is_empty() {
+                let mut resp = current.take().ok_or_else(invalid_path)?;
+                if let Some(ps) = resp.propstat.take() {
+                    resp.apply_propstat(ps)?;
+                }
+                if resp.entry.href.is_empty() {
                     return Err(invalid_path());
                 }
-                entries.push(entry);
+                if resp.response_status == Some(404)
+                    || (resp.saw_propstat && !resp.committed_ok_propstat)
+                {
+                    continue;
+                }
+                entries.push(ParsedPropfindEntry {
+                    entry: resp.entry,
+                    weak_etag: resp.weak_etag,
+                });
             }
             Event::Eof => break,
             _ => {}
@@ -1461,10 +1771,17 @@ pub(crate) mod test_server {
                 if !state.collections.contains(path) && !state.files.contains_key(path) {
                     return (404, Vec::new(), None);
                 }
+                let propfind_weak = !state.no_etags
+                    && match state.weak_etag_responses.get_mut(&key) {
+                        Some(left) if *left > 0 => {
+                            *left -= 1;
+                            true
+                        }
+                        _ => false,
+                    };
                 let prefix = format!("{path}/");
                 let mut xml = String::from("<x:multistatus xmlns:x=\"DAV:\">");
-                let mut entry = |href: &str, etag: Option<String>| {
-                    let collection = etag.is_none();
+                let mut entry = |href: &str, collection: bool, etag: Option<String>| {
                     let href = quick_xml::escape::escape(href);
                     let etag = etag
                         .map(|value| {
@@ -1476,14 +1793,26 @@ pub(crate) mod test_server {
                         .unwrap_or_default();
                     xml.push_str(&format!("<x:response><x:href>{href}</x:href><x:propstat><x:prop>{etag}<x:resourcetype>{}</x:resourcetype></x:prop><x:status>HTTP/1.1 200 OK</x:status></x:propstat></x:response>", if collection { "<x:collection/>" } else { "" }));
                 };
-                entry(&prefix, state.files.get(path).map(|bytes| etag(bytes)));
+                if let Some(bytes) = state.files.get(path) {
+                    let file_etag = (!state.no_etags).then(|| {
+                        let raw = etag(bytes);
+                        if propfind_weak {
+                            format!("W/{raw}")
+                        } else {
+                            raw
+                        }
+                    });
+                    entry(path, false, file_etag);
+                } else {
+                    entry(&prefix, true, None);
+                }
                 if request.headers.get("depth").map(String::as_str) != Some("0") {
                     for directory in &state.collections {
                         if directory
                             .strip_prefix(&prefix)
                             .is_some_and(|child| !child.is_empty() && !child.contains('/'))
                         {
-                            entry(&format!("{directory}/"), None);
+                            entry(&format!("{directory}/"), true, None);
                         }
                     }
                     for (file, bytes) in &state.files {
@@ -1491,7 +1820,8 @@ pub(crate) mod test_server {
                             .strip_prefix(&prefix)
                             .is_some_and(|child| !child.contains('/'))
                         {
-                            entry(file, Some(etag(bytes)));
+                            let file_etag = (!state.no_etags).then(|| etag(bytes));
+                            entry(file, false, file_etag);
                         }
                     }
                 }
@@ -2287,5 +2617,139 @@ mod tests {
             .await
             .is_err());
         assert_eq!(server.state.lock().unwrap().requests.len() - before, 1);
+    }
+
+    #[test]
+    fn propfind_multi_propstat_404_preserves_valid_etag_and_skips_404_response() {
+        let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<d:multistatus xmlns:d="DAV:">
+  <d:response>
+    <d:href>/dav/base%20path/</d:href>
+    <d:propstat>
+      <d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop>
+      <d:status>HTTP/1.1 200 OK</d:status>
+    </d:propstat>
+  </d:response>
+  <d:response>
+    <d:href>/dav/base%20path/chapter.md</d:href>
+    <d:propstat>
+      <d:prop><d:getetag>"strong-123"</d:getetag><d:resourcetype/></d:prop>
+      <d:status>HTTP/1.1 200 OK</d:status>
+    </d:propstat>
+    <d:propstat>
+      <d:prop><d:getlastmodified/><d:getetag/></d:prop>
+      <d:status>HTTP/1.1 404 Not Found</d:status>
+    </d:propstat>
+  </d:response>
+  <d:response>
+    <d:href>/dav/base%20path/ghost.md</d:href>
+    <d:propstat>
+      <d:prop><d:getetag>"dead"</d:getetag></d:prop>
+      <d:status>HTTP/1.1 404 Not Found</d:status>
+    </d:propstat>
+  </d:response>
+</d:multistatus>"#;
+        let parsed = parse_propfind_entries(xml).unwrap();
+        assert_eq!(parsed.len(), 2);
+        let chapter = parsed
+            .iter()
+            .find(|p| p.entry.href.ends_with("chapter.md"))
+            .unwrap();
+        assert_eq!(chapter.entry.etag.as_deref(), Some("\"strong-123\""));
+        assert!(!parsed.iter().any(|p| p.entry.href.ends_with("ghost.md")));
+    }
+
+    #[tokio::test]
+    async fn put_without_etag_header_probes_strong_etag_via_propfind() {
+        let server = DavServer::start();
+        let client = Client::new();
+        let auth = WebDavAuth {
+            username: "writer".into(),
+            password: "secret".into(),
+        };
+        let remote = "note.md";
+        let path = remote_url(&server.url, remote).unwrap().path().to_string();
+        // Server omits ETag header on 201 PUT, then exposes strong ETag via Depth:0 PROPFIND.
+        server
+            .state
+            .lock()
+            .unwrap()
+            .canned
+            .insert(("PUT".into(), path.clone()), (201, Vec::new()));
+        ensure_collections(&client, &server.url, "", &auth)
+            .await
+            .unwrap();
+        server
+            .state
+            .lock()
+            .unwrap()
+            .files
+            .insert(path.clone(), b"hello".to_vec());
+        let etag = put_bytes(
+            &client,
+            &server.url,
+            remote,
+            b"hello".to_vec(),
+            &auth,
+            PutCondition::Unconditional,
+        )
+        .await
+        .unwrap();
+        assert!(etag.is_some());
+        let propfinds = server
+            .state
+            .lock()
+            .unwrap()
+            .requests
+            .iter()
+            .filter(|r| r.method == "PROPFIND" && r.path == path)
+            .count();
+        assert_eq!(propfinds, 1);
+    }
+
+    #[tokio::test]
+    async fn forget_collections_clears_nested_project_subpaths() {
+        let server = DavServer::start();
+        let client = Client::new();
+        let auth = WebDavAuth {
+            username: "writer".into(),
+            password: "secret".into(),
+        };
+        ensure_collections_cached(&client, &server.url, "Novelist", &auth)
+            .await
+            .unwrap();
+        ensure_collections(&client, &server.url, "Novelist/sub/chapter", &auth)
+            .await
+            .unwrap();
+        let before = server
+            .state
+            .lock()
+            .unwrap()
+            .requests
+            .iter()
+            .filter(|r| r.method == "MKCOL")
+            .count();
+        let app_root = application_url(&server.url, "Novelist").unwrap();
+        forget_collections(&app_root, &auth.username);
+        // Simulate server losing only nested subcollection under app_root.
+        let sub_path = remote_url(&app_root, "sub").unwrap().path().to_string();
+        server
+            .state
+            .lock()
+            .unwrap()
+            .collections
+            .retain(|c| !c.starts_with(&sub_path));
+        ensure_collections(&client, &app_root, "sub/chapter", &auth)
+            .await
+            .unwrap();
+        let after = server
+            .state
+            .lock()
+            .unwrap()
+            .requests
+            .iter()
+            .filter(|r| r.method == "MKCOL")
+            .count();
+        assert!(after > before);
     }
 }

@@ -209,7 +209,21 @@ pub async fn resolve_sync_conflict(
     path: String,
     resolution: ConflictResolution,
 ) -> Result<Option<String>, AppError> {
-    sync::resolve_conflict(&project_dir, &path, resolution).await
+    let label = match resolution {
+        ConflictResolution::Local => "keep_local",
+        ConflictResolution::Remote => "keep_remote",
+        ConflictResolution::Both => "keep_both",
+    };
+    let started = std::time::Instant::now();
+    let result = sync::resolve_conflict(&project_dir, &path, resolution).await;
+    crate::services::sync_log::record_resolution(
+        &project_dir,
+        &path,
+        label,
+        started.elapsed(),
+        &result,
+    );
+    result
 }
 
 #[tauri::command]

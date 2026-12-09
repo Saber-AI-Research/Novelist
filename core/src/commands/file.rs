@@ -35,6 +35,8 @@ impl EncodingState {
 
 static TEXT_WRITE_LOCKS: Lazy<Mutex<HashMap<PathBuf, Arc<AsyncMutex<()>>>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
+static SEEDED_FILE_META_ROOTS: Lazy<Mutex<std::collections::HashSet<PathBuf>>> =
+    Lazy::new(|| Mutex::new(std::collections::HashSet::new()));
 
 fn resolve_text_write_target(path: &Path) -> Result<PathBuf, AppError> {
     let mut target = path.to_path_buf();
@@ -81,6 +83,14 @@ fn text_write_lock_for_target(target: &Path) -> Result<Arc<AsyncMutex<()>>, AppE
         .entry(target.to_path_buf())
         .or_insert_with(|| Arc::new(AsyncMutex::new(())))
         .clone())
+}
+
+pub(crate) async fn acquire_path_write_lock(
+    path: &Path,
+) -> Result<tokio::sync::OwnedMutexGuard<()>, AppError> {
+    let target = resolve_text_write_target(path)?;
+    let lock = text_write_lock_for_target(&target)?;
+    Ok(lock.lock_owned().await)
 }
 
 /// Move every encoding entry under a renamed/moved path. Handles both a single
@@ -789,7 +799,23 @@ pub async fn list_directory(
         reconcile_project_draft_sidecars(&p).await?;
     }
     if crate::services::file_tree_meta::should_auto_seed_project_root(&p) {
-        let _ = crate::services::file_tree_meta::seed_missing_project_file_meta(&p).await;
+        let canonical = p.canonicalize().unwrap_or_else(|_| p.clone());
+        let needs_seed = !p
+            .join(crate::services::file_tree_meta::FILE_META_SIDECAR_REL)
+            .is_file()
+            || !SEEDED_FILE_META_ROOTS
+                .lock()
+                .map_err(|e| AppError::Custom(format!("Lock poisoned: {e}")))?
+                .contains(&canonical);
+        if needs_seed
+            && crate::services::file_tree_meta::seed_missing_project_file_meta(&p)
+                .await
+                .is_ok()
+        {
+            if let Ok(mut roots) = SEEDED_FILE_META_ROOTS.lock() {
+                roots.insert(canonical);
+            }
+        }
     }
     let project_meta = match crate::services::file_tree_meta::find_enclosing_novelist_root(&p) {
         Some(root) => {
