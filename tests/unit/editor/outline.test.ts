@@ -49,4 +49,12 @@ describe('[precision] extractHeadings', () => {
       expect.soft(extractHeadings(stateFrom(doc)), label).toMatchObject(expected);
     }
   });
+
+  it('ignores ATX headings inside blockquotes', () => {
+    const doc = '# 正文标题\n\n> # 引用内标题\n> ## 引用二级\n\n## 下一章';
+    expect(extractHeadings(stateFrom(doc))).toMatchObject([
+      { level: 1, text: '正文标题' },
+      { level: 2, text: '下一章' },
+    ]);
+  });
 });

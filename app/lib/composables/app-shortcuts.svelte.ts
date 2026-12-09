@@ -2,7 +2,7 @@ import { uiStore } from '$lib/stores/ui.svelte';
 import { projectStore } from '$lib/stores/project.svelte';
 import { tabsStore } from '$lib/stores/tabs.svelte';
 import { commandRegistry } from '$lib/stores/commands.svelte';
-import { shortcutsStore, matchesShortcut } from '$lib/stores/shortcuts.svelte';
+import { shortcutsStore, matchesShortcut, isPrimaryModifier } from '$lib/stores/shortcuts.svelte';
 import type { RecentProject } from '$lib/ipc/commands';
 
 export type AppShortcutContext = {
@@ -53,7 +53,7 @@ const INPUT_ALLOWED_COMMANDS = new Set<string>([
  */
 export function createKeydownHandler(ctx: AppShortcutContext) {
   return function handleKeydown(e: KeyboardEvent) {
-    const mod = e.metaKey || e.ctrlKey;
+    const mod = isPrimaryModifier(e);
 
     // Cmd+Shift+N: new window
     if (mod && !e.altKey && e.shiftKey && e.key === 'N') {

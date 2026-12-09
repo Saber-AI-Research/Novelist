@@ -50,13 +50,41 @@ export function deleteCurrentParagraph(view: EditorView): boolean {
   return true;
 }
 
-function paragraphOrLineRange(state: EditorState, pos: number): DeleteRange {
-  const line = state.doc.lineAt(pos);
-  if (line.text.trim() === '') return { from: line.from, to: line.to };
+const QUOTE_PREFIX_RE = /^(?: {0,3}>[ \t]?)+/;
+const BLANK_QUOTE_LINE_RE = /^(?: {0,3}>[ \t]*)+$/;
 
-  const bias = pos === line.from ? 1 : -1;
+function quoteDepth(text: string): number {
+  let rest = text;
+  let depth = 0;
+  while (true) {
+    const match = /^(?: {0,3}>[ \t]?)/.exec(rest);
+    if (!match) break;
+    depth += 1;
+    rest = rest.slice(match[0].length);
+  }
+  return depth;
+}
+
+function resolveParagraphNode(state: EditorState, pos: number, bias: -1 | 1) {
   let node = syntaxTree(state).resolveInner(pos, bias);
   while (node.parent && node.name !== 'Paragraph') node = node.parent;
+  return node;
+}
+
+function paragraphOrLineRange(state: EditorState, pos: number): DeleteRange {
+  const line = state.doc.lineAt(pos);
+  if (line.text.trim() === '' || BLANK_QUOTE_LINE_RE.test(line.text)) {
+    return { from: line.from, to: line.to };
+  }
+
+  const bias: -1 | 1 = pos === line.from ? 1 : -1;
+  let node = resolveParagraphNode(state, pos, bias);
+  if (node.name !== 'Paragraph') {
+    const qp = QUOTE_PREFIX_RE.exec(line.text);
+    if (qp && pos < line.from + qp[0].length) {
+      node = resolveParagraphNode(state, Math.min(line.to, line.from + qp[0].length), 1);
+    }
+  }
   if (node.name === 'Paragraph') {
     return {
       from: state.doc.lineAt(node.from).from,
@@ -69,6 +97,36 @@ function paragraphOrLineRange(state: EditorState, pos: number): DeleteRange {
 function absorbSeparator(state: EditorState, range: DeleteRange): DeleteRange {
   const first = state.doc.lineAt(range.from);
   const last = state.doc.lineAt(range.to);
+  const depth = Math.min(quoteDepth(first.text), quoteDepth(last.text));
+
+  if (depth > 0 && !BLANK_QUOTE_LINE_RE.test(first.text)) {
+    const isSameDepthBlankQuote = (text: string) =>
+      BLANK_QUOTE_LINE_RE.test(text) && quoteDepth(text) === depth;
+
+    if (last.number < state.doc.lines && isSameDepthBlankQuote(state.doc.line(last.number + 1).text)) {
+      let nextNumber = last.number + 1;
+      while (nextNumber <= state.doc.lines && isSameDepthBlankQuote(state.doc.line(nextNumber).text)) {
+        nextNumber += 1;
+      }
+      if (nextNumber <= state.doc.lines && quoteDepth(state.doc.line(nextNumber).text) >= depth) {
+        return { from: range.from, to: state.doc.line(nextNumber).from };
+      }
+    }
+
+    if (first.number > 1 && isSameDepthBlankQuote(state.doc.line(first.number - 1).text)) {
+      let previousNumber = first.number - 1;
+      while (previousNumber > 1 && isSameDepthBlankQuote(state.doc.line(previousNumber).text)) {
+        previousNumber -= 1;
+      }
+      if (
+        previousNumber >= 1 &&
+        !BLANK_QUOTE_LINE_RE.test(state.doc.line(previousNumber).text) &&
+        quoteDepth(state.doc.line(previousNumber).text) >= depth
+      ) {
+        return { from: state.doc.line(previousNumber).to, to: range.to };
+      }
+    }
+  }
 
   if (last.number < state.doc.lines) {
     let nextNumber = last.number + 1;

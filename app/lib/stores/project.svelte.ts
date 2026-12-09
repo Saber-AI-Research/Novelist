@@ -11,6 +11,7 @@ import {
   retargetProjectWorkspaceState,
   saveProjectWorkspaceState,
   toProjectRelativePath,
+  type PersistedFilePosition,
   type ProjectWorkspaceState,
 } from '$lib/services/project-workspace-state';
 
@@ -370,6 +371,42 @@ class ProjectStore {
     this.workspaceState = saveProjectWorkspaceState(this.dirPath, {
       ...this.workspaceState,
       lastOpenPath: relative,
+    });
+  }
+
+  getFilePosition(path: string): PersistedFilePosition | null {
+    if (!this.dirPath) return null;
+    const relative = toProjectRelativePath(this.dirPath, path);
+    if (!relative) return null;
+    return this.workspaceState.filePositions?.[relative] ?? null;
+  }
+
+  rememberFilePosition(path: string, pos: PersistedFilePosition): void {
+    if (!this.dirPath) return;
+    const relative = toProjectRelativePath(this.dirPath, path);
+    if (!relative) return;
+    const nextPos: PersistedFilePosition = {
+      anchor: Math.max(0, Math.floor(pos.anchor)),
+      head: Math.max(0, Math.floor(pos.head)),
+      topPos: Math.max(0, Math.floor(pos.topPos)),
+      scrollTop: Math.max(0, Math.floor(pos.scrollTop)),
+    };
+    const prev = this.workspaceState.filePositions?.[relative];
+    if (
+      prev &&
+      prev.anchor === nextPos.anchor &&
+      prev.head === nextPos.head &&
+      prev.topPos === nextPos.topPos &&
+      prev.scrollTop === nextPos.scrollTop
+    ) {
+      return;
+    }
+    const nextMap = { ...(this.workspaceState.filePositions ?? {}) };
+    delete nextMap[relative];
+    nextMap[relative] = nextPos;
+    this.workspaceState = saveProjectWorkspaceState(this.dirPath, {
+      ...this.workspaceState,
+      filePositions: nextMap,
     });
   }
 

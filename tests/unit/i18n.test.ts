@@ -47,6 +47,8 @@ describe('[contract] i18n basic translation', () => {
       'command.blockOrderedList': ['Convert to Ordered List', '转换为有序列表'],
       'command.blockTaskList': ['Convert to Task List', '转换为任务列表'],
       'command.blockCodeFence': ['Convert to Code Block', '转换为代码块'],
+      'recovery.keepCurrent': ['Keep Current File', '保留当前文件'],
+      'recovery.keepDraft': ['Keep Recovery Draft', '保留恢复草稿'],
     } as const;
 
     for (const [key, [english, chinese]] of Object.entries(labels)) {

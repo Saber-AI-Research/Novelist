@@ -1,6 +1,7 @@
 import { isolateHistory } from '@codemirror/commands';
 import { Transaction } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
+import { blockquotePasteSpec } from '$lib/editor/structural-hierarchy';
 import { commandRegistry } from '$lib/stores/commands.svelte';
 
 export type EditorCtxMenuState = {
@@ -70,10 +71,15 @@ export function createEditorContextMenu(getView: () => EditorView | null) {
     // selection, which may have been collapsed by WKWebView's mousedown.
     const from = state?.from ?? view.state.selection.main.from;
     const to = state?.to ?? view.state.selection.main.to;
-    view.dispatch({
-      changes: { from, to, insert: text },
-      selection: { anchor: from + text.length },
-    });
+    const quoteSpec = blockquotePasteSpec(view.state, text, { from, to });
+    if (quoteSpec) {
+      view.dispatch(quoteSpec);
+    } else {
+      view.dispatch({
+        changes: { from, to, insert: text },
+        selection: { anchor: from + text.length },
+      });
+    }
     view.focus();
   }
 

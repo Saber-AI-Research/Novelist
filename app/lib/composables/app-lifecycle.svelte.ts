@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import type { SyncStatus } from '$lib/ipc/commands';
 import { pathStartsWithChild } from '$lib/utils/path';
 import { confirmUnsavedChanges } from '$lib/composables/unsaved-prompt.svelte';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -145,7 +146,10 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
   let uploadTimer: number | undefined;
   /** When the oldest pending upload was saved (bounds the debounce). */
   let firstPendingUploadAt = 0;
-  function clearSyncTimer() {
+  function clearSyncTimer(flushPending = true) {
+    if (flushPending && !lifecycleDisposed && uploadTimer !== undefined && pendingUploads.size > 0) {
+      flushPendingUploads();
+    }
     syncTimerGeneration++;
     syncEnabledFor = null;
     nextFullScanAt = 0;
@@ -252,6 +256,16 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
   // `closeConfirmed` latches after a successful prompt so re-entry (destroy()
   // on macOS, or another Cmd+Q) doesn't re-show the dialog. Mobile apps have
   // no close request: the OS backgrounds/kills them (see the flush below).
+  async function waitPendingSyncBeforeClose(): Promise<void> {
+    if (pendingUploads.size > 0) flushPendingUploads();
+    if (editorInFlight) {
+      await Promise.race([
+        editorInFlight,
+        new Promise<void>((resolve) => window.setTimeout(resolve, 3_000)),
+      ]);
+    }
+  }
+
   let closeConfirmed = false;
   if (!platform.isMobile) {
     try {
@@ -275,7 +289,17 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
             if (choice === 'save') {
               const saved = await tabsStore.saveAllDirty();
               if (!saved) return;
+              await waitPendingSyncBeforeClose();
             }
+            closeConfirmed = true;
+            await getCurrentWindow().destroy();
+          } catch (e) {
+            console.error('[lifecycle] close-request handling failed:', e);
+          }
+        } else if (pendingUploads.size > 0 || editorInFlight !== null) {
+          event.preventDefault();
+          try {
+            await waitPendingSyncBeforeClose();
             closeConfirmed = true;
             await getCurrentWindow().destroy();
           } catch (e) {
@@ -292,6 +316,10 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
 
   const disposeMobile = wireMobileLifecycle();
 
+  function isConflictError(message: string): boolean {
+    return /\bConflict:/i.test(message);
+  }
+
   function syncIfEnabled(dirPath: string | null, queueIfBusy = false, scheduled = false) {
     if (lifecycleDisposed || !dirPath || syncEnabledFor !== dirPath || !navigator.onLine) return;
     // The manual action owns the save/flush/sync sequence until it completes.
@@ -302,6 +330,7 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
       return;
     }
     let clean = false;
+    let conflictsOnly = false;
     lastFullSyncAt = Date.now();
     // Pending uploads stay queued: they use the editor lane, which keeps
     // working while discovery fails (a stalled PROPFIND must not hold back a
@@ -309,11 +338,27 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
     syncInFlight = invoke<BackgroundSyncResult>('sync_now', { projectDir: dirPath })
       .then((result) => {
         window.dispatchEvent(new CustomEvent('novelist-sync-completed'));
+        if (!lifecycleDisposed && projectStore.dirPath === dirPath && result) {
+          projectSync.projectDir = dirPath;
+          projectSync.lastStatus = {
+            last_sync: result.last_sync ?? null,
+            files_uploaded: result.files_uploaded ?? 0,
+            files_downloaded: result.files_downloaded ?? 0,
+            errors: result.errors ?? [],
+            in_progress: Boolean(result.in_progress),
+            adoptable_project_id: result.adoptable_project_id ?? null,
+            conflicts: result.conflicts ?? [],
+          };
+        }
         const problem = backgroundSyncProblem(result);
         clean = !problem && !result?.in_progress;
+        conflictsOnly = Boolean(result?.conflicts?.length)
+          && !result?.adoptable_project_id
+          && (result?.errors ?? []).every(isConflictError);
         reportBackgroundSync(dirPath, problem);
         if (clean && !lifecycleDisposed && projectStore.dirPath === dirPath) {
           markSynced(dirPath, result?.last_sync ?? null);
+          if (projectSync.outcome === 'error') projectSync.outcome = 'idle';
         }
       })
       .catch((e) => {
@@ -323,8 +368,10 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
       .finally(() => {
         syncInFlight = null;
         if (projectStore.dirPath === dirPath) {
-          fullSyncFailures = clean ? 0 : fullSyncFailures + 1;
-          nextFullScanAt = Date.now() + (clean ? AUTO_SYNC_INTERVAL_MS : fullSyncRetryDelay(fullSyncFailures));
+          fullSyncFailures = (clean || conflictsOnly) ? 0 : fullSyncFailures + 1;
+          nextFullScanAt = Date.now() + ((clean || conflictsOnly)
+            ? AUTO_SYNC_INTERVAL_MS
+            : fullSyncRetryDelay(fullSyncFailures));
         }
         const queued = syncQueuedFor;
         syncQueuedFor = null;
@@ -333,6 +380,8 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
   }
 
   type BackgroundSyncResult = {
+    files_uploaded?: number;
+    files_downloaded?: number;
     errors?: string[];
     conflicts?: string[];
     adoptable_project_id?: string | null;
@@ -444,15 +493,47 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
       if (message !== lastEditorError) console.error('Editor sync failed:', errors);
       lastEditorError = message;
     }
-    editorInFlight = invoke<{ files_downloaded: number; errors: string[]; conflicts?: string[] }>(
+    editorInFlight = invoke<{
+      files_uploaded?: number;
+      files_downloaded: number;
+      errors: string[];
+      conflicts?: string[];
+      last_sync?: string | null;
+    }>(
       'sync_editor_files', { projectDir: dirPath, paths },
     ).then(result => {
       if (!lifecycleDisposed && result?.files_downloaded > 0)
         window.dispatchEvent(new CustomEvent('novelist-sync-completed'));
       const conflicts = new Set(result?.conflicts ?? []);
-      // Conflicts wait for explicit review; only other errors are failures.
-      if ((result?.errors?.length ?? 0) > conflicts.size) {
-        noteFailure(result.errors);
+      if (conflicts.size > 0 && !lifecycleDisposed && projectStore.dirPath === dirPath) {
+        const previous: SyncStatus | null =
+          projectSync.projectDir === dirPath ? projectSync.lastStatus : null;
+        const mergedConflicts = [...new Set([...(previous?.conflicts ?? []), ...conflicts])];
+        const mergedErrors = [...new Set([...(previous?.errors ?? []), ...(result?.errors ?? [])])];
+        projectSync.projectDir = dirPath;
+        projectSync.lastStatus = {
+          last_sync: result?.last_sync ?? previous?.last_sync ?? null,
+          files_uploaded: result?.files_uploaded ?? previous?.files_uploaded ?? 0,
+          files_downloaded: result?.files_downloaded ?? previous?.files_downloaded ?? 0,
+          errors: mergedErrors,
+          in_progress: previous?.in_progress ?? false,
+          adoptable_project_id: previous?.adoptable_project_id ?? null,
+          conflicts: mergedConflicts,
+        };
+        const problem = ctx.t('sync.action.conflicts', { count: mergedConflicts.length });
+        const repeated = projectSync.backgroundErrorFor === dirPath && projectSync.backgroundError === problem;
+        projectSync.backgroundErrorFor = dirPath;
+        projectSync.backgroundError = problem;
+        if (!repeated) {
+          window.dispatchEvent(new CustomEvent('novelist-operation-error', {
+            detail: { message: ctx.t('sync.action.failed', { error: problem }) },
+          }));
+        }
+      }
+      const nonConflictErrors = (result?.errors ?? []).filter(error => !isConflictError(error));
+      // Conflicts wait for explicit review; only non-conflict errors trigger retries.
+      if (nonConflictErrors.length > 0) {
+        noteFailure(nonConflictErrors);
         // Per-path read failures are returned in SyncStatus, not rejected IPC.
         // Keep retrying saved paths while leaving conflicts to explicit review.
         retainFailedPaths(paths.filter(path => !conflicts.has(path)));
@@ -490,13 +571,17 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
    * Whole-project discovery keeps its own cadence.
    */
   function handleFileSaved(event: Event) {
-    const filePath = (event as CustomEvent<{ filePath?: string }>).detail?.filePath;
+    const detail = (event as CustomEvent<{ filePath?: string; previousPath?: string }>).detail;
+    const filePath = detail?.filePath;
     const dirPath = projectStore.dirPath;
     if (!filePath || !dirPath || !pathStartsWithChild(filePath, dirPath)) return;
     if (syncEnabledFor !== dirPath) return;
     const pending = pendingUploads.get(dirPath) ?? new Set<string>();
     if (!pendingUploads.size) firstPendingUploadAt = Date.now();
     pending.add(filePath);
+    if (detail?.previousPath && detail.previousPath !== filePath && pathStartsWithChild(detail.previousPath, dirPath)) {
+      pending.add(detail.previousPath);
+    }
     pendingUploads.set(dirPath, pending);
     window.clearTimeout(uploadTimer);
     const deadline = firstPendingUploadAt + UPLOAD_MAX_WAIT_MS;
@@ -632,6 +717,8 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
     };
     // Returning to a desktop window that stayed visible behind others.
     const handleFocus = () => { pollOpenDocumentsNow(projectStore.dirPath); };
+    // Leaving a desktop window: flush debounced saved uploads so another device sees them promptly.
+    const handleWindowBlur = () => { if (!platform.isMobile && uploadTimer !== undefined) flushPendingUploads(); };
     // A remote change was merged into unsaved text: save the combination.
     const handleTabMerged = () => scheduleSave();
     const handlePageHide = () => { if (autosaves()) void flushForBackground(); };
@@ -641,6 +728,7 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
     document.addEventListener('visibilitychange', handleVisibility);
     window.addEventListener('pagehide', handlePageHide);
     window.addEventListener('focus', handleFocus);
+    window.addEventListener('blur', handleWindowBlur);
     window.addEventListener('novelist-tab-merged', handleTabMerged);
 
     return () => {
@@ -651,6 +739,7 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('pagehide', handlePageHide);
       window.removeEventListener('focus', handleFocus);
+      window.removeEventListener('blur', handleWindowBlur);
       window.removeEventListener('novelist-tab-merged', handleTabMerged);
     };
   }
@@ -716,7 +805,7 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
     window.removeEventListener('novelist-webdav-connection-changed', handleWebdavConnectionChanged);
     window.removeEventListener('novelist-sync-completed', handleManualSyncCompleted);
     window.removeEventListener('online', handleOnline);
-    clearSyncTimer();
+    clearSyncTimer(false);
     disposeSyncEffect();
     disposeLibraryEffect();
     window.clearInterval(libraryTimer);

@@ -4,6 +4,7 @@ import { platform } from '$lib/stores/platform.svelte';
 const SETTINGS_KEY = 'novelist-settings';
 const SIDEBAR_WIDTH_KEY = 'novelist-sidebar-width';
 const RIGHT_PANEL_WIDTH_KEY = 'novelist-right-panel-width';
+const AI_TALK_PANEL_WIDTH_KEY = 'novelist-ai-talk-panel-width';
 const SPLIT_RATIO_KEY = 'novelist-split-ratio';
 const ZOOM_KEY = 'novelist-zoom';
 const ZOOM_AUTO_INIT_KEY = 'novelist-zoom-auto-inited';
@@ -11,7 +12,12 @@ const ZOOM_USER_SET_KEY = 'novelist-zoom-user-set';
 const ZOOM_DPI_V2_MIGRATED_KEY = 'novelist-zoom-dpi-v2-migrated';
 const DEVELOPER_MODE_KEY = 'novelist-developer-mode';
 
-interface EditorSettings {
+export type ProseFocusMode = 'off' | 'paragraph' | 'sentence' | 'both';
+export type PageSurfaceMode = 'flat' | 'page';
+export type ParagraphStyleMode = 'spaced' | 'indented';
+export type ProseTextAlign = 'left' | 'justify';
+
+export interface EditorSettings {
   fontFamily: string;
   fontSize: number;
   lineHeight: number;
@@ -23,6 +29,20 @@ interface EditorSettings {
   highlightMatches: boolean;
   /** Render inline image previews for ![alt](url) syntax */
   renderImages: boolean;
+  /** Show code-style line numbers and active-line stripe in the editor gutter */
+  showLineNumbers: boolean;
+  /** Horizontal alignment of prose lines */
+  textAlign: ProseTextAlign;
+  /** Paragraph presentation: vertical spacing vs. first-line indentation */
+  paragraphStyle: ParagraphStyleMode;
+  /** Canvas presentation: elevated manuscript sheet vs. flat full-bleed canvas */
+  pageMode: PageSurfaceMode;
+  /** Progressive prose focus highlighting mode */
+  focusMode: ProseFocusMode;
+  /** Keep the active line vertically centered as you write */
+  typewriterMode: boolean;
+  /** Show a subtle horizontal focal guide across the editor in typewriter mode */
+  typewriterGuide: boolean;
 }
 
 const defaultSettings: EditorSettings = {
@@ -34,6 +54,13 @@ const defaultSettings: EditorSettings = {
   indentStyle: 4,
   highlightMatches: true,
   renderImages: true,
+  showLineNumbers: false,
+  textAlign: 'left',
+  paragraphStyle: 'spaced',
+  pageMode: 'page',
+  focusMode: 'off',
+  typewriterMode: false,
+  typewriterGuide: false,
 };
 
 function loadSettings(): EditorSettings {
@@ -70,6 +97,7 @@ class UiStore {
   activeRightPanel = $state<RightPanel>(null);
   sidebarWidth = $state(readNumber(SIDEBAR_WIDTH_KEY, 240, 160, 480));
   rightPanelWidth = $state(readNumber(RIGHT_PANEL_WIDTH_KEY, 280, 180, 500));
+  aiTalkPanelWidth = $state(readNumber(AI_TALK_PANEL_WIDTH_KEY, 380, 280, 640));
   splitRatio = $state(readNumber(SPLIT_RATIO_KEY, 0.5, 0.2, 0.8));
   zenMode = $state(false);
   settingsOpen = $state(false);
@@ -128,6 +156,10 @@ class UiStore {
     this.activeRightPanel = this.activeRightPanel === panel ? null : panel;
   }
 
+  clearRightPanel() {
+    this.activeRightPanel = null;
+  }
+
   toggleDraft() { this.toggleRightPanel('draft'); }
   toggleSnapshot() { this.toggleRightPanel('snapshot'); }
   toggleStats() { this.toggleRightPanel('stats'); }
@@ -156,6 +188,11 @@ class UiStore {
   setRightPanelWidth(width: number) {
     this.rightPanelWidth = Math.max(180, Math.min(500, width));
     localStorage.setItem(RIGHT_PANEL_WIDTH_KEY, String(this.rightPanelWidth));
+  }
+
+  setAiTalkPanelWidth(width: number) {
+    this.aiTalkPanelWidth = Math.max(280, Math.min(640, width));
+    localStorage.setItem(AI_TALK_PANEL_WIDTH_KEY, String(this.aiTalkPanelWidth));
   }
 
   setSplitRatio(ratio: number) {
@@ -209,6 +246,14 @@ class UiStore {
     root.style.setProperty('--novelist-editor-font-size', `${this.editorSettings.fontSize}px`);
     root.style.setProperty('--novelist-editor-line-height', `${this.editorSettings.lineHeight}`);
     root.style.setProperty('--novelist-editor-max-width', `${this.editorSettings.maxWidth}px`);
+    root.style.setProperty('--novelist-editor-text-align', this.editorSettings.textAlign);
+    root.style.setProperty(
+      '--novelist-editor-text-indent',
+      this.editorSettings.paragraphStyle === 'indented' ? '2em' : '0px',
+    );
+    root.dataset.pageMode = this.editorSettings.pageMode;
+    root.dataset.paragraphStyle = this.editorSettings.paragraphStyle;
+    root.dataset.lineNumbers = String(this.editorSettings.showLineNumbers);
   }
 }
 

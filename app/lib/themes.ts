@@ -20,19 +20,21 @@ export const builtinThemes: Theme[] = [
     name: 'Light',
     dark: false,
     vars: {
-      '--novelist-bg': '#fcfcfa',
-      '--novelist-bg-secondary': '#f4f3ef',
-      '--novelist-bg-tertiary': '#eae8e3',
-      '--novelist-text': '#2c2c2c',
-      '--novelist-text-secondary': '#626861',
-      '--novelist-text-tertiary': '#646a63',
-      '--novelist-accent': '#466b86',
-      '--novelist-border': '#e8e6e1',
-      '--novelist-border-subtle': '#f0eeea',
-      '--novelist-heading-color': '#1a1a1a',
-      '--novelist-link-color': '#466b86',
-      '--novelist-code-bg': '#f0eeea',
-      '--novelist-blockquote-border': '#d0cec8',
+      '--novelist-bg': '#faf8f4',
+      '--novelist-sheet-bg': '#faf8f4',
+      '--novelist-desk-bg': '#f2efe8',
+      '--novelist-bg-secondary': '#ebe7dd',
+      '--novelist-bg-tertiary': '#e1dcd0',
+      '--novelist-text': '#1f1d1a',
+      '--novelist-text-secondary': '#5a554c',
+      '--novelist-text-tertiary': '#6c665c',
+      '--novelist-accent': '#9e553e',
+      '--novelist-border': '#dcd7cb',
+      '--novelist-border-subtle': '#e5e0d5',
+      '--novelist-heading-color': '#171513',
+      '--novelist-link-color': '#8f4933',
+      '--novelist-code-bg': '#efece4',
+      '--novelist-blockquote-border': '#cfc9bc',
     },
   },
   {
@@ -40,19 +42,21 @@ export const builtinThemes: Theme[] = [
     name: 'Dark',
     dark: true,
     vars: {
-      '--novelist-bg': '#1c1c1e',
-      '--novelist-bg-secondary': '#232326',
-      '--novelist-bg-tertiary': '#2c2c2f',
-      '--novelist-text': '#d4d4d4',
-      '--novelist-text-secondary': '#a4a4aa',
-      '--novelist-text-tertiary': '#a0a0a6',
-      '--novelist-accent': '#7ba7c2',
-      '--novelist-border': '#2e2e31',
-      '--novelist-border-subtle': '#272729',
-      '--novelist-heading-color': '#e8e8e8',
-      '--novelist-link-color': '#7ba7c2',
-      '--novelist-code-bg': '#28282b',
-      '--novelist-blockquote-border': '#3e3e42',
+      '--novelist-bg': '#222429',
+      '--novelist-sheet-bg': '#222429',
+      '--novelist-desk-bg': '#181a1e',
+      '--novelist-bg-secondary': '#1b1d21',
+      '--novelist-bg-tertiary': '#2a2d33',
+      '--novelist-text': '#dedbd4',
+      '--novelist-text-secondary': '#a5a199',
+      '--novelist-text-tertiary': '#928e86',
+      '--novelist-accent': '#c97e67',
+      '--novelist-border': '#2e3137',
+      '--novelist-border-subtle': '#26292e',
+      '--novelist-heading-color': '#f0ede6',
+      '--novelist-link-color': '#d48f79',
+      '--novelist-code-bg': '#1c1e22',
+      '--novelist-blockquote-border': '#3d4149',
     },
   },
   {
@@ -233,6 +237,23 @@ export function applyTheme(theme: Theme) {
     : { thumb: 24, hover: 42, active: 56 };
 
   // Derived variables that use color-mix
+  const border = theme.vars['--novelist-border'] ?? '#dcd7cb';
+  root.style.setProperty('--novelist-sheet-bg', theme.vars['--novelist-sheet-bg'] ?? bg);
+  root.style.setProperty(
+    '--novelist-desk-bg',
+    theme.vars['--novelist-desk-bg'] ?? `color-mix(in srgb, ${bgSecondary} 72%, ${bg})`,
+  );
+  root.style.setProperty(
+    '--novelist-sheet-border',
+    theme.vars['--novelist-sheet-border'] ?? `color-mix(in srgb, ${border} 85%, transparent)`,
+  );
+  root.style.setProperty(
+    '--novelist-sheet-shadow',
+    theme.dark
+      ? '0 1px 3px rgba(0, 0, 0, 0.28), 0 14px 36px -12px rgba(0, 0, 0, 0.45)'
+      : '0 1px 3px rgba(26, 25, 23, 0.04), 0 12px 32px -14px rgba(26, 25, 23, 0.08)',
+  );
+  root.style.setProperty('--novelist-bold-color', theme.vars['--novelist-bold-color'] ?? (theme.vars['--novelist-heading-color'] ?? '#171513'));
   root.style.setProperty('--novelist-accent-soft', `color-mix(in srgb, ${accent} 10%, transparent)`);
   root.style.setProperty('--novelist-sidebar-bg', bgSecondary);
   root.style.setProperty('--novelist-sidebar-text', theme.vars['--novelist-text']);

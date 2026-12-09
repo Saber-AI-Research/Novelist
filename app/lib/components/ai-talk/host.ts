@@ -46,6 +46,53 @@ export function replaceEditorRange(from: number, to: number, text: string) {
   tabsStore.updateContent(tab.id, view.state.doc.toString());
 }
 
+/**
+ * Apply multiple non-overlapping edits in a single CodeMirror transaction so
+ * "Accept all" can be undone with one Cmd/Ctrl+Z.
+ */
+export function replaceEditorRanges(
+  edits: ReadonlyArray<{ from: number; to: number; insert: string }>,
+): boolean {
+  const tab = tabsStore.activeTab;
+  if (!tab || edits.length === 0) return false;
+  const view = getEditorView(tab.id);
+  if (!view) return false;
+  const sorted = [...edits].sort((a, b) => a.from - b.from || a.to - b.to);
+  const valid: Array<{ from: number; to: number; insert: string }> = [];
+  let cursor = -1;
+  for (const edit of sorted) {
+    if (edit.from < cursor || edit.from < 0 || edit.to < edit.from) continue;
+    valid.push(edit);
+    cursor = edit.to;
+  }
+  if (valid.length === 0) return false;
+  view.dispatch({ changes: valid, scrollIntoView: true });
+  tabsStore.updateContent(tab.id, view.state.doc.toString());
+  return true;
+}
+
+/**
+ * Insert or replace the current selection in the active CodeMirror editor.
+ */
+export function insertIntoActiveEditor(text: string): boolean {
+  const tab = tabsStore.activeTab;
+  if (!tab) return false;
+  const view = getEditorView(tab.id);
+  if (!view) return false;
+  const sel = view.state.selection.main;
+  const from = sel?.from ?? 0;
+  const to = sel?.to ?? from;
+  const nextAnchor = from + text.length;
+  view.dispatch({
+    changes: { from, to, insert: text },
+    selection: { anchor: nextAnchor },
+    scrollIntoView: true,
+  });
+  tabsStore.updateContent(tab.id, view.state.doc.toString());
+  view.focus?.();
+  return true;
+}
+
 export type AiStreamEvent =
   | { kind: 'chunk'; data: string }
   | { kind: 'done' }

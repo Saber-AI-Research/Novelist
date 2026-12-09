@@ -1,6 +1,6 @@
 import { aiTalkSettings } from '$lib/components/ai-talk/settings.svelte';
 import { aiStream, startAiStream, cancelAiStream } from '$lib/components/ai-talk/host';
-import { buildChatRequest, parseChatChunk, type ChatMessage } from '$lib/components/ai-talk/openai';
+import { buildChatRequest, parseChatChunk, requiresApiKey, type ChatMessage } from '$lib/components/ai-talk/openai';
 import { bookTranslationSettings } from '$lib/stores/book-translation-settings.svelte';
 import { t } from '$lib/i18n';
 
@@ -184,7 +184,7 @@ async function requestLlmTranslation(
   const settings = aiTalkSettings.value;
   const profile = settings.profiles.find((candidate) => candidate.id === settings.activeProfileId);
   if (!profile) throw new Error('AI Talk has no active provider profile.');
-  if (!profile.baseUrl.trim() || !profile.apiKey.trim() || !profile.model.trim()) {
+  if (!profile.baseUrl.trim() || (requiresApiKey(profile.baseUrl) && !profile.apiKey.trim()) || !profile.model.trim()) {
     throw new Error('AI Talk active profile is missing a base URL, API key, or model.');
   }
 

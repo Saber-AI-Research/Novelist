@@ -208,11 +208,19 @@
     onMove: (ev, s) => uiStore.setSidebarWidth(s.w + (ev.clientX - s.x)),
   });
 
+  const isAiTalkRightPanel = () => !uiStore.activeRightPanel && extensionStore.activePanelId === 'ai-talk';
+
   const startRightPanelDrag = makeResizeHandler({
     setDragging: (v) => { isDraggingRightPanel = v; },
-    init: (e) => ({ x: e.clientX, w: uiStore.rightPanelWidth }),
+    init: (e) => ({
+      x: e.clientX,
+      w: isAiTalkRightPanel() ? uiStore.aiTalkPanelWidth : uiStore.rightPanelWidth,
+      aiTalk: isAiTalkRightPanel(),
+    }),
     // Dragging left increases width (right panel grows leftward)
-    onMove: (ev, s) => uiStore.setRightPanelWidth(s.w - (ev.clientX - s.x)),
+    onMove: (ev, s) => s.aiTalk
+      ? uiStore.setAiTalkPanelWidth(s.w - (ev.clientX - s.x))
+      : uiStore.setRightPanelWidth(s.w - (ev.clientX - s.x)),
   });
 
   let isDraggingAny = $derived(isDraggingSplit || isDraggingLeftSidebar || isDraggingRightPanel);
@@ -242,6 +250,16 @@
     }
   });
 
+  let activeExtensionPanel = $derived(
+    extensionStore.activePanelId
+      ? extensionStore.panels.find(p => p.pluginId === extensionStore.activePanelId)
+      : undefined,
+  );
+  let effectiveRightPanelWidth = $derived(
+    !uiStore.activeRightPanel && activeExtensionPanel?.pluginId === 'ai-talk'
+      ? uiStore.aiTalkPanelWidth
+      : uiStore.rightPanelWidth,
+  );
   // --- Touch shell: right-panel sheet + horizontal panel bar ---------------
   // Phone: every right panel (AI Talk included) is a full sheet. Tablet:
   // a panel docks only while the editor keeps a useful width; otherwise it
@@ -251,13 +269,8 @@
     if (platform.layout === 'desktop') return false;
     if (platform.layout === 'phone') return true;
     const sidebarWidth = !uiStore.sidebarIsDrawer && uiStore.sidebarVisible ? uiStore.sidebarWidth : 0;
-    return platform.viewportWidth - sidebarWidth - uiStore.rightPanelWidth < EDITOR_MIN_WIDTH;
+    return platform.viewportWidth - sidebarWidth - effectiveRightPanelWidth < EDITOR_MIN_WIDTH;
   });
-  let activeExtensionPanel = $derived(
-    extensionStore.activePanelId
-      ? extensionStore.panels.find(p => p.pluginId === extensionStore.activePanelId)
-      : undefined,
-  );
   // Mirrors the desktop column's priority chain (draft › … › extension).
   let panelChainVisible = $derived(
     (uiStore.draftVisible && !!tabsStore.activeTab)
@@ -1289,6 +1302,8 @@
     </button>
     <div class="context-menu-separator"></div>
     {#if editorCtxMenu.hasSelection}
+      <button role="menuitem" class="context-menu-item" data-testid="editor-ctx-ask-ai-talk" onclick={() => { editorCtxRunCommand('ai-talk-ask-selection'); closeEditorCtxMenu(); }}>{t('editor.menu.askAiTalk')}</button>
+      <div class="context-menu-separator"></div>
       <button role="menuitem" class="context-menu-item" data-testid="editor-ctx-cut" onclick={() => { editorCtxCut(); closeEditorCtxMenu(); }}>{t('editor.menu.cut')}</button>
       <button role="menuitem" class="context-menu-item" data-testid="editor-ctx-copy" onclick={() => { editorCtxCopy(); closeEditorCtxMenu(); }}>{t('editor.menu.copy')}</button>
       <div class="context-menu-separator"></div>
@@ -1548,10 +1563,13 @@
           {@render outlinePanel(false)}
         </div>
       {/if}
-      {@render panelChain(`${uiStore.rightPanelWidth}px`, false)}
+      {@render panelChain(`${effectiveRightPanelWidth}px`, false)}
       {#if !platform.touchShell}
       <!-- Vertical toggle tabs -->
-      <div class="flex flex-col" style="border-left: 1px solid var(--novelist-border-subtle, var(--novelist-border));">
+      <div
+        class="flex flex-col rail-strip"
+        style="background: var(--novelist-editor-chrome-bg, var(--novelist-desk-bg, var(--novelist-bg))); {rightPanelContentVisible ? 'border-left: 1px solid var(--novelist-border-subtle, var(--novelist-border));' : ''}"
+      >
         <button
           type="button"
           class="rail-tab"
@@ -1562,53 +1580,48 @@
         >
           {t('outline.title')}
         </button>
-        <div style="height: 1px; background: var(--novelist-border-subtle, var(--novelist-border));"></div>
         <button
           type="button"
           class="rail-tab"
           class:rail-tab-active={uiStore.draftVisible}
           aria-pressed={uiStore.draftVisible}
-          onclick={() => uiStore.toggleDraft()}
+          onclick={() => { extensionStore.closePanel(); uiStore.toggleDraft(); }}
           title="{t('command.toggleDraft')} ({formatShortcut(shortcutsStore.get('toggle-draft'))})"
         >
           {t('draft.title')}
         </button>
-        <div style="height: 1px; background: var(--novelist-border-subtle, var(--novelist-border));"></div>
         <button
           type="button"
           class="rail-tab"
           class:rail-tab-active={uiStore.snapshotVisible}
           aria-pressed={uiStore.snapshotVisible}
-          onclick={() => uiStore.toggleSnapshot()}
+          onclick={() => { extensionStore.closePanel(); uiStore.toggleSnapshot(); }}
           title="{t('command.toggleSnapshot')} ({formatShortcut(shortcutsStore.get('toggle-snapshot'))})"
         >
           {t('snapshot.title')}
         </button>
-        <div style="height: 1px; background: var(--novelist-border-subtle, var(--novelist-border));"></div>
         <button
           type="button"
           class="rail-tab"
           class:rail-tab-active={uiStore.statsVisible}
           aria-pressed={uiStore.statsVisible}
-          onclick={() => uiStore.toggleStats()}
+          onclick={() => { extensionStore.closePanel(); uiStore.toggleStats(); }}
           title="{t('command.toggleStats')} ({formatShortcut(shortcutsStore.get('toggle-stats'))})"
         >
           {t('stats.title')}
         </button>
-        <div style="height: 1px; background: var(--novelist-border-subtle, var(--novelist-border));"></div>
         <button
           type="button"
           class="rail-tab"
           class:rail-tab-active={uiStore.templateVisible}
           aria-pressed={uiStore.templateVisible}
           data-testid="toggle-template"
-          onclick={() => uiStore.toggleTemplate()}
+          onclick={() => { extensionStore.closePanel(); uiStore.toggleTemplate(); }}
           title="{t('command.toggleTemplate')} ({formatShortcut(shortcutsStore.get('toggle-template'))})"
         >
           {t('template.title')}
         </button>
         {#if literaryProjectOpen}
-          <div style="height: 1px; background: var(--novelist-border-subtle, var(--novelist-border));"></div>
           <button
             type="button"
             class="rail-tab"
@@ -1625,16 +1638,20 @@
           </button>
         {/if}
         {#each extensionStore.panels.filter(p => p.pluginId !== 'mindmap') as panel}
-          <div style="height: 1px; background: var(--novelist-border-subtle, var(--novelist-border));"></div>
+          {@const isPanelActive = !uiStore.activeRightPanel && extensionStore.activePanelId === panel.pluginId}
           <button
             type="button"
             class="rail-tab"
-            class:rail-tab-active={extensionStore.activePanelId === panel.pluginId}
-            aria-pressed={extensionStore.activePanelId === panel.pluginId}
+            class:rail-tab-active={isPanelActive}
+            aria-pressed={isPanelActive}
             data-testid="panel-toggle-{panel.pluginId}"
             onclick={() => {
-              uiStore.activeRightPanel = null;
-              extensionStore.togglePanel(panel.pluginId);
+              if (uiStore.activeRightPanel !== null && extensionStore.activePanelId === panel.pluginId) {
+                uiStore.activeRightPanel = null;
+              } else {
+                uiStore.activeRightPanel = null;
+                extensionStore.togglePanel(panel.pluginId);
+              }
             }}
             title={t('command.togglePanel', { name: panel.label })}
           >
@@ -2011,7 +2028,11 @@
   }
 
   /* --- Desktop right rail -------------------------------------------------
-     Vertical panel toggles at 11px; the active tab keeps the accent. */
+     Vertical panel toggles at 11px; recessed at rest so the writing surface
+     leads, full contrast on hover/focus/active. */
+  .rail-strip {
+    transition: opacity 150ms ease;
+  }
   .rail-tab {
     flex: 1;
     display: flex;
@@ -2024,6 +2045,7 @@
     /* Plain text-secondary is ~3.5:1 on sepia; nudging toward text gives
        ~5:1 there and raises contrast on every theme the same way. */
     color: color-mix(in srgb, var(--novelist-text) 35%, var(--novelist-text-secondary));
+    opacity: 0.38;
     writing-mode: vertical-rl;
     font-size: 11px;
     line-height: 1;
@@ -2031,16 +2053,27 @@
     white-space: nowrap;
     user-select: none;
     cursor: pointer;
-    transition: color 100ms, background 100ms;
+    transition: color 100ms, background 100ms, opacity 150ms ease;
+  }
+  .rail-strip:hover .rail-tab,
+  .rail-strip:focus-within .rail-tab {
+    opacity: 1;
   }
   .rail-tab:hover {
     background: var(--novelist-sidebar-hover, var(--novelist-hover));
     color: var(--novelist-text);
   }
-  .rail-tab-active,
-  .rail-tab-active:hover {
+  .rail-tab.rail-tab-active,
+  .rail-tab.rail-tab-active:hover {
+    opacity: 1;
     background: color-mix(in srgb, var(--novelist-accent) 12%, transparent);
     color: var(--novelist-accent);
+  }
+  :global([data-testid='status-bar']) {
+    border-top: 1px solid var(--novelist-border-subtle);
+  }
+  :global(html[data-page-mode='page'] [data-testid='status-bar']) {
+    border-top-color: transparent;
   }
   .rail-tab:focus-visible {
     outline: 2px solid color-mix(in srgb, var(--novelist-accent) 55%, transparent);

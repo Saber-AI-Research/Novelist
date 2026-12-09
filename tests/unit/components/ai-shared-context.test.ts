@@ -126,6 +126,15 @@ describe('[contract] AI context packs', () => {
     expect(pack.estimatedChars).toBeGreaterThanOrEqual(40);
   });
 
+  it('preserves two distinct selection ranges from the same file path', () => {
+    const items: AiContextItem[] = [
+      { id: 'selection:/a.md:0:5:5', kind: 'selection', label: 'S1', path: '/a.md', content: 'first' },
+      { id: 'selection:/a.md:20:26:6', kind: 'selection', label: 'S2', path: '/a.md', content: 'second' },
+    ];
+    const pack = buildContextPack('ask', items, 500);
+    expect(pack.items.map((item) => item.content)).toEqual(['first', 'second']);
+  });
+
   it('renders context packs as a prompt with labels and paths', () => {
     const prompt = contextPackToPrompt({
       userText: 'help',

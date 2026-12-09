@@ -1,9 +1,11 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, afterEach } from 'vitest';
 import {
   matchesShortcut,
   formatShortcut,
   buildShortcutString,
   matchesShortcutQuery,
+  isPrimaryModifier,
+  platformInfo,
   shortcutsStore,
 } from '$lib/stores/shortcuts.svelte';
 
@@ -309,5 +311,39 @@ describe('shortcutsStore — overrides and defaults', () => {
     shortcutsStore.resetAll();
     expect(shortcutsStore.isCustomized('go-to-line')).toBe(false);
     expect(shortcutsStore.isCustomized('close-tab')).toBe(false);
+  });
+});
+
+describe('[regression] macOS separation of Ctrl and Cmd shortcuts', () => {
+  const originalIsMac = platformInfo.isMac;
+  afterEach(() => {
+    platformInfo.isMac = originalIsMac;
+  });
+
+  it('rejects Ctrl chords against Cmd shortcuts on macOS while allowing Cmd chords', () => {
+    platformInfo.isMac = true;
+    const cases: Array<[KeyOpts, string, boolean]> = [
+      [{ key: '1', code: 'Digit1', ctrlKey: true }, 'Cmd+1', false],
+      [{ key: '1', code: 'Digit1', ctrlKey: true, shiftKey: true }, 'Cmd+Shift+1', false],
+      [{ key: '!', code: 'Digit1', ctrlKey: true, shiftKey: true }, 'Cmd+Shift+1', false],
+      [{ key: '5', code: 'Digit5', ctrlKey: true, altKey: true }, 'Cmd+Alt+5', false],
+      [{ key: 'b', ctrlKey: true }, 'Cmd+B', false],
+      [{ key: '1', code: 'Digit1', metaKey: true }, 'Cmd+1', true],
+      [{ key: '!', code: 'Digit1', metaKey: true, shiftKey: true }, 'Cmd+Shift+1', true],
+      [{ key: '∞', code: 'Digit5', metaKey: true, altKey: true }, 'Cmd+Alt+5', true],
+      [{ key: 'b', metaKey: true }, 'Cmd+B', true],
+    ];
+    expectMatches(cases);
+  });
+
+  it('records and matches explicit Ctrl bindings separately from Cmd on macOS', () => {
+    platformInfo.isMac = true;
+    expect(buildShortcutString(fakeKeyEvent({ key: '1', code: 'Digit1', ctrlKey: true }))).toBe('Ctrl+1');
+    expect(buildShortcutString(fakeKeyEvent({ key: '1', code: 'Digit1', metaKey: true }))).toBe('Cmd+1');
+    expect(matchesShortcut(fakeKeyEvent({ key: '1', code: 'Digit1', ctrlKey: true }), 'Ctrl+1')).toBe(true);
+    expect(matchesShortcut(fakeKeyEvent({ key: '1', code: 'Digit1', metaKey: true }), 'Ctrl+1')).toBe(false);
+    expect(isPrimaryModifier(fakeKeyEvent({ key: '1', ctrlKey: true }))).toBe(false);
+    expect(isPrimaryModifier(fakeKeyEvent({ key: '1', metaKey: true }))).toBe(true);
+    expect(isPrimaryModifier(fakeKeyEvent({ key: '1', metaKey: true, ctrlKey: true }))).toBe(false);
   });
 });

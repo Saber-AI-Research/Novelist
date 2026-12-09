@@ -4,15 +4,28 @@ const mocks = vi.hoisted(() => ({
   project: { dirPath: '/project' as string | null },
   tab: { id: 'chapter', externalConflict: false },
   save: vi.fn(), flush: vi.fn(), settled: vi.fn(), view: vi.fn(),
+  readFile: vi.fn(), findAllByPath: vi.fn(() => [] as { id: string }[]), reloadContent: vi.fn(),
   config: vi.fn(), sync: vi.fn(), resolve: vi.fn(), settings: vi.fn(),
 }));
 vi.mock('$lib/stores/project.svelte', () => ({ projectStore: mocks.project }));
 vi.mock('$lib/stores/tabs.svelte', () => ({
-  tabsStore: { panes: [{ tabs: [mocks.tab] }], saveAllDirty: mocks.save },
+  tabsStore: {
+    panes: [{ tabs: [mocks.tab] }],
+    saveAllDirty: mocks.save,
+    findAllByPath: mocks.findAllByPath,
+    reloadContent: mocks.reloadContent,
+  },
   getEditorView: mocks.view,
 }));
 vi.mock('$lib/stores/ui.svelte', () => ({ uiStore: { openSettings: mocks.settings } }));
-vi.mock('$lib/ipc/commands', () => ({ commands: { getSyncConfig: mocks.config, syncNow: mocks.sync, resolveSyncConflict: mocks.resolve } }));
+vi.mock('$lib/ipc/commands', () => ({
+  commands: {
+    getSyncConfig: mocks.config,
+    syncNow: mocks.sync,
+    resolveSyncConflict: mocks.resolve,
+    readFile: mocks.readFile,
+  },
+}));
 vi.mock('$lib/services/project-switch-coordinator', () => ({ flushProjectSwitch: mocks.flush }));
 vi.mock('$lib/services/plugin-document-sessions', () => ({ pluginDocumentSessions: { settled: mocks.settled } }));
 vi.mock('$lib/i18n', () => ({ t: (key: string) => key }));
@@ -155,5 +168,34 @@ describe('[regression] manual project sync write barriers', () => {
     await syncCurrentProject();
     expect(projectSync.outcome).toBe('error');
     expect(mocks.settings).toHaveBeenCalledWith('sync');
+  });
+
+  it('reloads open tabs and clears resolved conflict state after keep_remote', async () => {
+    mocks.findAllByPath.mockReturnValue([{ id: 'tab-chapter' }]);
+    mocks.readFile.mockResolvedValue({ status: 'ok', data: 'remote body' });
+    mocks.resolve.mockResolvedValue({ status: 'ok', data: null });
+    projectSync.projectDir = '/project';
+    projectSync.outcome = 'error';
+    projectSync.backgroundErrorFor = '/project';
+    projectSync.backgroundError = '1 conflict';
+    projectSync.lastStatus = {
+      last_sync: null,
+      files_uploaded: 0,
+      files_downloaded: 0,
+      conflicts: ['chapter.md'],
+      errors: ['Sync chapter.md: Conflict: diff'],
+      in_progress: false,
+      adoptable_project_id: null,
+    };
+
+    await resolveProjectSyncConflict('/project', 'chapter.md', 'keep_remote');
+
+    expect(mocks.findAllByPath).toHaveBeenCalledWith('/project/chapter.md');
+    expect(mocks.readFile).toHaveBeenCalledWith('/project/chapter.md');
+    expect(mocks.reloadContent).toHaveBeenCalledWith('tab-chapter', 'remote body');
+    expect(projectSync.lastStatus).toBeNull();
+    expect(projectSync.backgroundErrorFor).toBeNull();
+    expect(projectSync.backgroundError).toBe('');
+    expect(projectSync.outcome).toBe('idle');
   });
 });

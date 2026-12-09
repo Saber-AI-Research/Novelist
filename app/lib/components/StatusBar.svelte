@@ -31,7 +31,7 @@
 <div
   class="h-5 flex items-center px-3 gap-2 select-none"
   data-testid="status-bar"
-  style="background: var(--novelist-bg); border-top: 1px solid var(--novelist-border-subtle); color: var(--novelist-text-tertiary); font-size: 0.65rem; letter-spacing: 0.01em;"
+  style="background: var(--novelist-editor-chrome-bg, var(--novelist-desk-bg, var(--novelist-bg))); color: var(--novelist-text-tertiary); font-size: 0.65rem; letter-spacing: 0.01em;"
 >
   <span data-testid="status-word-count">{t('status.words', { count: wordCount })}</span>
   {#if goalPercent > 0}

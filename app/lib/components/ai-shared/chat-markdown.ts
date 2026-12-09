@@ -43,6 +43,17 @@ function inline(escaped: string): string {
 
 type ListKind = 'ul' | 'ol';
 
+const TABLE_SEP_RE = /^\s*\|?\s*:?-{3,}:?(?:\s*\|\s*:?-{3,}:?)*\s*\|?\s*$/;
+
+function splitTableCells(row: string): string[] {
+  return row
+    .trim()
+    .replace(/^\|/, '')
+    .replace(/\|$/, '')
+    .split(/(?<!\\)\|/)
+    .map((cell) => cell.replace(/\\\|/g, '|').trim());
+}
+
 export function renderChatMarkdown(md: string): string {
   const lines = md.replace(/\r\n?/g, '\n').split('\n');
   const html: string[] = [];
@@ -84,6 +95,34 @@ export function renderChatMarkdown(md: string): string {
         i++;
       }
       html.push(`<pre><code>${escapeHtml(body.join('\n'))}</code></pre>`);
+      continue;
+    }
+
+    if (
+      line.includes('|')
+      && i + 1 < lines.length
+      && lines[i + 1].includes('|')
+      && TABLE_SEP_RE.test(lines[i + 1])
+    ) {
+      flushAll();
+      const headers = splitTableCells(line);
+      const rows: string[][] = [];
+      i += 2;
+      while (
+        i < lines.length
+        && lines[i].trim() !== ''
+        && lines[i].includes('|')
+        && !/^\s*(```|~~~)/.test(lines[i])
+      ) {
+        rows.push(splitTableCells(lines[i]));
+        i++;
+      }
+      i--;
+      const thead = `<thead><tr>${headers.map((h) => `<th>${inline(escapeHtml(h))}</th>`).join('')}</tr></thead>`;
+      const tbody = rows.length > 0
+        ? `<tbody>${rows.map((r) => `<tr>${headers.map((_, idx) => `<td>${inline(escapeHtml(r[idx] ?? ''))}</td>`).join('')}</tr>`).join('')}</tbody>`
+        : '';
+      html.push(`<table>${thead}${tbody}</table>`);
       continue;
     }
 

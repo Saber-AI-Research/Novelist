@@ -194,7 +194,7 @@
     { label: 'Source Han Serif', value: '"Source Han Serif SC", "Noto Serif SC", Georgia, serif' },
     { label: 'PingFang SC', value: '"PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif' },
   ];
-  const fontSizeOptions = [13, 14, 15, 16, 17, 18, 20, 22, 24];
+  const fontSizeOptions = [13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26];
   const lineHeightOptions = [1.4, 1.5, 1.6, 1.8, 2.0, 2.2];
   const sidebarFontSizeMin = 12;
   const sidebarFontSizeMax = 18;
@@ -1245,6 +1245,19 @@
               checked={settings.renderImages}
               ariaLabel={t('settings.renderImages')}
               onCheckedChange={(checked) => uiStore.updateEditorSettings({ renderImages: checked })}
+            />
+          </div>
+          <div class="settings-row">
+            <div class="min-w-0 pr-3">
+              <span class="settings-row-label block">{t('settings.showLineNumbers')}</span>
+              <span class="block text-xs mt-0.5" style="color: var(--novelist-text-tertiary);">{t('settings.showLineNumbersHint')}</span>
+            </div>
+            <SettingsSwitch
+              id="settings-line-numbers"
+              testId="settings-line-numbers"
+              checked={settings.showLineNumbers}
+              ariaLabel={t('settings.showLineNumbers')}
+              onCheckedChange={(checked) => uiStore.updateEditorSettings({ showLineNumbers: checked })}
             />
           </div>
         </div>

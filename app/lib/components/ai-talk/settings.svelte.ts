@@ -46,6 +46,14 @@ export const PROVIDER_TEMPLATES: AiTalkProviderProfile[] = [
   { id: 'ollama', label: 'Ollama (local)', baseUrl: 'http://localhost:11434/v1', apiKey: '', model: 'llama3.2', temperature: 0.7 },
 ];
 
+export const EXTRA_PROVIDER_TEMPLATES: AiTalkProviderProfile[] = [
+  { id: 'deepseek-reasoner', label: 'DeepSeek R1', baseUrl: 'https://api.deepseek.com/v1', apiKey: '', model: 'deepseek-reasoner', temperature: 0.6 },
+  { id: 'openrouter', label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', apiKey: '', model: 'anthropic/claude-sonnet-4.5', temperature: 0.7 },
+  { id: 'siliconflow', label: 'SiliconFlow', baseUrl: 'https://api.siliconflow.cn/v1', apiKey: '', model: 'deepseek-ai/DeepSeek-V3', temperature: 0.7 },
+  { id: 'moonshot', label: 'Kimi (Moonshot)', baseUrl: 'https://api.moonshot.cn/v1', apiKey: '', model: 'kimi-k2-0905-preview', temperature: 0.6 },
+  { id: 'qwen', label: 'Qwen (DashScope)', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', apiKey: '', model: 'qwen-plus', temperature: 0.7 },
+];
+
 const DEFAULTS: AiTalkSettings = {
   activeProfileId: 'openai',
   profiles: PROVIDER_TEMPLATES,
@@ -54,7 +62,7 @@ const DEFAULTS: AiTalkSettings = {
   model: 'gpt-4o-mini',
   temperature: 0.7,
   systemPrompt: 'You are a helpful writing assistant for novelists.',
-  includeCurrentFile: false,
+  includeCurrentFile: true,
   includeSelection: true,
 };
 
@@ -275,7 +283,7 @@ class AiTalkSettingsStore {
 
   /** Add a clean connection; restoring a template never restores its old key. */
   addProfile(templateId?: string): string {
-    const template = PROVIDER_TEMPLATES.find((p) => p.id === templateId);
+    const template = [...PROVIDER_TEMPLATES, ...EXTRA_PROVIDER_TEMPLATES].find((p) => p.id === templateId);
     const id = `custom-${crypto.randomUUID()}`;
     const profile: AiTalkProviderProfile = {
       id, label: 'Custom', baseUrl: '', apiKey: '', model: '', temperature: 0.7,

@@ -345,6 +345,13 @@ describe('[contract] uiStore.updateEditorSettings', () => {
     expect(uiStore.editorSettings.fontSize).toBe(20);
     // Other defaults preserved.
     expect(uiStore.editorSettings.fontFamily).toBeTruthy();
+    expect(uiStore.editorSettings.showLineNumbers).toBe(false);
+    expect(uiStore.editorSettings.pageMode).toBe('page');
+    expect(uiStore.editorSettings.paragraphStyle).toBe('spaced');
+    expect(uiStore.editorSettings.textAlign).toBe('left');
+    expect(uiStore.editorSettings.focusMode).toBe('off');
+    expect(uiStore.editorSettings.typewriterMode).toBe(false);
+    expect(uiStore.editorSettings.typewriterGuide).toBe(false);
     const stored = JSON.parse(localStorage.getItem('novelist-settings')!);
     expect(stored.fontSize).toBe(20);
 
@@ -355,6 +362,34 @@ describe('[contract] uiStore.updateEditorSettings', () => {
     expect(root.style.getPropertyValue('--novelist-editor-font-size')).toBe('18px');
     expect(root.style.getPropertyValue('--novelist-editor-line-height')).toBe('2');
     expect(root.style.getPropertyValue('--novelist-editor-max-width')).toBe('800px');
+
+    // Writing surface attributes & CSS variables
+    uiStore.updateEditorSettings({
+      showLineNumbers: true,
+      pageMode: 'flat',
+      paragraphStyle: 'indented',
+      textAlign: 'justify',
+      focusMode: 'paragraph',
+      typewriterMode: true,
+      typewriterGuide: true,
+    });
+    expect(root.dataset.pageMode).toBe('flat');
+    expect(root.dataset.paragraphStyle).toBe('indented');
+    expect(root.dataset.lineNumbers).toBe('true');
+    expect(root.style.getPropertyValue('--novelist-editor-text-align')).toBe('justify');
+    expect(root.style.getPropertyValue('--novelist-editor-text-indent')).toBe('2em');
+
+    uiStore.updateEditorSettings({
+      showLineNumbers: false,
+      pageMode: 'page',
+      paragraphStyle: 'spaced',
+      textAlign: 'left',
+    });
+    expect(root.dataset.pageMode).toBe('page');
+    expect(root.dataset.paragraphStyle).toBe('spaced');
+    expect(root.dataset.lineNumbers).toBe('false');
+    expect(root.style.getPropertyValue('--novelist-editor-text-align')).toBe('left');
+    expect(root.style.getPropertyValue('--novelist-editor-text-indent')).toBe('0px');
 
     // multiple partial updates accumulate
     resetStore();
