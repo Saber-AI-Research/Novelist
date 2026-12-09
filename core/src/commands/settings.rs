@@ -15,6 +15,10 @@ use crate::models::settings::{
     resolve, EffectiveSettings, GlobalSettings, NewFileConfig, PluginsConfig, ResolvedSnapshot,
     SnapshotConfig, ViewConfig,
 };
+use crate::services::file_tree_meta::{
+    normalize_order_list, read_folder_view, seed_missing_project_file_meta,
+    write_folder_view_locked,
+};
 use crate::services::sidecar::{atomic_write_bytes, atomic_write_json_private, read_json};
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
@@ -238,40 +242,86 @@ fn resolve_new_file_dirs(new_file: &mut NewFileConfig, project: &Path) {
     }
 }
 
+/// Workspace overlay read by `get_effective_settings`: synced view fields,
+/// new-file, plugin and snapshot sections, project scope and custom order.
+type WorkspaceOverlay = (
+    Option<ViewConfig>,
+    Option<NewFileConfig>,
+    Option<PluginsConfig>,
+    Option<SnapshotConfig>,
+    bool,
+    Vec<String>,
+);
+
 /// Return effective settings, merging global defaults with an optional
 /// project overlay. `dir_path = None` returns global-only (scratch mode).
+///
+/// Synced view fields (`sort_mode`, `show_hidden_files`, `custom_order`) come
+/// from `project.toml` when present or `.novelist/view.json` in folder mode;
+/// screen-ergonomic fields (`sidebar_font_size`, `wrap_file_names`) stay
+/// device-local (`~/.novelist/settings.json`).
 #[tauri::command]
 #[specta::specta]
 pub async fn get_effective_settings(
     dir_path: Option<String>,
 ) -> Result<EffectiveSettings, AppError> {
     let global = read_global_settings().await;
-    let (view, new_file, plugins, snapshot): (
-        Option<ViewConfig>,
-        Option<NewFileConfig>,
-        Option<PluginsConfig>,
-        Option<SnapshotConfig>,
-    ) = match dir_path {
-        Some(d) => {
-            let project = read_project_config_if_any(&d).await;
-            match project {
-                Some(p) => {
-                    let mut new_file = p.new_file;
-                    resolve_new_file_dirs(&mut new_file, Path::new(&d));
-                    (Some(p.view), Some(new_file), Some(p.plugins), p.snapshot)
+    let (view, new_file, plugins, snapshot, is_project_scoped, custom_order): WorkspaceOverlay =
+        match dir_path {
+            Some(d) => {
+                let project = read_project_config_if_any(&d).await;
+                match project {
+                    Some(p) => {
+                        let mut new_file = p.new_file;
+                        resolve_new_file_dirs(&mut new_file, Path::new(&d));
+                        let synced_view = ViewConfig {
+                            sort_mode: p.view.sort_mode,
+                            show_hidden_files: p.view.show_hidden_files,
+                            wrap_file_names: None,
+                            sidebar_font_size: None,
+                        };
+                        (
+                            Some(synced_view),
+                            Some(new_file),
+                            Some(p.plugins),
+                            p.snapshot,
+                            true,
+                            normalize_order_list(p.outline.order),
+                        )
+                    }
+                    None => match read_folder_view(Path::new(&d)).await {
+                        Some(fv) => {
+                            let synced_view = ViewConfig {
+                                sort_mode: fv.sort_mode,
+                                show_hidden_files: fv.show_hidden_files,
+                                wrap_file_names: None,
+                                sidebar_font_size: None,
+                            };
+                            (
+                                Some(synced_view),
+                                None,
+                                None,
+                                None,
+                                false,
+                                normalize_order_list(fv.order),
+                            )
+                        }
+                        None => (None, None, None, None, false, Vec::new()),
+                    },
                 }
-                None => (None, None, None, None),
             }
-        }
-        None => (None, None, None, None),
-    };
-    Ok(resolve(
+            None => (None, None, None, None, false, Vec::new()),
+        };
+    let mut resolved = resolve(
         &global,
         view.as_ref(),
         new_file.as_ref(),
         plugins.as_ref(),
         snapshot.as_ref(),
-    ))
+    );
+    resolved.is_project_scoped = is_project_scoped;
+    resolved.custom_order = custom_order;
+    Ok(resolved)
 }
 
 /// Patch the global `~/.novelist/settings.json`. Only the `Some(..)` sections
@@ -315,10 +365,8 @@ pub async fn write_project_settings(
 ) -> Result<(), AppError> {
     let project = tokio::fs::canonicalize(&dir_path).await?;
     let mut new_file = new_file;
-    if cfg!(mobile) {
-        if let Some(new_file) = new_file.as_mut() {
-            store_new_file_dirs_relative(new_file, &[Path::new(&dir_path), &project]);
-        }
+    if let Some(new_file) = new_file.as_mut() {
+        store_new_file_dirs_relative(new_file, &[Path::new(&dir_path), &project]);
     }
     let guard = acquire_settings_guard(project.clone()).await?;
     tokio::spawn(async move {
@@ -345,6 +393,55 @@ pub async fn write_project_settings(
     })
     .await
     .map_err(|error| AppError::Custom(format!("Settings transaction failed: {error}")))?
+}
+
+/// Persist synced view preferences (`sort_mode`, `show_hidden_files`, and
+/// optional `custom_order`) for any open workspace: writes `project.toml` in
+/// project mode or `.novelist/view.json` in folder mode. Screen-local fields
+/// (`sidebar_font_size`, `wrap_file_names`) remain in global settings.
+#[tauri::command]
+#[specta::specta]
+pub async fn write_directory_view(
+    dir_path: String,
+    sort_mode: Option<String>,
+    show_hidden_files: Option<bool>,
+    custom_order: Option<Vec<String>>,
+) -> Result<(), AppError> {
+    let project = tokio::fs::canonicalize(&dir_path).await?;
+    if !project.is_dir() {
+        return Err(AppError::NotADirectory(dir_path));
+    }
+    let guard = acquire_settings_guard(project.clone()).await?;
+    let project_for_seed = project.clone();
+    tokio::spawn(async move {
+        let _guard = guard;
+        let toml_path = project.join(".novelist").join("project.toml");
+        if toml_path.is_file() {
+            let mut config = read_project_config(&project).await?;
+            if let Some(mode) = sort_mode {
+                config.view.sort_mode = Some(mode);
+            }
+            if let Some(show) = show_hidden_files {
+                config.view.show_hidden_files = Some(show);
+            }
+            // Keep screen-ergonomic preferences strictly device-local.
+            config.view.wrap_file_names = None;
+            config.view.sidebar_font_size = None;
+            if let Some(order) = custom_order {
+                config.outline.order = normalize_order_list(order);
+            }
+            let serialized = toml::to_string(&config)?;
+            atomic_write_bytes(&toml_path, serialized.as_bytes()).await
+        } else {
+            tokio::fs::create_dir_all(project.join(".novelist")).await?;
+            write_folder_view_locked(&project, sort_mode, show_hidden_files, custom_order).await
+        }
+    })
+    .await
+    .map_err(|error| AppError::Custom(format!("Settings transaction failed: {error}")))??;
+
+    let _ = seed_missing_project_file_meta(&project_for_seed).await;
+    Ok(())
 }
 
 #[cfg(test)]

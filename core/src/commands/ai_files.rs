@@ -665,6 +665,42 @@ pub async fn write_ai_session(
     atomic_write_bytes_confined(&storage, &name, body_json.as_bytes()).await
 }
 
+/// Remove one saved AI session. Deleting a session that is already gone is
+/// not an error, so a close that races another device's sync stays quiet.
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_ai_session(
+    project_dir: String,
+    kind: AiSessionKind,
+    id: String,
+) -> Result<(), AppError> {
+    let name = session_file_name(kind, &id)?;
+    let Some(storage) = open_sessions_dir(&project_dir, false)? else {
+        return Ok(());
+    };
+    tokio::task::spawn_blocking(move || {
+        // Never follow a planted symlink; only plain session files are removed.
+        match storage.dir.symlink_metadata(&name) {
+            Ok(metadata) if !metadata.is_file() => {
+                return Err(AppError::PathNotAllowed(format!(
+                    "AI session is not a regular file: {}",
+                    storage.absolute.join(&name).display()
+                )))
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(AppError::Io(error)),
+        }
+        match storage.dir.remove_file(&name) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(AppError::Io(error)),
+        }
+    })
+    .await
+    .map_err(|error| AppError::Custom(format!("AI session delete failed: {error}")))?
+}
+
 fn read_asset_file(path: &Path, root: &Path, kind: &str) -> Option<AiPromptAsset> {
     if !path.is_file() || path.file_name()?.to_str()?.starts_with('.') {
         return None;
@@ -1115,6 +1151,61 @@ mod tests {
             .file_name()
             .to_string_lossy()
             .contains("novelist-tmp")));
+    }
+
+    #[tokio::test]
+    async fn delete_session_removes_file_and_tolerates_missing() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().to_string_lossy().to_string();
+        // No sessions directory yet: deleting is a quiet no-op.
+        delete_ai_session(root.clone(), AiSessionKind::Talk, "gone".into())
+            .await
+            .unwrap();
+        for id in ["keep", "drop"] {
+            write_ai_session(root.clone(), AiSessionKind::Talk, id.into(), "{}".into())
+                .await
+                .unwrap();
+        }
+        delete_ai_session(root.clone(), AiSessionKind::Talk, "drop".into())
+            .await
+            .unwrap();
+        delete_ai_session(root.clone(), AiSessionKind::Talk, "drop".into())
+            .await
+            .unwrap();
+        let ids: Vec<_> = list_ai_sessions(root.clone(), AiSessionKind::Talk)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|file| file.id)
+            .collect();
+        assert_eq!(ids, vec!["keep".to_string()]);
+        let err = delete_ai_session(root, AiSessionKind::Talk, "../x".into())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("illegal"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn delete_session_refuses_symlinked_session_file() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().to_string_lossy().to_string();
+        write_ai_session(
+            root.clone(),
+            AiSessionKind::Talk,
+            "real".into(),
+            "{}".into(),
+        )
+        .await
+        .unwrap();
+        let sessions = dir.path().join(".novelist/ai/sessions");
+        let outside = dir.path().join("outside.json");
+        fs::write(&outside, "{}").unwrap();
+        std::os::unix::fs::symlink(&outside, sessions.join("talk-link.json")).unwrap();
+        delete_ai_session(root, AiSessionKind::Talk, "link".into())
+            .await
+            .unwrap_err();
+        assert!(outside.is_file());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

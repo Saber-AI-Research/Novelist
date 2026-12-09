@@ -9,6 +9,7 @@ import { invoke as __TAURI_INVOKE } from "@tauri-apps/api/core";
 export const commands = {
 	readFile: (path: string) => typedError<string, string>(__TAURI_INVOKE("read_file", { path })),
 	writeFile: (path: string, content: string) => typedError<null, string>(__TAURI_INVOKE("write_file", { path, content })),
+	writeFileIfUnchanged: (path: string, content: string, expectedContent: string) => typedError<boolean, string>(__TAURI_INVOKE("write_file_if_unchanged", { path, content, expectedContent })),
 	/**
 	 *  Returns the detected encoding for a file that was previously read via `read_file`.
 	 *  Returns `"UTF-8"` if the file is UTF-8 (or was never read).
@@ -99,6 +100,11 @@ export const commands = {
 	/**
 	 *  Return effective settings, merging global defaults with an optional
 	 *  project overlay. `dir_path = None` returns global-only (scratch mode).
+	 *
+	 *  Synced view fields (`sort_mode`, `show_hidden_files`, `custom_order`) come
+	 *  from `project.toml` when present or `.novelist/view.json` in folder mode;
+	 *  screen-ergonomic fields (`sidebar_font_size`, `wrap_file_names`) stay
+	 *  device-local (`~/.novelist/settings.json`).
 	 */
 	getEffectiveSettings: (dirPath: string | null) => typedError<EffectiveSettings, string>(__TAURI_INVOKE("get_effective_settings", { dirPath })),
 	/**
@@ -169,6 +175,13 @@ export const commands = {
 	max_count?: number | null,
 	min_interval_minutes?: number | null,
 } | null) => typedError<null, string>(__TAURI_INVOKE("write_project_settings", { dirPath, view, newFile, plugins, snapshot })),
+	/**
+	 *  Persist synced view preferences (`sort_mode`, `show_hidden_files`, and
+	 *  optional `custom_order`) for any open workspace: writes `project.toml` in
+	 *  project mode or `.novelist/view.json` in folder mode. Screen-local fields
+	 *  (`sidebar_font_size`, `wrap_file_names`) remain in global settings.
+	 */
+	writeDirectoryView: (dirPath: string, sortMode: string | null, showHiddenFiles: boolean | null, customOrder: string[] | null) => typedError<null, string>(__TAURI_INVOKE("write_directory_view", { dirPath, sortMode, showHiddenFiles, customOrder })),
 	/**
 	 *  Bind a window to its project folder: registers the folder as the window's
 	 *  image-read scope and, where the platform has OS file events, watches it.
@@ -287,6 +300,14 @@ export const commands = {
 	submitFileOpenBid: (bidId: number, windowLabel: string, canClaim: boolean, hasProject: boolean) => typedError<null, string>(__TAURI_INVOKE("submit_file_open_bid", { bidId, windowLabel, canClaim, hasProject })),
 	cliShimStatus: () => typedError<CliShimStatus, string>(__TAURI_INVOKE("cli_shim_status")),
 	installCliShim: () => typedError<CliShimStatus, string>(__TAURI_INVOKE("install_cli_shim")),
+	getAgentBridgeStatus: () => typedError<AgentBridgeStatus, string>(__TAURI_INVOKE("get_agent_bridge_status")),
+	setAgentBridgeEnabled: (enabled: boolean) => typedError<AgentBridgeStatus, string>(__TAURI_INVOKE("set_agent_bridge_enabled", { enabled })),
+	disconnectAgentBridgeClients: () => typedError<AgentBridgeStatus, string>(__TAURI_INVOKE("disconnect_agent_bridge_clients")),
+	/**
+	 *  A window's answer to an `agent-bridge-request`. `payload` is JSON text:
+	 *  the result when `ok`, otherwise `{code, message}`.
+	 */
+	agentBridgeRespond: (requestId: number, ok: boolean, payload: string) => typedError<null, string>(__TAURI_INVOKE("agent_bridge_respond", { requestId, ok, payload })),
 	/**
 	 *  Read a Markdown image through a project/document capability. `reference`
 	 *  remains relative to `base_dir`; both are confined under `allowed_root`.
@@ -442,6 +463,11 @@ export const commands = {
 	listAiSessions: (projectDir: string, kind: AiSessionKind) => typedError<AiSessionFile[], string>(__TAURI_INVOKE("list_ai_sessions", { projectDir, kind })),
 	readAiSession: (projectDir: string, kind: AiSessionKind, id: string) => typedError<string | null, string>(__TAURI_INVOKE("read_ai_session", { projectDir, kind, id })),
 	writeAiSession: (projectDir: string, kind: AiSessionKind, id: string, bodyJson: string) => typedError<null, string>(__TAURI_INVOKE("write_ai_session", { projectDir, kind, id, bodyJson })),
+	/**
+	 *  Remove one saved AI session. Deleting a session that is already gone is
+	 *  not an error, so a close that races another device's sync stays quiet.
+	 */
+	deleteAiSession: (projectDir: string, kind: AiSessionKind, id: string) => typedError<null, string>(__TAURI_INVOKE("delete_ai_session", { projectDir, kind, id })),
 	listAiPromptAssets: (projectDir: string) => typedError<AiPromptAssets, string>(__TAURI_INVOKE("list_ai_prompt_assets", { projectDir })),
 	writeAiMemory: (projectDir: string, body: string) => typedError<null, string>(__TAURI_INVOKE("write_ai_memory", { projectDir, body })),
 	saveAiChat: (projectDir: string, filename: string, body: string) => typedError<string, string>(__TAURI_INVOKE("save_ai_chat", { projectDir, filename, body })),
@@ -473,6 +499,14 @@ export const commands = {
 	getLibraryPath: () => typedError<string, string>(__TAURI_INVOKE("get_library_path")),
 	/**  Library projects, most recently changed first. */
 	listLibraryProjects: () => typedError<LibraryProject[], string>(__TAURI_INVOKE("list_library_projects")),
+	getProjectsFolder: () => typedError<string | null, string>(__TAURI_INVOKE("get_projects_folder")),
+	/**
+	 *  Remember (`Some`) or forget (`None`) the projects folder in the global
+	 *  settings. Returns the stored value.
+	 */
+	setProjectsFolder: (path: string | null) => typedError<string | null, string>(__TAURI_INVOKE("set_projects_folder", { path })),
+	/**  Direct subfolders of `parent` (one level, bounded; see the service). */
+	listFolderProjects: (parent: string) => typedError<FolderProjectList, string>(__TAURI_INVOKE("list_folder_projects", { parent })),
 	/**
 	 *  Copy picker bytes (base64, at most 64 MiB decoded) into a fresh,
 	 *  cache-confined staging folder. Returns the staged path for
@@ -502,6 +536,16 @@ export const commands = {
 	exportLibraryDocument: (filePath: string, format: string) => typedError<string, string>(__TAURI_INVOKE("export_library_document", { filePath, format })),
 	getSyncConfig: (projectDir: string) => typedError<SyncConfigMasked, string>(__TAURI_INVOKE("get_sync_config", { projectDir })),
 	saveSyncConfig: (projectDir: string, config: SyncConfig) => typedError<null, string>(__TAURI_INVOKE("save_sync_config", { projectDir, config })),
+	/**
+	 *  Return the unmasked project sync configuration only after an explicit user export.
+	 *  The frontend immediately packages it into the user-visible clipboard payload.
+	 */
+	exportSyncConfig: (projectDir: string) => typedError<SyncConfig, string>(__TAURI_INVOKE("export_sync_config", { projectDir })),
+	/**
+	 *  Import a user-provided sync configuration through the same URL and platform checks
+	 *  used by the ordinary settings form. Mobile still rejects inline passwords.
+	 */
+	importSyncConfig: (projectDir: string, config: SyncConfig) => typedError<null, string>(__TAURI_INVOKE("import_sync_config", { projectDir, config })),
 	syncNow: (projectDir: string) => typedError<SyncStatus, string>(__TAURI_INVOKE("sync_now", { projectDir })),
 	testSyncConnection: (projectDir: string, webdavUrl: string, username: string, password: string, remoteDirectory: string | null) => typedError<boolean, string>(__TAURI_INVOKE("test_sync_connection", { projectDir, webdavUrl, username, password, remoteDirectory })),
 	/**
@@ -521,7 +565,12 @@ export const commands = {
 	connectCloudAccount: (endpoint: string, username: string, password: string, remoteDirectory: string | null) => typedError<CloudAccountSummary, string>(__TAURI_INVOKE("connect_cloud_account", { endpoint, username, password, remoteDirectory })),
 	/**  Forgets the account on this device; no local or remote file is deleted. */
 	disconnectCloudAccount: () => typedError<CloudDisconnect, string>(__TAURI_INVOKE("disconnect_cloud_account")),
-	listCloudProjects: () => typedError<CloudProjectList, string>(__TAURI_INVOKE("list_cloud_projects")),
+	/**
+	 *  One page of remote projects (`offset` defaults to 0). Local copies and
+	 *  local-only projects are looked up in the mobile library, or on desktop in
+	 *  the remembered projects folder (Welcome screen), when there is one.
+	 */
+	listCloudProjects: (offset: number | null) => typedError<CloudProjectList, string>(__TAURI_INVOKE("list_cloud_projects", { offset })),
 	/**
 	 *  Mobile downloads into the project library (`parent_dir` must be `null`);
 	 *  desktop has no library and needs a destination folder chosen by the user.
@@ -534,6 +583,28 @@ export const commands = {
 };
 
 /* Types */
+/**  `agent-bridge-request` event payload, sent to one window. */
+export type AgentBridgeRequest = {
+	request_id: number,
+	target_label: string,
+	method: string,
+	/**  JSON text of the method's parameters. */
+	params: string,
+};
+
+export type AgentBridgeStatus = {
+	/**  This build can host the bridge (desktop with the `mcp` feature). */
+	available: boolean,
+	/**  The author's saved choice; off by default. */
+	enabled: boolean,
+	/**  The local endpoint is up. */
+	listening: boolean,
+	/**  Names of the authenticated agents connected now. */
+	clients: string[],
+	/**  Why the endpoint could not start, if it failed. */
+	error: string | null,
+};
+
 export type AiFetchRequest = {
 	/**
 	 *  Full URL. Must be https:// (http:// allowed only for localhost for
@@ -731,6 +802,12 @@ export type CloudProject = {
 	name: string | null,
 	/**  An existing copy of this project on this device. */
 	local_project_dir: string | null,
+	/**
+	 *  Unix epoch milliseconds of the newest change known for this project:
+	 *  the remote folder's `getlastmodified` (when the server reports one)
+	 *  and the local copy's folder time.
+	 */
+	modified_at: number | null,
 };
 
 export type CloudProjectBinding = {
@@ -747,10 +824,27 @@ export type CloudProjectBinding = {
 
 export type CloudProjectList = {
 	projects: CloudProject[],
-	/**  More projects exist than one listing describes. */
+	/**
+	 *  More projects exist than one listing describes; request the next
+	 *  page with `offset + projects.len() + skipped`.
+	 */
 	truncated: boolean,
 	/**  Project folders without a valid identity card; never downloadable. */
 	skipped: number,
+	/**  Remote project folders in the whole listing, across all pages. */
+	total: number,
+	/**  Index (in the whole listing) of the first project this page describes. */
+	offset: number,
+	/**
+	 *  Local folder searched for copies and local-only projects: the mobile
+	 *  library, or the desktop projects folder when one is remembered.
+	 */
+	local_parent: string | null,
+	/**
+	 *  Projects in `local_parent` without a remote counterpart in this
+	 *  account. Only the first page (`offset == 0`) carries them.
+	 */
+	local_projects: LocalSyncProject[],
 };
 
 /**  How to settle a file reported in `SyncStatus.conflicts`. */
@@ -840,6 +934,8 @@ export type EffectiveSettings = {
 	snapshot: ResolvedSnapshot,
 	/**  True when a project is open — lets the UI show project-vs-global affordances. */
 	is_project_scoped: boolean,
+	/**  Synced per-project custom file/folder order (project-relative paths). */
+	custom_order?: string[],
 };
 
 export type ExportProjectResult = ExportProjectResult_Serialize | ExportProjectResult_Deserialize;
@@ -873,6 +969,31 @@ export type FileEntry = {
 	 *  platforms or filesystems that don't expose it (e.g. older ext4).
 	 */
 	ctime: number | null,
+};
+
+export type FolderProject = {
+	path: string,
+	/**  `[project].name` from `.novelist/project.toml`, else the folder name. */
+	name: string,
+	folder_name: string,
+	/**
+	 *  The folder holds a `.novelist/` directory, the marker every Novelist
+	 *  project gets on first open. Plain folders can still be opened.
+	 */
+	is_project: boolean,
+	/**
+	 *  Unix epoch milliseconds: the newest of the folder and its direct
+	 *  children. Atomic saves rename into the containing folder, so a chapter
+	 *  saved inside `第一卷/` moves that child folder's time.
+	 */
+	modified_at: number | null,
+};
+
+export type FolderProjectList = {
+	parent: string,
+	projects: FolderProject[],
+	/**  The parent held more than [`MAX_FOLDER_ENTRIES`] entries. */
+	truncated: boolean,
 };
 
 /**
@@ -940,6 +1061,11 @@ export type GlobalSettings_Deserialize = {
 	 *  without it installed are pointed at https://pandoc.org/installing.html.
 	 */
 	pandoc_path?: string | null,
+	/**
+	 *  Parent folder browsed on the Welcome screen ("projects folder", e.g.
+	 *  `~/Documents/Writing`). Absolute path; `None` until the user picks one.
+	 */
+	projects_folder?: string | null,
 };
 
 /**  Shape written to `~/.novelist/settings.json`. */
@@ -969,6 +1095,11 @@ export type GlobalSettings_Serialize = {
 	 *  without it installed are pointed at https://pandoc.org/installing.html.
 	 */
 	pandoc_path?: string | null,
+	/**
+	 *  Parent folder browsed on the Welcome screen ("projects folder", e.g.
+	 *  `~/Documents/Writing`). Absolute path; `None` until the user picks one.
+	 */
+	projects_folder?: string | null,
 };
 
 export type HostConfig = HostConfig_Serialize | HostConfig_Deserialize;
@@ -1063,6 +1194,19 @@ export type LiteraryStudyOverview = {
 	resumeChapterPath: string | null,
 	chapters: LiteraryChapterSummary[],
 	importOptions: LiteraryImportOptions,
+};
+
+/**  A project folder on this device that no listed remote project describes. */
+export type LocalSyncProject = {
+	path: string,
+	name: string,
+	modified_at: number | null,
+	/**
+	 *  Linked to the connected account but not on the server yet (it has
+	 *  never finished a sync). `false`: the project does not sync with this
+	 *  account at all; nothing links it automatically.
+	 */
+	linked: boolean,
 };
 
 export type ManagedNameStateV1 = {
@@ -1392,6 +1536,8 @@ export type PlatformCapabilities = {
 	/**  The updater plugin is registered (desktop, not portable). */
 	self_update: boolean,
 	cli_shim: boolean,
+	/**  The live bridge for `novelist mcp` agents can run (desktop, `mcp` feature). */
+	agent_bridge: boolean,
 	/**
 	 *  OS file-system events. Without it, `poll_external_changes` is the only
 	 *  external-change detector; open-file tracking works everywhere.

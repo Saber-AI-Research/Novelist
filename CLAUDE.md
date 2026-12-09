@@ -60,6 +60,10 @@ integrations in the binary, and no HTTP API calls beyond opt-in sync:
 WebDAV project sync and the optional Novelist account service
 (`core/src/services/account.rs`, settings sync). Both stay off until
 the user configures them; don't add other network clients to the kernel.
+The stdio MCP server (`novelist mcp`, `core/src/mcp/`) lets the user's own
+agents operate on projects; it hosts no model and opens no port, so it does
+not count as a model integration or network client. Keep it that way — see
+[docs/design-docs/mcp-agent-interface.md](docs/design-docs/mcp-agent-interface.md).
 
 ## Module Layout (post 2026-04-20 refactor)
 
@@ -88,6 +92,7 @@ touching the relevant code:
 | File lifecycle (watcher, self-write suppression, rename broadcast, recent projects) | [file-lifecycle.md](docs/design-docs/file-lifecycle.md) |
 | Testing (three-tier strategy, `data-testid`, `__test_api__`, mock IPC) | [testing.md](docs/design-docs/testing.md) |
 | Startup instrumentation | [startup-instrumentation.md](docs/design-docs/startup-instrumentation.md) |
+| MCP server for external agents (`novelist mcp`, scope, journal, undo) | [mcp-agent-interface.md](docs/design-docs/mcp-agent-interface.md) |
 | Feature boundaries (core editor / core product / infrastructure / diagnostics) | [feature-boundaries.md](docs/design-docs/feature-boundaries.md) |
 | Testing precision & describe-tag convention | [testing-precision.md](docs/design-docs/testing-precision.md) |
 | Coverage policy & waiver registry | [COVERAGE.md](tests/COVERAGE.md) |

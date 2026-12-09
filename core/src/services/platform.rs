@@ -64,6 +64,8 @@ pub struct PlatformCapabilities {
     /// The updater plugin is registered (desktop, not portable).
     pub self_update: bool,
     pub cli_shim: bool,
+    /// The live bridge for `novelist mcp` agents can run (desktop, `mcp` feature).
+    pub agent_bridge: bool,
     /// OS file-system events. Without it, `poll_external_changes` is the only
     /// external-change detector; open-file tracking works everywhere.
     pub file_watcher: bool,
@@ -88,6 +90,7 @@ impl PlatformCapabilities {
             // Portable builds never register the updater plugin (lib.rs).
             self_update: desktop && !portable,
             cli_shim: desktop,
+            agent_bridge: desktop && cfg!(feature = "mcp"),
             file_watcher: desktop,
             plugin_install: os.plugin_install(),
             export_formats: if desktop {

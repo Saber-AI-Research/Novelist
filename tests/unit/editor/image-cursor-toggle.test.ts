@@ -25,42 +25,31 @@ function stateFrom(doc: string, selection?: { anchor: number; head?: number }): 
 }
 
 describe('[precision] computeCursorImageLine', () => {
-  it('returns null for an empty document', () => {
-    const state = stateFrom('');
-    expect(computeCursorImageLine(state)).toBe(null);
+  it('returns null when the cursor is not on an image line', () => {
+    const offImageDoc = 'lead\n![alt](a.png)\ntrail';
+    const cases: Array<[string, EditorState]> = [
+      ['empty document', stateFrom('')],
+      ['plain-text line', stateFrom('just prose\n\n![alt](a.png)', { anchor: 2 })],
+      ['cursor moved off the image line', stateFrom(offImageDoc, { anchor: offImageDoc.indexOf('trail') + 1 })],
+    ];
+    for (const [label, state] of cases) {
+      expect.soft(computeCursorImageLine(state), label).toBe(null);
+    }
   });
 
-  it('returns null when cursor sits on a plain-text line', () => {
-    const state = stateFrom('just prose\n\n![alt](a.png)', { anchor: 2 });
-    expect(computeCursorImageLine(state)).toBe(null);
-  });
-
-  it('returns the line number when cursor sits on a line containing an Image node', () => {
-    const doc = 'lead\n![alt](a.png)\ntrail';
-    const imgLineStart = doc.indexOf('![');
-    const state = stateFrom(doc, { anchor: imgLineStart + 3 }); // inside the alt text
-    expect(computeCursorImageLine(state)).toBe(2);
-  });
-
-  it('returns null when cursor moves off the image line', () => {
-    const doc = 'lead\n![alt](a.png)\ntrail';
-    const trailIdx = doc.indexOf('trail');
-    const state = stateFrom(doc, { anchor: trailIdx + 1 });
-    expect(computeCursorImageLine(state)).toBe(null);
-  });
-
-  it('identifies the correct image line when multiple images are present', () => {
-    const doc = '![a](a.png)\nmiddle\n![b](b.png)';
-    const secondImgStart = doc.lastIndexOf('![');
-    const state = stateFrom(doc, { anchor: secondImgStart });
-    expect(computeCursorImageLine(state)).toBe(3);
-  });
-
-  it('detects inline images embedded in prose', () => {
-    const doc = 'a sentence ![alt](broken.png) continues';
-    const state = stateFrom(doc, { anchor: 0 });
-    // Whole sentence + inline image lives on line 1
-    expect(computeCursorImageLine(state)).toBe(1);
+  it('returns the line number of the image line under the cursor', () => {
+    const singleDoc = 'lead\n![alt](a.png)\ntrail';
+    const multiDoc = '![a](a.png)\nmiddle\n![b](b.png)';
+    const cases: Array<[string, EditorState, number]> = [
+      // cursor inside the alt text of a line containing an Image node
+      ['image line', stateFrom(singleDoc, { anchor: singleDoc.indexOf('![') + 3 }), 2],
+      ['second of multiple images', stateFrom(multiDoc, { anchor: multiDoc.lastIndexOf('![') }), 3],
+      // whole sentence + inline image lives on line 1
+      ['inline image embedded in prose', stateFrom('a sentence ![alt](broken.png) continues', { anchor: 0 }), 1],
+    ];
+    for (const [label, state, line] of cases) {
+      expect.soft(computeCursorImageLine(state), label).toBe(line);
+    }
   });
 });
 
@@ -72,10 +61,14 @@ describe('[precision] cursorImageLineField', () => {
     expect(state.field(cursorImageLineField)).toBe(null);
   });
 
-  it('updates to the image line number after a keyboard-style selection change', () => {
-    const state = stateFrom('![alt](a.png)\nbody');
-    const tr = state.update({ selection: { anchor: 3 } });
-    expect(tr.state.field(cursorImageLineField)).toBe(1);
+  it('updates to the image line number after a non-pointer selection change', () => {
+    // keyboard-style selection (no userEvent) and an explicit non-pointer
+    // 'select' userEvent both move the field onto the image line.
+    for (const userEvent of [undefined, 'select']) {
+      const state = stateFrom('![alt](a.png)\nbody');
+      const tr = state.update({ selection: { anchor: 3 }, userEvent });
+      expect.soft(tr.state.field(cursorImageLineField), `userEvent=${userEvent}`).toBe(1);
+    }
   });
 
   it('returns to null when the selection leaves the image line', () => {
@@ -98,15 +91,6 @@ describe('[precision] cursorImageLineField', () => {
       userEvent: 'select.pointer',
     });
     expect(tr.state.field(cursorImageLineField)).toBe(null);
-  });
-
-  it('still updates when a non-pointer userEvent moves selection onto an image line', () => {
-    const state = stateFrom('![alt](a.png)\nbody');
-    const tr = state.update({
-      selection: { anchor: 3 },
-      userEvent: 'select',
-    });
-    expect(tr.state.field(cursorImageLineField)).toBe(1);
   });
 
   it('recomputes after a doc-change transaction (e.g. typing inserts an image)', () => {

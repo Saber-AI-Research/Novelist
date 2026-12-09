@@ -77,6 +77,107 @@ test.describe('AI Talk panel', () => {
     const assistant = app.getByTestId('ai-talk-msg-assistant');
     await expect(assistant).toContainText('Hello world!');
   });
+
+  test('keyless localhost Ollama profile sends on Enter, preserves Shift+Enter newlines, and skips Authorization', async ({ app, mockState }) => {
+    await app.evaluate(() => {
+      localStorage.setItem(
+        'novelist:ai-talk:settings:v1',
+        JSON.stringify({
+          activeProfileId: 'ollama',
+          profiles: [
+            { id: 'ollama', label: 'Ollama (local)', baseUrl: 'http://localhost:11434/v1', apiKey: '', model: 'llama3.2', temperature: 0.7 },
+          ],
+          baseUrl: 'http://localhost:11434/v1',
+          apiKey: '',
+          model: 'llama3.2',
+          temperature: 0.7,
+          systemPrompt: '',
+          includeCurrentFile: false,
+          includeSelection: false,
+        }),
+      );
+    });
+    await app.reload();
+    await app.waitForSelector('#app > *');
+    await enterProject(app);
+
+    await app.getByTestId('panel-toggle-ai-talk').click();
+    await expect(app.getByTestId('ai-talk-onboarding')).toHaveCount(0);
+
+    const input = app.getByTestId('ai-talk-input');
+    await input.click();
+    await input.type('第一行');
+    await input.press('Shift+Enter');
+    await input.type('第二行');
+    await expect(input).toHaveValue('第一行\n第二行');
+
+    await input.press('Enter');
+    await expect.poll(async () => (await mockState.getInvokeCalls())
+      .filter((call) => call.command === 'ai_fetch_stream_start_ready').length).toBe(1);
+
+    const startCall = (await mockState.getInvokeCalls()).find((call) => call.command === 'ai_fetch_stream_start_ready');
+    expect((startCall?.args?.req as { headers?: Array<[string, string]> })?.headers).toEqual([
+      ['Content-Type', 'application/json'],
+    ]);
+
+    await app.evaluate(() => {
+      const mock = (window as any).__TAURI_MOCK_STATE__;
+      mock.emitAiChunk('mock-stream-1', '本地模型回复');
+      mock.emitAiDone('mock-stream-1');
+    });
+    await expect(app.getByTestId('ai-talk-msg-assistant')).toContainText('本地模型回复');
+  });
+
+  test('clearing a non-empty chat offers an Undo action that restores the transcript', async ({ app }) => {
+    await app.evaluate(() => {
+      localStorage.setItem(
+        'novelist:ai-talk:settings:v1',
+        JSON.stringify({
+          baseUrl: 'http://localhost:11434/v1',
+          apiKey: '',
+          model: 'llama3.2',
+          temperature: 0.7,
+          systemPrompt: '',
+          includeCurrentFile: false,
+          includeSelection: false,
+        }),
+      );
+    });
+    await app.reload();
+    await app.waitForSelector('#app > *');
+    await enterProject(app);
+
+    await app.getByTestId('panel-toggle-ai-talk').click();
+    await app.getByTestId('ai-talk-input').fill('记住这句话');
+    await app.getByTestId('ai-talk-send').click();
+    await app.evaluate(() => {
+      const mock = (window as any).__TAURI_MOCK_STATE__;
+      mock.emitAiChunk('mock-stream-1', '已记住。');
+      mock.emitAiDone('mock-stream-1');
+    });
+    await expect(app.getByTestId('ai-talk-msg-assistant')).toContainText('已记住。');
+
+    await app.getByTestId('ai-talk-clear').click();
+    await expect(app.getByTestId('ai-talk-msg-user')).toHaveCount(0);
+    await expect(app.getByTestId('ai-talk-undo')).toBeVisible();
+
+    await app.getByTestId('ai-talk-undo').click();
+    await expect(app.getByTestId('ai-talk-msg-user')).toContainText('记住这句话');
+    await expect(app.getByTestId('ai-talk-msg-assistant')).toContainText('已记住。');
+  });
+
+  test('Cmd+Shift+L and rail toggles enforce right-panel mutual exclusivity', async ({ app }) => {
+    await clearAiTalkStorage(app);
+    await enterProject(app);
+
+    await app.getByTestId('toggle-template').click();
+    await expect(app.getByTestId('toggle-template')).toHaveAttribute('aria-pressed', 'true');
+
+    await app.keyboard.press('Meta+Shift+L');
+    await expect(app.getByTestId('ai-talk-panel')).toBeVisible();
+    await expect(app.getByTestId('toggle-template')).toHaveAttribute('aria-pressed', 'false');
+    await expect(app.getByTestId('panel-toggle-ai-talk')).toHaveAttribute('aria-pressed', 'true');
+  });
 });
 
 test.describe('AI Talk — sessions', () => {
@@ -121,6 +222,37 @@ test.describe('AI Talk — sessions', () => {
     await last.hover();
     await last.locator('[data-testid^="ai-talk-session-close-"]').click();
     await expect(tabs).toHaveCount(1);
+  });
+
+  test('× removes the saved chat so it does not return on reload', async ({ app }) => {
+    await clearAiTalkStorage(app);
+    await enterProject(app);
+    await app.getByTestId('panel-toggle-ai-talk').click();
+    await app.getByTestId('ai-talk-session-new').click();
+    const tabs = app.locator('[data-testid^="ai-talk-session-tab-"]');
+    await expect(tabs).toHaveCount(2);
+    const saved = () => app.evaluate(() => (window as any).__TAURI_MOCK_STATE__.residue.aiSessionCount);
+    await expect.poll(saved).toBe(2);
+
+    const firstTab = tabs.first();
+    await firstTab.hover();
+    await firstTab.locator('[data-testid^="ai-talk-session-close-"]').click();
+    await expect(tabs).toHaveCount(1);
+    await expect.poll(saved).toBe(1);
+    const calls = await app.evaluate(() => (window as any).__TAURI_MOCK_STATE__.invokeCalls
+      .filter((call: { command: string }) => call.command === 'delete_ai_session').length);
+    expect(calls).toBe(1);
+  });
+
+  test('auto-close is off by default and can be changed', async ({ app }) => {
+    await clearAiTalkStorage(app);
+    await enterProject(app);
+    await app.getByTestId('panel-toggle-ai-talk').click();
+    await app.getByRole('button', { name: /settings|设置/i }).first().click();
+    const select = app.getByTestId('ai-talk-auto-close');
+    await expect(select).toHaveValue('never');
+    await select.selectOption('3d');
+    expect(await app.evaluate(() => localStorage.getItem('novelist:ai-talk:auto-close:v1'))).toBe('3d');
   });
 
   test('preset picker lists built-in presets', async ({ app }) => {

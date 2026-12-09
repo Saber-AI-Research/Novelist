@@ -12,9 +12,29 @@ export function markdownToHtml(md: string): string {
   const lines = md.split('\n');
   const htmlLines: string[] = [];
   let inList: 'ul' | 'ol' | null = null;
+  let quoteLines: string[] = [];
+
+  const flushQuote = () => {
+    if (quoteLines.length === 0) return;
+    htmlLines.push(`<blockquote>${quoteLines.join('<br>')}</blockquote>`);
+    quoteLines = [];
+  };
 
   for (let i = 0; i < lines.length; i++) {
     let line = lines[i];
+
+    // Blockquote (supports CJK without trailing space, empty `>` lines, and nesting)
+    if (/^ {0,3}>/.test(line)) {
+      if (inList) {
+        htmlLines.push(inList === 'ul' ? '</ul>' : '</ol>');
+        inList = null;
+      }
+      const quoteContent = line.replace(/^(?: {0,3}>[ \t]?)+/, '');
+      quoteLines.push(convertInline(quoteContent));
+      continue;
+    }
+
+    flushQuote();
 
     // Close list if current line is not a list item
     const isUnordered = /^(\s*[-*+])\s/.test(line);
@@ -29,12 +49,6 @@ export function markdownToHtml(md: string): string {
     if (headingMatch) {
       const level = headingMatch[1].length;
       htmlLines.push(`<h${level}>${convertInline(headingMatch[2])}</h${level}>`);
-      continue;
-    }
-
-    // Blockquote
-    if (line.startsWith('> ')) {
-      htmlLines.push(`<blockquote>${convertInline(line.slice(2))}</blockquote>`);
       continue;
     }
 
@@ -71,6 +85,8 @@ export function markdownToHtml(md: string): string {
     // Normal paragraph
     htmlLines.push(`<p>${convertInline(line)}</p>`);
   }
+
+  flushQuote();
 
   // Close any open list
   if (inList) {
@@ -124,10 +140,10 @@ function convertInline(text: string): string {
 /** Strip markdown syntax to produce plain text. */
 export function markdownToPlainText(md: string): string {
   let text = md;
+  // Remove blockquote markers (including nested) before heading/list markers
+  text = text.replace(/^(?: {0,3}>[ \t]?)+/gm, '');
   // Remove heading markers
   text = text.replace(/^#{1,6}\s+/gm, '');
-  // Remove blockquote markers
-  text = text.replace(/^>\s?/gm, '');
   // Remove bold+italic (***text***)
   text = text.replace(/\*\*\*(.+?)\*\*\*/g, '$1');
   // Remove bold (**text** or __text__)

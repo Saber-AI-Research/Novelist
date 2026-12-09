@@ -8,6 +8,7 @@
    */
   import { flushSync } from 'svelte';
   import Pencil from '@lucide/svelte/icons/pencil';
+  import { t } from '$lib/i18n';
 
   type Item = { id: string; title: string };
 
@@ -24,6 +25,8 @@
     newLabel?: string;
     /** Label for the touch rename button. */
     renameLabel?: string;
+    /** Label for the delete session button. */
+    deleteLabel?: string;
   };
 
   let {
@@ -34,6 +37,7 @@
     onDelete,
     onRename,
     testidPrefix = 'session',
+    deleteLabel = 'Delete session',
     newLabel = 'New session',
     renameLabel = 'Rename',
   }: Props = $props();
@@ -90,20 +94,21 @@
             }}
           />
         {:else}
+          {@const displayTitle = item.title === 'New chat' ? t('aiTalk.newChat') : item.title}
           <!-- svelte-ignore a11y_no_static_element_interactions -->
           <button
             type="button"
             class="title"
-            title={item.title}
+            title={displayTitle}
             onclick={() => onSelect(item.id)}
             ondblclick={() => beginRename(item)}
-          >{item.title}</button>
+          >{displayTitle}</button>
           {#if item.id === activeId}
             <button
               type="button"
               class="rename"
               title={renameLabel}
-              aria-label="{renameLabel} {item.title}"
+              aria-label="{renameLabel} {displayTitle}"
               data-testid="{testidPrefix}-edit-{item.id}"
               onclick={(e) => {
                 e.stopPropagation();
@@ -115,8 +120,8 @@
         <button
           type="button"
           class="close"
-          title="Delete session"
-          aria-label="Delete session {item.title}"
+          title={deleteLabel}
+          aria-label="{deleteLabel} {item.title === 'New chat' ? t('aiTalk.newChat') : item.title}"
           data-testid="{testidPrefix}-close-{item.id}"
           onclick={(e) => {
             e.stopPropagation();

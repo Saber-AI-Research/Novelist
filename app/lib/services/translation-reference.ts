@@ -1,7 +1,6 @@
-import { commands } from '$lib/ipc/commands';
 import { aiTalkSettings } from '$lib/components/ai-talk/settings.svelte';
-import { aiStream } from '$lib/components/ai-talk/host';
-import { buildChatRequest, parseChatChunk, type ChatMessage } from '$lib/components/ai-talk/openai';
+import { aiStream, startAiStream, cancelAiStream } from '$lib/components/ai-talk/host';
+import { buildChatRequest, parseChatChunk, requiresApiKey, type ChatMessage } from '$lib/components/ai-talk/openai';
 import { bookTranslationSettings } from '$lib/stores/book-translation-settings.svelte';
 import { t } from '$lib/i18n';
 
@@ -54,13 +53,12 @@ async function startStream(
   signal: AbortSignal | undefined,
 ): Promise<string> {
   if (signal?.aborted) throw abortError();
-  const result = await commands.aiFetchStreamStart(request);
-  if (result.status === 'error') throw new Error(result.error);
+  const streamId = await startAiStream(request);
   if (signal?.aborted) {
-    await commands.aiFetchStreamCancel(result.data).catch(() => undefined);
+    await cancelAiStream(streamId).catch(() => undefined);
     throw abortError();
   }
-  return result.data;
+  return streamId;
 }
 
 const MAX_ERROR_DETAIL_LENGTH = 300;
@@ -93,9 +91,9 @@ async function collectStream(
   errorPrefix: string,
   signal: AbortSignal | undefined,
 ): Promise<string> {
-  const events = aiStream(streamId);
+  const events = aiStream(streamId, signal);
   const cancel = () => {
-    void commands.aiFetchStreamCancel(streamId).catch(() => undefined);
+    void cancelAiStream(streamId).catch(() => undefined);
   };
   // Executor form (not Promise.withResolvers) keeps older Linux WebKitGTK working.
   let onAbort = () => {};
@@ -186,7 +184,7 @@ async function requestLlmTranslation(
   const settings = aiTalkSettings.value;
   const profile = settings.profiles.find((candidate) => candidate.id === settings.activeProfileId);
   if (!profile) throw new Error('AI Talk has no active provider profile.');
-  if (!profile.baseUrl.trim() || !profile.apiKey.trim() || !profile.model.trim()) {
+  if (!profile.baseUrl.trim() || (requiresApiKey(profile.baseUrl) && !profile.apiKey.trim()) || !profile.model.trim()) {
     throw new Error('AI Talk active profile is missing a base URL, API key, or model.');
   }
 

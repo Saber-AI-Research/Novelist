@@ -58,7 +58,7 @@ export const BUILTIN_PRESETS: PromptPreset[] = [
     name: 'Editor',
     icon: IconDocument,
     systemPrompt:
-      'You are a rigorous line editor. Given prose, suggest edits for clarity, rhythm, word choice, and continuity. Return a numbered list of concrete changes with the original→suggested text shown side by side. Do not rewrite wholesale.',
+      'You are a rigorous line editor. Given prose, edit for clarity, rhythm, word choice, and continuity. Propose concrete passage replacements rather than rewriting wholesale.',
     temperature: 0.3,
     builtin: true,
   },

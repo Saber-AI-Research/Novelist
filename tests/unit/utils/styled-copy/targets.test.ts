@@ -58,7 +58,7 @@ function countOccurrences(value: string, search: string): number {
 }
 
 describe('[contract] WeChat and Zhihu styled-copy target adapters', () => {
-  it('defines exact default and explicit override golden cases', () => {
+  it('matches every default and explicit override HTML/plain/warning golden', () => {
     expect(Object.keys(TARGET_GOLDENS)).toEqual([
       'wechat-minimal',
       'wechat-magazine',
@@ -67,23 +67,23 @@ describe('[contract] WeChat and Zhihu styled-copy target adapters', () => {
       'wechat-minimal-anchors',
       'zhihu-end-references',
     ]);
-  });
 
-  it.each(Object.entries(TARGET_GOLDENS))('matches the %s HTML/plain/warning golden', (_, golden) => {
-    const result = renderStyledCopyTarget({
-      document: SUPPORTED_AST,
-      target: golden.target,
-      wechatTheme: golden.wechatTheme,
-      linkMode: golden.linkMode,
-      resolvedAssets: FINAL_ASSETS,
-    });
+    for (const [name, golden] of Object.entries(TARGET_GOLDENS)) {
+      const result = renderStyledCopyTarget({
+        document: SUPPORTED_AST,
+        target: golden.target,
+        wechatTheme: golden.wechatTheme,
+        linkMode: golden.linkMode,
+        resolvedAssets: FINAL_ASSETS,
+      });
 
-    expect(result).toEqual({
-      kind: 'ok',
-      html: golden.html,
-      plainText: golden.plainText,
-      warnings: golden.warnings,
-    });
+      expect.soft(result, name).toEqual({
+        kind: 'ok',
+        html: golden.html,
+        plainText: golden.plainText,
+        warnings: golden.warnings,
+      });
+    }
   });
 
   it('exposes WeChat references and Zhihu anchors as target defaults', () => {

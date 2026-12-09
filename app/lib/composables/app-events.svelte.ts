@@ -14,6 +14,9 @@ import { uiStore } from '$lib/stores/ui.svelte';
 import { platform } from '$lib/stores/platform.svelte';
 import { handleCliOpen, openProjectInThisWindow } from '$lib/services/cli-open';
 import { routeSingleFileOpen, wireFileRoutingBids } from '$lib/services/file-route';
+import { respondToAgentBridgeRequest } from '$lib/services/agent-bridge';
+import { agentBridgeStore } from '$lib/stores/agent-bridge.svelte';
+import type { AgentBridgeRequest } from '$lib/ipc/commands';
 import { pathBasename, pathDirname, pathStartsWithChild } from '$lib/utils/path';
 
 export type AppEventContext = {
@@ -27,7 +30,7 @@ export type AppEventContext = {
   onOpenProjectInThisWindow: (dirPath: string) => Promise<void> | void;
 };
 
-const TEXT_EXTENSIONS = ['.md', '.markdown', '.txt', '.canvas', '.kanban', '.json', '.jsonl', '.csv', '.novtrans'];
+const TEXT_EXTENSIONS = ['.md', '.markdown', '.txt', '.canvas', '.kanban', '.json', '.jsonl', '.csv', '.novtrans', '.litstudy'];
 const EXTERNAL_CHANGE_DEBOUNCE_MS = 1_050;
 
 type ExternalChangePayload =
@@ -106,6 +109,8 @@ export function wireAppEvents(ctx: AppEventContext): () => void {
   let unlistenRecentProjectsUpdated: (() => void) | null = null;
 
   let unlistenCliOpen: (() => void) | null = null;
+  let unlistenAgentBridge: (() => void) | null = null;
+  let unlistenAgentBridgeStatus: (() => void) | null = null;
   let disposed = false;
   const pendingExternalChanges = new Map<string, QueuedExternalChange>();
   const imeDeferredChanges = new Map<string, QueuedExternalChange>();
@@ -302,16 +307,24 @@ export function wireAppEvents(ctx: AppEventContext): () => void {
       }
 
       if (result?.status === 'ok') {
-        const conflictPaths = new Set<string>();
+        const dirtyPaths = new Set<string>();
         for (const { path, tab } of owners) {
           if (tab.isDirty) {
-            conflictPaths.add(path);
+            dirtyPaths.add(path);
           } else {
             recordNativeE2eEvent('reload', path);
             tabsStore.reloadContent(tab.id, result.data);
           }
         }
-        for (const path of conflictPaths) {
+        // Unsaved edits and the disk change (usually a sync from another
+        // device) are merged when they touch different lines; only
+        // overlapping edits ask the user to choose.
+        for (const path of dirtyPaths) {
+          if (await tabsStore.mergeDiskContent(path, result.data)) {
+            recordNativeE2eEvent('merge', path);
+            continue;
+          }
+          if (!isCurrentExternalChange(identity, generation)) return;
           recordNativeE2eEvent('conflict', path);
           ctx.onConflict(path);
         }
@@ -460,6 +473,11 @@ export function wireAppEvents(ctx: AppEventContext): () => void {
       polling = false;
     }
   }
+  const handleSyncCompleted = () => {
+    void pollExternalChangesNow();
+    if (projectStore.dirPath) projectStore.refreshLoadedFolders().catch(() => {});
+  };
+  window.addEventListener('novelist-sync-completed', handleSyncCompleted);
   const externalPollInterval = window.setInterval(() => { void pollExternalChangesNow(); }, 1_000);
 
   // Mobile has no file watcher and timers are frozen while backgrounded:
@@ -496,6 +514,19 @@ export function wireAppEvents(ctx: AppEventContext): () => void {
       await projectStore.refreshFolder(newParent);
     }
   }, fn => { unlistenFileRenamed = fn; });
+
+  // Agent live bridge (MCP phase 2): requests from `novelist mcp`, sent only
+  // while the author has the bridge turned on.
+  bindEvent<AgentBridgeRequest>('agent-bridge-request', async (event) => {
+    if (notForThisWindow(event.payload.target_label)) return;
+    await respondToAgentBridgeRequest(event.payload);
+  }, fn => { unlistenAgentBridge = fn; });
+  agentBridgeStore.init()
+    .then((fn) => {
+      if (disposed) fn();
+      else unlistenAgentBridgeStatus = fn;
+    })
+    .catch((e) => reportEventError('agent-bridge-status', e));
 
   // Backend background cleanup of recent projects completed — refresh our
   // in-memory list. The event payload is the filtered list.
@@ -539,10 +570,13 @@ export function wireAppEvents(ctx: AppEventContext): () => void {
     unlistenFileRenamed?.();
     unlistenRecentProjectsUpdated?.();
     unlistenCliOpen?.();
+    unlistenAgentBridge?.();
+    unlistenAgentBridgeStatus?.();
     window.clearInterval(refreshInterval);
     window.clearInterval(externalPollInterval);
     document.removeEventListener('visibilitychange', handleForeground);
     window.removeEventListener('novelist-composition-end', drainImeDeferredChanges);
+    window.removeEventListener('novelist-sync-completed', handleSyncCompleted);
     pendingExternalChanges.clear();
     imeDeferredChanges.clear();
     externalChangeGenerations.clear();

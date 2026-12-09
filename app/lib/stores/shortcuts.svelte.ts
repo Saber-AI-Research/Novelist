@@ -124,8 +124,16 @@ function saveOverrides(overrides: Record<string, string>) {
 /**
  * Match a KeyboardEvent against a shortcut string like "Cmd+Shift+O" or "F11".
  * Returns true if the event matches.
+ *
+ * On macOS/iOS (`isMac = true`), Command (`e.metaKey`) and Control (`e.ctrlKey`)
+ * are distinct modifiers so `Ctrl+<digit>` never duplicates `Cmd+<digit>`.
+ * On Windows/Linux, `Cmd` is the canonical alias for `Ctrl` (`ctrlKey || metaKey`).
  */
-export function matchesShortcut(e: KeyboardEvent, shortcut: string): boolean {
+export function matchesShortcut(
+  e: KeyboardEvent,
+  shortcut: string,
+  opts?: { isMac?: boolean },
+): boolean {
   if (!shortcut) return false;
 
   const parts = shortcut.split('+');
@@ -133,12 +141,18 @@ export function matchesShortcut(e: KeyboardEvent, shortcut: string): boolean {
   const modifiers = new Set(parts.slice(0, -1).map(m => m.toLowerCase()));
 
   const needsCmd = modifiers.has('cmd');
+  const needsCtrl = modifiers.has('ctrl');
   const needsShift = modifiers.has('shift');
   const needsAlt = modifiers.has('alt');
 
-  const mod = e.metaKey || e.ctrlKey;
-
-  if (needsCmd !== mod) return false;
+  const isMac = opts?.isMac ?? platformInfo.isMac;
+  if (isMac) {
+    if (needsCmd !== e.metaKey) return false;
+    if (needsCtrl !== e.ctrlKey) return false;
+  } else {
+    const mod = e.metaKey || e.ctrlKey;
+    if ((needsCmd || needsCtrl) !== mod) return false;
+  }
   if (needsShift !== e.shiftKey) return false;
   if (needsAlt !== e.altKey) return false;
 
@@ -181,8 +195,22 @@ export function matchesShortcutQuery(
 export const platformInfo = {
   isMac:
     typeof navigator !== 'undefined'
-    && /mac|iphone|ipad|ipod/i.test(navigator.userAgent || ''),
+    && /mac|iphone|ipad|ipod/i.test(`${navigator.userAgent || ''} ${navigator.platform || ''}`),
 };
+
+/**
+ * True when the platform's primary command modifier is pressed without
+ * cross-triggering Control on macOS/iOS:
+ * - macOS / iOS (`isMac = true`): Command (`e.metaKey`) MUST be true and Control (`e.ctrlKey`) MUST be false.
+ * - Windows / Linux (`isMac = false`): `e.ctrlKey || e.metaKey`.
+ */
+export function isPrimaryModifier(
+  e: Pick<KeyboardEvent, 'metaKey' | 'ctrlKey'>,
+  opts?: { isMac?: boolean },
+): boolean {
+  const isMac = opts?.isMac ?? platformInfo.isMac;
+  return isMac ? (e.metaKey && !e.ctrlKey) : (e.ctrlKey || e.metaKey);
+}
 
 /**
  * Build the canonical shortcut string ("Cmd+Shift+P") from a KeyboardEvent
@@ -191,11 +219,20 @@ export const platformInfo = {
  * Returns `null` for bare modifier presses (Meta/Ctrl/Alt/Shift alone) so the
  * caller can keep listening until a real key is hit.
  */
-export function buildShortcutString(e: KeyboardEvent): string | null {
+export function buildShortcutString(
+  e: KeyboardEvent,
+  opts?: { isMac?: boolean },
+): string | null {
   if (['Meta', 'Control', 'Alt', 'Shift'].includes(e.key)) return null;
 
+  const isMac = opts?.isMac ?? platformInfo.isMac;
   const parts: string[] = [];
-  if (e.metaKey || e.ctrlKey) parts.push('Cmd');
+  if (isMac) {
+    if (e.ctrlKey) parts.push('Ctrl');
+    if (e.metaKey) parts.push('Cmd');
+  } else {
+    if (e.metaKey || e.ctrlKey) parts.push('Cmd');
+  }
   if (e.altKey) parts.push('Alt');
   if (e.shiftKey) parts.push('Shift');
 

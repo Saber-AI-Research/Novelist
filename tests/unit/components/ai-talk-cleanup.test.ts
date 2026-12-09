@@ -2,25 +2,17 @@ import { describe, it, expect, vi } from 'vitest';
 import { cancelPendingStreams } from '$lib/components/ai-talk/cleanup';
 
 describe('cancelPendingStreams', () => {
-  it('cancels every non-null id exactly once', () => {
-    const cancel = vi.fn().mockResolvedValue(undefined);
-    cancelPendingStreams(['stream-a', 'stream-b'], cancel);
-    expect(cancel).toHaveBeenCalledTimes(2);
-    expect(cancel).toHaveBeenNthCalledWith(1, 'stream-a');
-    expect(cancel).toHaveBeenNthCalledWith(2, 'stream-b');
-  });
-
-  it('skips null and undefined ids', () => {
-    const cancel = vi.fn().mockResolvedValue(undefined);
-    cancelPendingStreams([null, undefined, 'only-real-one'], cancel);
-    expect(cancel).toHaveBeenCalledTimes(1);
-    expect(cancel).toHaveBeenCalledWith('only-real-one');
-  });
-
-  it('is a no-op when every id is null/undefined', () => {
-    const cancel = vi.fn();
-    cancelPendingStreams([null, undefined], cancel);
-    expect(cancel).not.toHaveBeenCalled();
+  it('cancels every non-null id exactly once, in order, skipping null and undefined', () => {
+    for (const [ids, expected] of [
+      [['stream-a', 'stream-b'], ['stream-a', 'stream-b']],
+      [[null, undefined, 'only-real-one'], ['only-real-one']],
+      // a no-op when every id is null/undefined
+      [[null, undefined], []],
+    ] as Array<[Array<string | null | undefined>, string[]]>) {
+      const cancel = vi.fn().mockResolvedValue(undefined);
+      cancelPendingStreams(ids, cancel);
+      expect.soft(cancel.mock.calls, JSON.stringify(ids)).toEqual(expected.map((id) => [id]));
+    }
   });
 
   it('does not throw when the cancel helper rejects', async () => {

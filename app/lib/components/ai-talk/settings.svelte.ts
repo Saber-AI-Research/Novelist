@@ -46,6 +46,14 @@ export const PROVIDER_TEMPLATES: AiTalkProviderProfile[] = [
   { id: 'ollama', label: 'Ollama (local)', baseUrl: 'http://localhost:11434/v1', apiKey: '', model: 'llama3.2', temperature: 0.7 },
 ];
 
+export const EXTRA_PROVIDER_TEMPLATES: AiTalkProviderProfile[] = [
+  { id: 'deepseek-reasoner', label: 'DeepSeek R1', baseUrl: 'https://api.deepseek.com/v1', apiKey: '', model: 'deepseek-reasoner', temperature: 0.6 },
+  { id: 'openrouter', label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', apiKey: '', model: 'anthropic/claude-sonnet-4.5', temperature: 0.7 },
+  { id: 'siliconflow', label: 'SiliconFlow', baseUrl: 'https://api.siliconflow.cn/v1', apiKey: '', model: 'deepseek-ai/DeepSeek-V3', temperature: 0.7 },
+  { id: 'moonshot', label: 'Kimi (Moonshot)', baseUrl: 'https://api.moonshot.cn/v1', apiKey: '', model: 'kimi-k2-0905-preview', temperature: 0.6 },
+  { id: 'qwen', label: 'Qwen (DashScope)', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', apiKey: '', model: 'qwen-plus', temperature: 0.7 },
+];
+
 const DEFAULTS: AiTalkSettings = {
   activeProfileId: 'openai',
   profiles: PROVIDER_TEMPLATES,
@@ -54,7 +62,7 @@ const DEFAULTS: AiTalkSettings = {
   model: 'gpt-4o-mini',
   temperature: 0.7,
   systemPrompt: 'You are a helpful writing assistant for novelists.',
-  includeCurrentFile: false,
+  includeCurrentFile: true,
   includeSelection: true,
 };
 
@@ -122,6 +130,8 @@ class AiTalkSettingsStore {
   private vaultUrls = loadIds(VAULT_URLS_KEY);
   private loadedSecrets = new Set<string>();
   private editedSecrets = new Set<string>();
+  /** Last value known to be in each vault slot, so unrelated edits skip keychain writes. */
+  private storedSecrets = new Map<string, string>();
   private secretWrites: Promise<void> = Promise.resolve();
   private secretLoad: Promise<void> | null = null;
   private secretLoadGeneration = 0;
@@ -142,6 +152,7 @@ class AiTalkSettingsStore {
           if (generation !== this.secretLoadGeneration) return;
           this.loadedSecrets.add(slot);
           if (this.editedSecrets.has(slot)) continue;
+          this.storedSecrets.set(slot, value ?? '');
           this.value = hydrateActiveProfile({ ...this.value, profiles: this.value.profiles.map((profile) => profile.id === id ? { ...profile, [field]: value ?? '' } : profile) });
         }
       }
@@ -162,8 +173,14 @@ class AiTalkSettingsStore {
       for (const [ids, prefix, field] of [[this.vaultProfiles, 'ai:', 'apiKey'], [this.vaultUrls, 'ai-url:', 'baseUrl']] as const) {
         const slot = `${prefix}${profile.id}`;
         if (!ids.has(profile.id) || (!this.loadedSecrets.has(slot) && !this.editedSecrets.has(slot))) continue;
-        const value = profile[field];
-        this.secretWrites = this.secretWrites.then(() => setConfigurationSecret(slot, value || null)).catch(() => { this.credentialError = 'secure_storage_unavailable'; });
+        const value = profile[field] || '';
+        if (this.storedSecrets.get(slot) === value) continue;
+        this.storedSecrets.set(slot, value);
+        this.secretWrites = this.secretWrites.then(() => setConfigurationSecret(slot, value || null)).catch(() => {
+          // Forget the value so the next save retries this slot.
+          if (this.storedSecrets.get(slot) === value) this.storedSecrets.delete(slot);
+          this.credentialError = 'secure_storage_unavailable';
+        });
       }
     }
   }
@@ -181,6 +198,12 @@ class AiTalkSettingsStore {
     this.vaultProfiles = profiles;
     this.vaultUrls = urls;
     this.loadedSecrets = new Set([...profiles].map((id) => `ai:${id}`).concat([...urls].map((id) => `ai-url:${id}`)));
+    // The account transaction already wrote these slots.
+    this.storedSecrets = new Map();
+    for (const profile of value.profiles) {
+      if (profiles.has(profile.id)) this.storedSecrets.set(`ai:${profile.id}`, profile.apiKey || '');
+      if (urls.has(profile.id)) this.storedSecrets.set(`ai-url:${profile.id}`, profile.baseUrl || '');
+    }
     this.secretLoad = Promise.resolve();
     this.value = hydrateActiveProfile(value);
   }
@@ -260,7 +283,7 @@ class AiTalkSettingsStore {
 
   /** Add a clean connection; restoring a template never restores its old key. */
   addProfile(templateId?: string): string {
-    const template = PROVIDER_TEMPLATES.find((p) => p.id === templateId);
+    const template = [...PROVIDER_TEMPLATES, ...EXTRA_PROVIDER_TEMPLATES].find((p) => p.id === templateId);
     const id = `custom-${crypto.randomUUID()}`;
     const profile: AiTalkProviderProfile = {
       id, label: 'Custom', baseUrl: '', apiKey: '', model: '', temperature: 0.7,

@@ -14,27 +14,21 @@ describe('getCaretCoordinates', () => {
     return el;
   }
 
-  it('returns numeric top/left/height without throwing', () => {
-    const el = makeTextarea('hello /');
-    const coords = getCaretCoordinates(el, el.value.length);
-    expect(typeof coords.top).toBe('number');
-    expect(typeof coords.left).toBe('number');
-    expect(typeof coords.height).toBe('number');
-    expect(Number.isNaN(coords.top)).toBe(false);
-    expect(Number.isNaN(coords.left)).toBe(false);
-    el.remove();
-  });
-
-  it('measures at an arbitrary caret position', () => {
-    const el = makeTextarea('one @two three');
-    expect(() => getCaretCoordinates(el, 8)).not.toThrow();
-    el.remove();
-  });
-
-  it('handles a caret at the very end (empty trailing text)', () => {
-    const el = makeTextarea('/');
-    expect(() => getCaretCoordinates(el, 1)).not.toThrow();
-    el.remove();
+  it('returns numeric top/left/height without throwing at any caret position', () => {
+    for (const [label, value, caret] of [
+      ['end of text', 'hello /', 7],
+      ['arbitrary position', 'one @two three', 8],
+      ['very end, empty trailing text', '/', 1],
+    ] as const) {
+      const el = makeTextarea(value);
+      const coords = getCaretCoordinates(el, caret);
+      expect.soft(typeof coords.top, label).toBe('number');
+      expect.soft(typeof coords.left, label).toBe('number');
+      expect.soft(typeof coords.height, label).toBe('number');
+      expect.soft(Number.isNaN(coords.top), label).toBe(false);
+      expect.soft(Number.isNaN(coords.left), label).toBe(false);
+      el.remove();
+    }
   });
 
   it('removes the mirror div it creates (no DOM leak)', () => {

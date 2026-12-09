@@ -45,6 +45,8 @@
   import { OPEN_MOVE_PALETTE_EVENT, type OpenMovePaletteDetail } from '$lib/components/move-file-palette';
   import { platform } from '$lib/stores/platform.svelte';
   import { pickAndStageFile } from '$lib/services/mobile-files';
+  import { dismissTopBackLayer } from '$lib/services/back-layers';
+  import { focusOpenedEditor } from '$lib/editor/focus-after-open';
   import { updaterState } from '$lib/stores/updater-state.svelte';
   import { consumeWindowSeed } from '$lib/services/cli-open';
   import {
@@ -206,11 +208,19 @@
     onMove: (ev, s) => uiStore.setSidebarWidth(s.w + (ev.clientX - s.x)),
   });
 
+  const isAiTalkRightPanel = () => !uiStore.activeRightPanel && extensionStore.activePanelId === 'ai-talk';
+
   const startRightPanelDrag = makeResizeHandler({
     setDragging: (v) => { isDraggingRightPanel = v; },
-    init: (e) => ({ x: e.clientX, w: uiStore.rightPanelWidth }),
+    init: (e) => ({
+      x: e.clientX,
+      w: effectiveRightPanelWidth,
+      aiTalk: isAiTalkRightPanel(),
+    }),
     // Dragging left increases width (right panel grows leftward)
-    onMove: (ev, s) => uiStore.setRightPanelWidth(s.w - (ev.clientX - s.x)),
+    onMove: (ev, s) => s.aiTalk
+      ? uiStore.setAiTalkPanelWidth(s.w - (ev.clientX - s.x))
+      : uiStore.setRightPanelWidth(s.w - (ev.clientX - s.x)),
   });
 
   let isDraggingAny = $derived(isDraggingSplit || isDraggingLeftSidebar || isDraggingRightPanel);
@@ -240,22 +250,31 @@
     }
   });
 
-  // --- Touch shell: right-panel sheet + horizontal panel bar ---------------
-  // Phone: every right panel (AI Talk included) is a full sheet. Tablet:
-  // a panel docks only while the editor keeps a useful width; otherwise it
-  // overlays as a side sheet. Desktop layout keeps the docked column.
   const EDITOR_MIN_WIDTH = 560;
-  let rightPanelAsSheet = $derived.by(() => {
-    if (platform.layout === 'desktop') return false;
-    if (platform.layout === 'phone') return true;
-    const sidebarWidth = !uiStore.sidebarIsDrawer && uiStore.sidebarVisible ? uiStore.sidebarWidth : 0;
-    return platform.viewportWidth - sidebarWidth - uiStore.rightPanelWidth < EDITOR_MIN_WIDTH;
-  });
   let activeExtensionPanel = $derived(
     extensionStore.activePanelId
       ? extensionStore.panels.find(p => p.pluginId === extensionStore.activePanelId)
       : undefined,
   );
+  let effectiveRightPanelWidth = $derived.by(() => {
+    const desired = !uiStore.activeRightPanel && activeExtensionPanel?.pluginId === 'ai-talk'
+      ? uiStore.aiTalkPanelWidth
+      : uiStore.rightPanelWidth;
+    if (platform.layout !== 'tablet') return desired;
+    const sidebarWidth = !uiStore.sidebarIsDrawer && uiStore.sidebarVisible ? uiStore.sidebarWidth : 0;
+    const maxDocked = platform.viewportWidth - sidebarWidth - EDITOR_MIN_WIDTH;
+    return maxDocked >= 280 ? Math.min(desired, maxDocked) : desired;
+  });
+  // --- Touch shell: right-panel sheet + horizontal panel bar ---------------
+  // Phone: every right panel (AI Talk included) is a full sheet. Tablet:
+  // a panel docks only while the editor keeps a useful width; otherwise it
+  // overlays as a side sheet. Desktop layout keeps the docked column.
+  let rightPanelAsSheet = $derived.by(() => {
+    if (platform.layout === 'desktop') return false;
+    if (platform.layout === 'phone') return true;
+    const sidebarWidth = !uiStore.sidebarIsDrawer && uiStore.sidebarVisible ? uiStore.sidebarWidth : 0;
+    return platform.viewportWidth - sidebarWidth - effectiveRightPanelWidth < EDITOR_MIN_WIDTH;
+  });
   // Mirrors the desktop column's priority chain (draft › … › extension).
   let panelChainVisible = $derived(
     (uiStore.draftVisible && !!tabsStore.activeTab)
@@ -320,6 +339,8 @@
    * the top-most layer. `false` lets Android leave the app as usual.
    */
   function handleSystemBack(): boolean {
+    if (editorCtxMenu) { closeEditorCtxMenu(); return true; }
+    if (dismissTopBackLayer()) return true;
     if (paletteOpen) { paletteOpen = false; return true; }
     if (movePaletteOpen) { movePaletteOpen = false; return true; }
     if (projectSearchOpen) { projectSearchOpen = false; return true; }
@@ -416,19 +437,30 @@
 
   // External-change conflicts awaiting the user's choice, one dialog at a time.
   let conflictQueue = $state<string[]>([]);
-  let conflictFilePath = $derived(conflictQueue[0] ?? null);
+  let conflictDeferred = $state(false);
+  function reviewExternalConflicts() { conflictDeferred = false; }
+  let conflictFilePath = $derived(conflictDeferred ? null : conflictQueue[0] ?? null);
+  // A postponed choice remains blocked. Tab-owned flags follow renames and
+  // disappear only after resolution or an explicit discard/close of the tab.
+  $effect(() => {
+    const pending = [...new Set(tabsStore.allTabs.filter(tab => tab.externalConflict).map(tab => tab.filePath))];
+    const ordered = [...conflictQueue.filter(path => pending.includes(path)), ...pending.filter(path => !conflictQueue.includes(path))];
+    if (ordered.length !== conflictQueue.length || ordered.some((path, i) => path !== conflictQueue[i])) conflictQueue = ordered;
+    if (!ordered.length && conflictDeferred) conflictDeferred = false;
+  });
   // Files whose Keep mine / Load theirs is still running after the dialog closed.
   const resolvingConflicts = new Set<string>();
-  function resolveConflict(path: string, choice: (path: string) => Promise<void>) {
+  async function resolveConflict(path: string, choice: (path: string) => Promise<void>) {
     resolvingConflicts.add(path);
-    void choice(path).finally(() => resolvingConflicts.delete(path));
+    try { await choice(path); }
+    finally { resolvingConflicts.delete(path); }
   }
 
   // Auto-save every dirty tab on the configured interval, but never a file
   // whose conflict is unresolved: that would overwrite the external edit
   // before the user chooses.
   const autoSave = createAutoSave({
-    isBlocked: (path) => conflictQueue.includes(path) || resolvingConflicts.has(path),
+    isBlocked: (path) => tabsStore.hasExternalConflict(path) || resolvingConflicts.has(path),
   });
   $effect(() => {
     autoSave.setInterval(uiStore.editorSettings.autoSaveMinutes);
@@ -980,6 +1012,7 @@
       }
     };
     window.addEventListener('novelist-operation-error', handleOperationError);
+    window.addEventListener('novelist-review-external-conflicts', reviewExternalConflicts);
     // Kick off global settings load so reactive consumers see real values
     // as soon as IPC answers. Safe if no project is open — falls back to
     // ~/.novelist/settings.json defaults.
@@ -1126,6 +1159,7 @@
       // Async event listeners — consolidated in $lib/composables/app-events.
       unlistenAppEvents = wireAppEvents({
         onConflict: (path) => {
+          tabsStore.markExternalConflict(path);
           if (!conflictQueue.includes(path)) conflictQueue = [...conflictQueue, path];
         },
         onRecentProjectsUpdated: (list) => { recentProjects = list; },
@@ -1170,6 +1204,7 @@
       unlistenMenu?.();
       unlistenScrollAutoHide();
       window.removeEventListener('novelist-operation-error', handleOperationError);
+      window.removeEventListener('novelist-review-external-conflicts', reviewExternalConflicts);
       window.removeEventListener(OPEN_MOVE_PALETTE_EVENT, handleOpenMovePalette);
       document.removeEventListener('focusin', handleFocusIn);
       document.removeEventListener('focusout', handleFocusOut);
@@ -1180,6 +1215,11 @@
 <svelte:window
   onkeydown={(e) => {
     if (editorCtxMenu && e.key === 'Escape') { closeEditorCtxMenu(); e.preventDefault(); return; }
+    if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && e.keyCode !== 229 && dismissTopBackLayer()) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
+    }
     handleKeydown(e);
   }}
   ondragend={clearSidebarDragState}
@@ -1266,6 +1306,8 @@
     </button>
     <div class="context-menu-separator"></div>
     {#if editorCtxMenu.hasSelection}
+      <button role="menuitem" class="context-menu-item" data-testid="editor-ctx-ask-ai-talk" onclick={() => { editorCtxRunCommand('ai-talk-ask-selection'); closeEditorCtxMenu(); }}>{t('editor.menu.askAiTalk')}</button>
+      <div class="context-menu-separator"></div>
       <button role="menuitem" class="context-menu-item" data-testid="editor-ctx-cut" onclick={() => { editorCtxCut(); closeEditorCtxMenu(); }}>{t('editor.menu.cut')}</button>
       <button role="menuitem" class="context-menu-item" data-testid="editor-ctx-copy" onclick={() => { editorCtxCopy(); closeEditorCtxMenu(); }}>{t('editor.menu.copy')}</button>
       <div class="context-menu-separator"></div>
@@ -1432,8 +1474,16 @@
   >
   {#if platform.touchShell}
     {#await loadMobileToolbar() then { default: MobileToolbar }}
-      <MobileToolbar onSave={saveActiveFile} />
+      <MobileToolbar />
     {/await}
+  {/if}
+  {#if conflictDeferred && conflictQueue.length}
+    <div class="external-conflict-notice" role="status" data-testid="external-conflict-notice">
+      <span>{t('conflict.deferred')}</span>
+      <button type="button" data-testid="external-conflict-review" onclick={() => { conflictDeferred = false; }}>
+        {t('conflict.review')}
+      </button>
+    </div>
   {/if}
   <div class="app-body flex w-full">
     {#if uiStore.sidebarIsDrawer}
@@ -1498,7 +1548,9 @@
       </div>
 
       <!-- Shared status bar spanning all panes -->
-      <StatusBar {wordCount} {cursorLine} {cursorCol} />
+      <div class="status-bar-slot">
+        <StatusBar {wordCount} {cursorLine} {cursorCol} />
+      </div>
     </div>
 
     <!-- Right panels (Outline + one of Draft/Snapshot/Stats) + toggle tabs -->
@@ -1515,61 +1567,71 @@
           {@render outlinePanel(false)}
         </div>
       {/if}
-      {@render panelChain(`${uiStore.rightPanelWidth}px`, false)}
+      {@render panelChain(`${effectiveRightPanelWidth}px`, false)}
       {#if !platform.touchShell}
       <!-- Vertical toggle tabs -->
-      <div class="flex flex-col" style="border-left: 1px solid var(--novelist-border-subtle, var(--novelist-border));">
+      <div
+        class="flex flex-col rail-strip"
+        style="background: var(--novelist-editor-chrome-bg, var(--novelist-desk-bg, var(--novelist-bg))); {rightPanelContentVisible ? 'border-left: 1px solid var(--novelist-border-subtle, var(--novelist-border));' : ''}"
+      >
         <button
-          class="flex items-center justify-center cursor-pointer"
-          style="width: 20px; flex: 1; background: {uiStore.outlineVisible ? 'color-mix(in srgb, var(--novelist-accent) 10%, transparent)' : 'transparent'}; color: {uiStore.outlineVisible ? 'var(--novelist-accent)' : 'var(--novelist-text-tertiary, var(--novelist-text-secondary))'}; border: none; writing-mode: vertical-rl; font-size: 9px; letter-spacing: 0.08em; user-select: none; transition: color 100ms, background 100ms;"
+          type="button"
+          class="rail-tab"
+          class:rail-tab-active={uiStore.outlineVisible}
+          aria-pressed={uiStore.outlineVisible}
           onclick={() => uiStore.toggleOutline()}
           title="{t('command.toggleOutline')} ({formatShortcut(shortcutsStore.get('toggle-outline'))})"
         >
           {t('outline.title')}
         </button>
-        <div style="height: 1px; background: var(--novelist-border-subtle, var(--novelist-border));"></div>
         <button
-          class="flex items-center justify-center cursor-pointer"
-          style="width: 20px; flex: 1; background: {uiStore.draftVisible ? 'color-mix(in srgb, var(--novelist-accent) 10%, transparent)' : 'transparent'}; color: {uiStore.draftVisible ? 'var(--novelist-accent)' : 'var(--novelist-text-tertiary, var(--novelist-text-secondary))'}; border: none; writing-mode: vertical-rl; font-size: 9px; letter-spacing: 0.08em; user-select: none; transition: color 100ms, background 100ms;"
-          onclick={() => uiStore.toggleDraft()}
+          type="button"
+          class="rail-tab"
+          class:rail-tab-active={uiStore.draftVisible}
+          aria-pressed={uiStore.draftVisible}
+          onclick={() => { extensionStore.closePanel(); uiStore.toggleDraft(); }}
           title="{t('command.toggleDraft')} ({formatShortcut(shortcutsStore.get('toggle-draft'))})"
         >
           {t('draft.title')}
         </button>
-        <div style="height: 1px; background: var(--novelist-border-subtle, var(--novelist-border));"></div>
         <button
-          class="flex items-center justify-center cursor-pointer"
-          style="width: 20px; flex: 1; background: {uiStore.snapshotVisible ? 'color-mix(in srgb, var(--novelist-accent) 10%, transparent)' : 'transparent'}; color: {uiStore.snapshotVisible ? 'var(--novelist-accent)' : 'var(--novelist-text-tertiary, var(--novelist-text-secondary))'}; border: none; writing-mode: vertical-rl; font-size: 9px; letter-spacing: 0.08em; user-select: none; transition: color 100ms, background 100ms;"
-          onclick={() => uiStore.toggleSnapshot()}
+          type="button"
+          class="rail-tab"
+          class:rail-tab-active={uiStore.snapshotVisible}
+          aria-pressed={uiStore.snapshotVisible}
+          onclick={() => { extensionStore.closePanel(); uiStore.toggleSnapshot(); }}
           title="{t('command.toggleSnapshot')} ({formatShortcut(shortcutsStore.get('toggle-snapshot'))})"
         >
           {t('snapshot.title')}
         </button>
-        <div style="height: 1px; background: var(--novelist-border-subtle, var(--novelist-border));"></div>
         <button
-          class="flex items-center justify-center cursor-pointer"
-          style="width: 20px; flex: 1; background: {uiStore.statsVisible ? 'color-mix(in srgb, var(--novelist-accent) 10%, transparent)' : 'transparent'}; color: {uiStore.statsVisible ? 'var(--novelist-accent)' : 'var(--novelist-text-tertiary, var(--novelist-text-secondary))'}; border: none; writing-mode: vertical-rl; font-size: 9px; letter-spacing: 0.08em; user-select: none; transition: color 100ms, background 100ms;"
-          onclick={() => uiStore.toggleStats()}
+          type="button"
+          class="rail-tab"
+          class:rail-tab-active={uiStore.statsVisible}
+          aria-pressed={uiStore.statsVisible}
+          onclick={() => { extensionStore.closePanel(); uiStore.toggleStats(); }}
           title="{t('command.toggleStats')} ({formatShortcut(shortcutsStore.get('toggle-stats'))})"
         >
           {t('stats.title')}
         </button>
-        <div style="height: 1px; background: var(--novelist-border-subtle, var(--novelist-border));"></div>
         <button
-          class="flex items-center justify-center cursor-pointer"
+          type="button"
+          class="rail-tab"
+          class:rail-tab-active={uiStore.templateVisible}
+          aria-pressed={uiStore.templateVisible}
           data-testid="toggle-template"
-          style="width: 20px; flex: 1; background: {uiStore.templateVisible ? 'color-mix(in srgb, var(--novelist-accent) 10%, transparent)' : 'transparent'}; color: {uiStore.templateVisible ? 'var(--novelist-accent)' : 'var(--novelist-text-tertiary, var(--novelist-text-secondary))'}; border: none; writing-mode: vertical-rl; font-size: 9px; letter-spacing: 0.08em; user-select: none; transition: color 100ms, background 100ms;"
-          onclick={() => uiStore.toggleTemplate()}
+          onclick={() => { extensionStore.closePanel(); uiStore.toggleTemplate(); }}
           title="{t('command.toggleTemplate')} ({formatShortcut(shortcutsStore.get('toggle-template'))})"
         >
           {t('template.title')}
         </button>
         {#if literaryProjectOpen}
-          <div style="height: 1px; background: var(--novelist-border-subtle, var(--novelist-border));"></div>
           <button
-            class="flex items-center justify-center cursor-pointer"
+            type="button"
+            class="rail-tab"
+            class:rail-tab-active={uiStore.literaryVisible}
+            aria-pressed={uiStore.literaryVisible}
             data-testid="toggle-literary-study"
-            style="width: 20px; flex: 1; background: {uiStore.literaryVisible ? 'color-mix(in srgb, var(--novelist-accent) 10%, transparent)' : 'transparent'}; color: {uiStore.literaryVisible ? 'var(--novelist-accent)' : 'var(--novelist-text-tertiary, var(--novelist-text-secondary))'}; border: none; writing-mode: vertical-rl; font-size: 9px; letter-spacing: 0.08em; user-select: none; transition: color 100ms, background 100ms;"
             onclick={() => {
               extensionStore.activePanelId = null;
               uiStore.toggleLiterary();
@@ -1580,14 +1642,20 @@
           </button>
         {/if}
         {#each extensionStore.panels.filter(p => p.pluginId !== 'mindmap') as panel}
-          <div style="height: 1px; background: var(--novelist-border-subtle, var(--novelist-border));"></div>
+          {@const isPanelActive = !uiStore.activeRightPanel && extensionStore.activePanelId === panel.pluginId}
           <button
-            class="flex items-center justify-center cursor-pointer"
+            type="button"
+            class="rail-tab"
+            class:rail-tab-active={isPanelActive}
+            aria-pressed={isPanelActive}
             data-testid="panel-toggle-{panel.pluginId}"
-            style="width: 20px; flex: 1; background: {extensionStore.activePanelId === panel.pluginId ? 'color-mix(in srgb, var(--novelist-accent) 10%, transparent)' : 'transparent'}; color: {extensionStore.activePanelId === panel.pluginId ? 'var(--novelist-accent)' : 'var(--novelist-text-tertiary, var(--novelist-text-secondary))'}; border: none; writing-mode: vertical-rl; font-size: 9px; letter-spacing: 0.08em; user-select: none; transition: color 100ms, background 100ms;"
             onclick={() => {
-              uiStore.activeRightPanel = null;
-              extensionStore.togglePanel(panel.pluginId);
+              if (uiStore.activeRightPanel !== null && extensionStore.activePanelId === panel.pluginId) {
+                uiStore.activeRightPanel = null;
+              } else {
+                uiStore.activeRightPanel = null;
+                extensionStore.togglePanel(panel.pluginId);
+              }
             }}
             title={t('command.togglePanel', { name: panel.label })}
           >
@@ -1670,12 +1738,15 @@
 
 {#if conflictFilePath}
   {#await loadConflictDialog() then { default: ConflictDialog }}
+    {#key conflictFilePath}
     <ConflictDialog
       filePath={conflictFilePath}
-      onKeepMine={() => resolveConflict(conflictFilePath!, handleKeepMine)}
-      onLoadTheirs={() => resolveConflict(conflictFilePath!, handleLoadTheirs)}
-      onClose={() => { conflictQueue = conflictQueue.slice(1); }}
+      onKeepMine={(path) => resolveConflict(path, handleKeepMine)}
+      onLoadTheirs={(path) => resolveConflict(path, handleLoadTheirs)}
+      onClose={(path) => { conflictQueue = conflictQueue.filter(p => p !== path); }}
+      onCancel={() => { conflictDeferred = true; }}
     />
+    {/key}
   {/await}
 {/if}
 
@@ -1694,7 +1765,7 @@
       // a manual click. rAF waits for the palette's input to unmount first.
       // Mobile skips it: focusing would pop the on-screen keyboard.
       const tabId = tabsStore.activeTab?.id;
-      if (tabId && !platform.isMobile) requestAnimationFrame(() => getEditorView(tabId)?.focus());
+      if (tabId && !platform.isMobile) requestAnimationFrame(() => focusOpenedEditor(getEditorView(tabId)));
     }} />
   {/await}
 {/if}
@@ -1799,6 +1870,30 @@
 {/if}
 
 <style>
+  .external-conflict-notice {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--novelist-border);
+    background: var(--novelist-bg-secondary);
+    color: var(--novelist-text);
+    font-size: 0.875rem;
+  }
+  .external-conflict-notice button {
+    padding: 4px 10px;
+    border: 1px solid var(--novelist-border);
+    border-radius: var(--novelist-control-radius);
+    background: var(--novelist-bg);
+    color: var(--novelist-accent);
+    cursor: pointer;
+  }
+  @media (pointer: coarse) {
+    .external-conflict-notice button { min-height: var(--novelist-touch-target); min-width: var(--novelist-touch-target); }
+  }
   .operation-error-toast {
     position: fixed;
     right: 16px;
@@ -1936,6 +2031,110 @@
     outline-offset: 2px;
   }
 
+  /* --- Desktop right rail -------------------------------------------------
+     Vertical panel toggles at 11px; recessed at rest so the writing surface
+     leads, full contrast on hover/focus/active. */
+  .rail-strip {
+    transition: opacity 150ms ease;
+  }
+  .rail-tab {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    padding: 6px 0;
+    border: none;
+    background: transparent;
+    /* Plain text-secondary is ~3.5:1 on sepia; nudging toward text gives
+       ~5:1 there and raises contrast on every theme the same way. */
+    color: color-mix(in srgb, var(--novelist-text) 35%, var(--novelist-text-secondary));
+    opacity: 0.38;
+    writing-mode: vertical-rl;
+    font-size: 11px;
+    line-height: 1;
+    letter-spacing: 0.04em;
+    white-space: nowrap;
+    user-select: none;
+    cursor: pointer;
+    transition: color 100ms, background 100ms, opacity 150ms ease;
+  }
+  .rail-strip:hover .rail-tab,
+  .rail-strip:focus-within .rail-tab {
+    opacity: 1;
+  }
+  .rail-tab:hover {
+    background: var(--novelist-sidebar-hover, var(--novelist-hover));
+    color: var(--novelist-text);
+  }
+  .rail-tab.rail-tab-active,
+  .rail-tab.rail-tab-active:hover {
+    opacity: 1;
+    background: color-mix(in srgb, var(--novelist-accent) 12%, transparent);
+    color: var(--novelist-accent);
+  }
+  :global([data-testid='status-bar']) {
+    border-top: 1px solid var(--novelist-border-subtle);
+  }
+  :global(html[data-page-mode='page'] [data-testid='status-bar']) {
+    border-top-color: transparent;
+  }
+  .rail-tab:focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--novelist-accent) 55%, transparent);
+    outline-offset: -2px;
+    color: var(--novelist-text);
+  }
+  .rail-tab-active:focus-visible {
+    color: var(--novelist-accent);
+  }
+
+  /* --- Status bar ----------------------------------------------------------
+     StatusBar renders a fixed 20px row; on narrow phones its spans wrapped
+     and spilled over the panel bar below. Keep it one line, let only the
+     file name ellipsize, and never let the editor column squeeze it. */
+  .status-bar-slot {
+    flex-shrink: 0;
+    min-width: 0;
+  }
+  .status-bar-slot :global([data-testid='status-bar']) {
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .status-bar-slot :global([data-testid='status-bar'] > span) {
+    flex-shrink: 0;
+  }
+  .status-bar-slot :global([data-testid='status-bar'] > span.ml-auto) {
+    flex-shrink: 1;
+    min-width: 0;
+    overflow: hidden;
+  }
+  .status-bar-slot :global([data-testid='status-bar'] > span.ml-auto > span) {
+    flex-shrink: 0;
+  }
+  /* Must out-rank the `> span.ml-auto > span` rule above. */
+  .status-bar-slot :global([data-testid='status-bar'] > span.ml-auto > [data-testid='status-file-name']) {
+    flex-shrink: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  /* Touch: phone font is 12px (app.css), so give the row its own height
+     instead of the desktop 20px box the text overflowed. */
+  .app-shell-touch .status-bar-slot :global([data-testid='status-bar']) {
+    height: auto;
+    min-height: 24px;
+    padding-top: 3px;
+    padding-bottom: 3px;
+    line-height: 18px;
+  }
+  /* Separate the status row from the pill bar so the chips never butt
+     against it or the gesture area. */
+  .app-shell-touch :global([data-testid='mobile-panel-bar']) {
+    padding-top: 4px;
+    padding-bottom: 4px;
+  }
+
   /* Pane drop overlays — only rendered while a sidebar file drag is in flight. */
 
   /* --- Shell ------------------------------------------------------------ */
@@ -1970,9 +2169,9 @@
   }
   @media (pointer: coarse) {
     .operation-error-dismiss {
-      flex-basis: 44px;
-      width: 44px;
-      height: 44px;
+      flex-basis: var(--novelist-touch-target);
+      width: var(--novelist-touch-target);
+      height: var(--novelist-touch-target);
     }
   }
 
@@ -2049,7 +2248,7 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    min-height: 44px;
+    min-height: var(--novelist-touch-target);
     padding: 0 4px 0 14px;
     border-bottom: 1px solid var(--novelist-border-subtle, var(--novelist-border));
     background: var(--novelist-bg-secondary);
@@ -2066,9 +2265,9 @@
     color: var(--novelist-text);
   }
   .panel-sheet-close {
-    flex: 0 0 44px;
-    width: 44px;
-    height: 44px;
+    flex: 0 0 var(--novelist-touch-target);
+    width: var(--novelist-touch-target);
+    height: var(--novelist-touch-target);
     display: inline-flex;
     align-items: center;
     justify-content: center;

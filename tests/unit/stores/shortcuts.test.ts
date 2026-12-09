@@ -1,21 +1,25 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, afterEach } from 'vitest';
 import {
   matchesShortcut,
   formatShortcut,
   buildShortcutString,
   matchesShortcutQuery,
+  isPrimaryModifier,
+  platformInfo,
   shortcutsStore,
 } from '$lib/stores/shortcuts.svelte';
 
-/** Create a minimal KeyboardEvent-like object for testing. */
-function fakeKeyEvent(opts: {
+type KeyOpts = {
   key: string;
   code?: string;
   metaKey?: boolean;
   ctrlKey?: boolean;
   shiftKey?: boolean;
   altKey?: boolean;
-}): KeyboardEvent {
+};
+
+/** Create a minimal KeyboardEvent-like object for testing. */
+function fakeKeyEvent(opts: KeyOpts): KeyboardEvent {
   return {
     key: opts.key,
     code: opts.code ?? '',
@@ -26,67 +30,57 @@ function fakeKeyEvent(opts: {
   } as KeyboardEvent;
 }
 
+function expectMatches(rows: Array<[KeyOpts, string, boolean]>) {
+  for (const [opts, shortcut, expected] of rows) {
+    expect.soft(matchesShortcut(fakeKeyEvent(opts), shortcut), `${JSON.stringify(opts)} vs "${shortcut}"`).toBe(expected);
+  }
+}
+
 describe('matchesShortcut — primary key match', () => {
-  it('matches Cmd+B (metaKey)', () => {
-    expect(matchesShortcut(fakeKeyEvent({ key: 'b', metaKey: true }), 'Cmd+B')).toBe(true);
+  it('matches the canonical key case-insensitively with the exact modifiers', () => {
+    expectMatches([
+      [{ key: 'b', metaKey: true }, 'Cmd+B', true],
+      [{ key: 'B', metaKey: true, shiftKey: true }, 'Cmd+Shift+B', true],
+      // Regression trap: if this breaks, the command palette keyboard trigger
+      // is dead. Do not "simplify" matchesShortcut without re-running this.
+      [{ key: 'P', metaKey: true, shiftKey: true }, 'Cmd+Shift+P', true],
+      [{ key: 'w', metaKey: true }, 'Cmd+W', true],
+      [{ key: ',', metaKey: true }, 'Cmd+,', true],
+      [{ key: '\\', metaKey: true }, 'Cmd+\\', true],
+      [{ key: 'i', metaKey: true }, 'Cmd+I', true],
+      [{ key: '5', metaKey: true, altKey: true }, 'Cmd+Alt+5', true],
+    ]);
   });
 
-  it('matches Cmd+B (ctrlKey)', () => {
-    expect(matchesShortcut(fakeKeyEvent({ key: 'b', ctrlKey: true }), 'Cmd+B')).toBe(true);
+  it('accepts Ctrl in place of Cmd', () => {
+    expectMatches([[{ key: 'b', ctrlKey: true }, 'Cmd+B', true]]);
   });
 
-  it('does not match Cmd+B without modifier', () => {
-    expect(matchesShortcut(fakeKeyEvent({ key: 'b' }), 'Cmd+B')).toBe(false);
+  it('rejects a missing or extra Shift', () => {
+    expectMatches([
+      [{ key: 'B', metaKey: true, shiftKey: true }, 'Cmd+B', false],
+      [{ key: 'b', metaKey: true }, 'Cmd+Shift+B', false],
+      [{ key: 'I', metaKey: true, shiftKey: true }, 'Cmd+I', false],
+    ]);
   });
 
-  it('matches Cmd+Shift+B', () => {
-    expect(matchesShortcut(fakeKeyEvent({ key: 'B', metaKey: true, shiftKey: true }), 'Cmd+Shift+B')).toBe(true);
+  it('rejects a missing Cmd or Alt', () => {
+    expectMatches([
+      [{ key: 'b' }, 'Cmd+B', false],
+      // Cmd+Alt+5 must not swallow the plain Cmd+5 project-switch combo.
+      [{ key: '5', metaKey: true, altKey: false }, 'Cmd+Alt+5', false],
+    ]);
   });
 
-  it('matches Cmd+Shift+P (command palette — regression trap)', () => {
-    // If this breaks, the command palette keyboard trigger is dead. Do not
-    // "simplify" matchesShortcut without re-running this.
-    expect(matchesShortcut(fakeKeyEvent({ key: 'P', metaKey: true, shiftKey: true }), 'Cmd+Shift+P')).toBe(true);
-  });
-
-  it('does not match Cmd+B when Shift is pressed', () => {
-    expect(matchesShortcut(fakeKeyEvent({ key: 'B', metaKey: true, shiftKey: true }), 'Cmd+B')).toBe(false);
-  });
-
-  it('does not match Cmd+Shift+B when Shift is not pressed', () => {
-    expect(matchesShortcut(fakeKeyEvent({ key: 'b', metaKey: true }), 'Cmd+Shift+B')).toBe(false);
-  });
-
-  it('matches F11 without modifiers', () => {
-    expect(matchesShortcut(fakeKeyEvent({ key: 'F11' }), 'F11')).toBe(true);
-  });
-
-  it('does not match F11 when Cmd is pressed', () => {
-    expect(matchesShortcut(fakeKeyEvent({ key: 'F11', metaKey: true }), 'F11')).toBe(false);
-  });
-
-  it('matches Cmd+W (case insensitive)', () => {
-    expect(matchesShortcut(fakeKeyEvent({ key: 'w', metaKey: true }), 'Cmd+W')).toBe(true);
-  });
-
-  it('matches Cmd+, (comma)', () => {
-    expect(matchesShortcut(fakeKeyEvent({ key: ',', metaKey: true }), 'Cmd+,')).toBe(true);
-  });
-
-  it('matches Cmd+\\ (backslash)', () => {
-    expect(matchesShortcut(fakeKeyEvent({ key: '\\', metaKey: true }), 'Cmd+\\')).toBe(true);
+  it('matches function keys only without modifiers', () => {
+    expectMatches([
+      [{ key: 'F11' }, 'F11', true],
+      [{ key: 'F11', metaKey: true }, 'F11', false],
+    ]);
   });
 
   it('returns false for empty shortcut', () => {
-    expect(matchesShortcut(fakeKeyEvent({ key: 'a' }), '')).toBe(false);
-  });
-
-  it('matches Cmd+I for italic', () => {
-    expect(matchesShortcut(fakeKeyEvent({ key: 'i', metaKey: true }), 'Cmd+I')).toBe(true);
-  });
-
-  it('Cmd+I does not match Cmd+Shift+I', () => {
-    expect(matchesShortcut(fakeKeyEvent({ key: 'I', metaKey: true, shiftKey: true }), 'Cmd+I')).toBe(false);
+    expectMatches([[{ key: 'a' }, '', false]]);
   });
 });
 
@@ -94,45 +88,22 @@ describe('matchesShortcut — macOS Option+digit/letter (e.code fallback)', () =
   // On macOS, Option+<digit/letter> produces special glyphs in e.key (⌥1 → "¡",
   // ⌥a → "å"). The fallback looks at e.code (physical key) so right-rail
   // shortcuts still fire.
-  it('matches Cmd+Alt+1 when e.key is "¡" but code is Digit1', () => {
-    const e = fakeKeyEvent({ key: '¡', code: 'Digit1', metaKey: true, altKey: true });
-    expect(matchesShortcut(e, 'Cmd+Alt+1')).toBe(true);
+  it('matches Option glyphs through the physical key code', () => {
+    const alt = { metaKey: true, altKey: true };
+    expectMatches([
+      [{ key: '¡', code: 'Digit1', ...alt }, 'Cmd+Alt+1', true],
+      [{ key: '™', code: 'Digit2', ...alt }, 'Cmd+Alt+2', true],
+      [{ key: '£', code: 'Digit3', ...alt }, 'Cmd+Alt+3', true],
+      [{ key: '¢', code: 'Digit4', ...alt }, 'Cmd+Alt+4', true],
+      [{ key: '∞', code: 'Digit5', ...alt }, 'Cmd+Alt+5', true],
+      [{ key: 'Ω', code: 'KeyZ', ...alt }, 'Cmd+Alt+Z', true],
+      // A literal key that already matches must still pass.
+      [{ key: '5', code: 'Digit5', ...alt }, 'Cmd+Alt+5', true],
+    ]);
   });
 
-  it('matches Cmd+Alt+2 when e.key is "™" but code is Digit2', () => {
-    const e = fakeKeyEvent({ key: '™', code: 'Digit2', metaKey: true, altKey: true });
-    expect(matchesShortcut(e, 'Cmd+Alt+2')).toBe(true);
-  });
-
-  it('matches Cmd+Alt+3 when e.key is "£" but code is Digit3', () => {
-    const e = fakeKeyEvent({ key: '£', code: 'Digit3', metaKey: true, altKey: true });
-    expect(matchesShortcut(e, 'Cmd+Alt+3')).toBe(true);
-  });
-
-  it('matches Cmd+Alt+4 when e.key is "¢" but code is Digit4', () => {
-    const e = fakeKeyEvent({ key: '¢', code: 'Digit4', metaKey: true, altKey: true });
-    expect(matchesShortcut(e, 'Cmd+Alt+4')).toBe(true);
-  });
-
-  it('matches Cmd+Alt+5 when e.key is "∞" but code is Digit5', () => {
-    const e = fakeKeyEvent({ key: '∞', code: 'Digit5', metaKey: true, altKey: true });
-    expect(matchesShortcut(e, 'Cmd+Alt+5')).toBe(true);
-  });
-
-  it('matches Cmd+Alt+Z when e.key is "Ω" but code is KeyZ', () => {
-    const e = fakeKeyEvent({ key: 'Ω', code: 'KeyZ', metaKey: true, altKey: true });
-    expect(matchesShortcut(e, 'Cmd+Alt+Z')).toBe(true);
-  });
-
-  it('does not match Cmd+Alt+1 for a different physical digit', () => {
-    const e = fakeKeyEvent({ key: '™', code: 'Digit2', metaKey: true, altKey: true });
-    expect(matchesShortcut(e, 'Cmd+Alt+1')).toBe(false);
-  });
-
-  it('ignores e.code fallback when primary e.key already matches', () => {
-    // Canonical Cmd+Alt+5 with literal '5' in e.key — must still pass.
-    const e = fakeKeyEvent({ key: '5', code: 'Digit5', metaKey: true, altKey: true });
-    expect(matchesShortcut(e, 'Cmd+Alt+5')).toBe(true);
+  it('does not match a different physical digit', () => {
+    expectMatches([[{ key: '™', code: 'Digit2', metaKey: true, altKey: true }, 'Cmd+Alt+1', false]]);
   });
 });
 
@@ -142,78 +113,56 @@ describe('right-panel default shortcut scheme', () => {
   // ergonomics; toggle-template remains on Cmd+Alt+5 to avoid the macOS
   // Cmd+Shift+5 (screenshot toolbar) collision. See note in
   // shortcuts.svelte.ts.
-  const expected: Record<string, string> = {
-    'toggle-outline': 'Cmd+Shift+1',
-    'toggle-draft': 'Cmd+Shift+2',
-    'toggle-snapshot': 'Cmd+Shift+3',
-    'toggle-stats': 'Cmd+Shift+4',
-    'toggle-template': 'Cmd+Alt+5',
-  };
-
-  for (const [id, shortcut] of Object.entries(expected)) {
-    it(`${id} defaults to ${shortcut}`, () => {
-      expect(shortcutsStore.defaults[id]).toBe(shortcut);
+  it('ships the documented defaults', () => {
+    expect(shortcutsStore.defaults).toMatchObject({
+      'command-palette': 'Cmd+Shift+P',
+      'toggle-outline': 'Cmd+Shift+1',
+      'toggle-draft': 'Cmd+Shift+2',
+      'toggle-snapshot': 'Cmd+Shift+3',
+      'toggle-stats': 'Cmd+Shift+4',
+      'toggle-template': 'Cmd+Alt+5',
     });
-  }
-
-  it('matches Cmd+Alt+5 for toggle-template', () => {
-    expect(matchesShortcut(fakeKeyEvent({ key: '5', metaKey: true, altKey: true }), 'Cmd+Alt+5')).toBe(true);
-  });
-
-  it('Cmd+Alt+5 does not match the plain Cmd+5 project-switch combo', () => {
-    expect(matchesShortcut(fakeKeyEvent({ key: '5', metaKey: true, altKey: false }), 'Cmd+Alt+5')).toBe(false);
   });
 });
+
+function expectFormats(rows: Array<[string, string]>, platform: { isMac: boolean }) {
+  for (const [input, expected] of rows) {
+    expect.soft(formatShortcut(input, platform), input).toBe(expected);
+  }
+}
 
 describe('formatShortcut — macOS rendering (Apple symbols)', () => {
   const mac = { isMac: true };
 
-  it('renders Cmd+Shift+P as ⇧⌘P', () => {
-    expect(formatShortcut('Cmd+Shift+P', mac)).toBe('⇧⌘P');
+  it('renders modifiers as glyphs in Apple order (⌃ ⌥ ⇧ ⌘)', () => {
+    expectFormats(
+      [
+        ['Cmd+B', '⌘B'],
+        ['Cmd+\\', '⌘\\'],
+        ['Cmd+,', '⌘,'],
+        ['Cmd+Shift+P', '⇧⌘P'],
+        ['Cmd+Alt+1', '⌥⌘1'],
+        ['Cmd+Alt+Z', '⌥⌘Z'],
+        // Synthetic — we don't ship a Ctrl+Alt+Shift+Cmd combo but the order matters.
+        ['Ctrl+Alt+Shift+Cmd+K', '⌃⌥⇧⌘K'],
+        ['F11', 'F11'],
+      ],
+      mac,
+    );
   });
 
-  it('renders Cmd+Alt+1 as ⌥⌘1', () => {
-    expect(formatShortcut('Cmd+Alt+1', mac)).toBe('⌥⌘1');
-  });
-
-  it('renders Cmd+Alt+Z as ⌥⌘Z', () => {
-    expect(formatShortcut('Cmd+Alt+Z', mac)).toBe('⌥⌘Z');
-  });
-
-  it('renders Cmd+B as ⌘B', () => {
-    expect(formatShortcut('Cmd+B', mac)).toBe('⌘B');
-  });
-
-  it('renders Cmd+\\ as ⌘\\', () => {
-    expect(formatShortcut('Cmd+\\', mac)).toBe('⌘\\');
-  });
-
-  it('renders Cmd+, as ⌘,', () => {
-    expect(formatShortcut('Cmd+,', mac)).toBe('⌘,');
-  });
-
-  it('orders modifiers Control ⌃ · Option ⌥ · Shift ⇧ · Command ⌘ (Apple convention)', () => {
-    // Synthetic — we don't ship a Ctrl+Alt+Shift+Cmd combo but the order matters.
-    expect(formatShortcut('Ctrl+Alt+Shift+Cmd+K', mac)).toBe('⌃⌥⇧⌘K');
-  });
-
-  it('renders F11 without modifier glyphs', () => {
-    expect(formatShortcut('F11', mac)).toBe('F11');
-  });
-
-  it('renders Space as ␣', () => {
-    expect(formatShortcut('Cmd+Space', mac)).toBe('⌘␣');
-  });
-
-  it('renders Escape as Esc', () => {
-    expect(formatShortcut('Escape', mac)).toBe('Esc');
-  });
-
-  it('renders arrow keys as arrows', () => {
-    expect(formatShortcut('Cmd+ArrowUp', mac)).toBe('⌘↑');
-    expect(formatShortcut('Cmd+ArrowDown', mac)).toBe('⌘↓');
-    expect(formatShortcut('Cmd+ArrowLeft', mac)).toBe('⌘←');
-    expect(formatShortcut('Cmd+ArrowRight', mac)).toBe('⌘→');
+  it('renders named keys as symbols', () => {
+    expectFormats(
+      [
+        ['Cmd+Space', '⌘␣'],
+        ['Escape', 'Esc'],
+        ['Cmd+ArrowUp', '⌘↑'],
+        ['Cmd+ArrowDown', '⌘↓'],
+        ['Cmd+ArrowLeft', '⌘←'],
+        ['Cmd+ArrowRight', '⌘→'],
+      ],
+      mac,
+    );
   });
 
   it('returns empty string for empty input', () => {
@@ -222,62 +171,51 @@ describe('formatShortcut — macOS rendering (Apple symbols)', () => {
 });
 
 describe('formatShortcut — non-macOS rendering', () => {
-  const pc = { isMac: false };
-
-  it('renders Cmd+Shift+P as Ctrl+Shift+P on non-mac', () => {
-    expect(formatShortcut('Cmd+Shift+P', pc)).toBe('Ctrl+Shift+P');
-  });
-
-  it('renders Cmd+Alt+1 as Ctrl+Alt+1 on non-mac', () => {
-    expect(formatShortcut('Cmd+Alt+1', pc)).toBe('Ctrl+Alt+1');
-  });
-
-  it('renders Cmd+B as Ctrl+B on non-mac', () => {
-    expect(formatShortcut('Cmd+B', pc)).toBe('Ctrl+B');
-  });
-
-  it('leaves F11 alone on non-mac', () => {
-    expect(formatShortcut('F11', pc)).toBe('F11');
+  it('renders Cmd as Ctrl and keeps the remaining text', () => {
+    expectFormats(
+      [
+        ['Cmd+Shift+P', 'Ctrl+Shift+P'],
+        ['Cmd+Alt+1', 'Ctrl+Alt+1'],
+        ['Cmd+B', 'Ctrl+B'],
+        ['F11', 'F11'],
+      ],
+      { isMac: false },
+    );
   });
 });
 
+function expectBuilds(rows: Array<[KeyOpts, string | null]>) {
+  for (const [opts, expected] of rows) {
+    expect.soft(buildShortcutString(fakeKeyEvent(opts)), JSON.stringify(opts)).toBe(expected);
+  }
+}
+
 describe('buildShortcutString — recording a new binding', () => {
   it('returns null for bare modifier presses', () => {
-    expect(buildShortcutString(fakeKeyEvent({ key: 'Meta', metaKey: true }))).toBe(null);
-    expect(buildShortcutString(fakeKeyEvent({ key: 'Control', ctrlKey: true }))).toBe(null);
-    expect(buildShortcutString(fakeKeyEvent({ key: 'Alt', altKey: true }))).toBe(null);
-    expect(buildShortcutString(fakeKeyEvent({ key: 'Shift', shiftKey: true }))).toBe(null);
+    expectBuilds([
+      [{ key: 'Meta', metaKey: true }, null],
+      [{ key: 'Control', ctrlKey: true }, null],
+      [{ key: 'Alt', altKey: true }, null],
+      [{ key: 'Shift', shiftKey: true }, null],
+    ]);
   });
 
-  it('builds Cmd+B from plain meta+b', () => {
-    expect(buildShortcutString(fakeKeyEvent({ key: 'b', metaKey: true }))).toBe('Cmd+B');
+  it('builds canonical strings from e.key', () => {
+    expectBuilds([
+      [{ key: 'b', metaKey: true }, 'Cmd+B'],
+      [{ key: 'P', metaKey: true, shiftKey: true }, 'Cmd+Shift+P'],
+      [{ key: 'F11' }, 'F11'],
+      [{ key: ' ', metaKey: true }, 'Cmd+Space'],
+      [{ key: ',', metaKey: true }, 'Cmd+,'],
+      [{ key: '\\', metaKey: true }, 'Cmd+\\'],
+    ]);
   });
 
-  it('builds Cmd+Shift+P', () => {
-    expect(buildShortcutString(fakeKeyEvent({ key: 'P', metaKey: true, shiftKey: true }))).toBe('Cmd+Shift+P');
-  });
-
-  it('builds Cmd+Alt+1 from macOS ⌥1 (e.key="¡") via e.code', () => {
-    const e = fakeKeyEvent({ key: '¡', code: 'Digit1', metaKey: true, altKey: true });
-    expect(buildShortcutString(e)).toBe('Cmd+Alt+1');
-  });
-
-  it('builds Cmd+Alt+Z from macOS ⌥z (e.key="Ω") via e.code', () => {
-    const e = fakeKeyEvent({ key: 'Ω', code: 'KeyZ', metaKey: true, altKey: true });
-    expect(buildShortcutString(e)).toBe('Cmd+Alt+Z');
-  });
-
-  it('preserves F-keys as-is', () => {
-    expect(buildShortcutString(fakeKeyEvent({ key: 'F11' }))).toBe('F11');
-  });
-
-  it('normalizes space to "Space"', () => {
-    expect(buildShortcutString(fakeKeyEvent({ key: ' ', metaKey: true }))).toBe('Cmd+Space');
-  });
-
-  it('preserves symbol keys', () => {
-    expect(buildShortcutString(fakeKeyEvent({ key: ',', metaKey: true }))).toBe('Cmd+,');
-    expect(buildShortcutString(fakeKeyEvent({ key: '\\', metaKey: true }))).toBe('Cmd+\\');
+  it('builds macOS Option bindings from e.code', () => {
+    expectBuilds([
+      [{ key: '¡', code: 'Digit1', metaKey: true, altKey: true }, 'Cmd+Alt+1'],
+      [{ key: 'Ω', code: 'KeyZ', metaKey: true, altKey: true }, 'Cmd+Alt+Z'],
+    ]);
   });
 
   it('round-trips: buildShortcutString → matchesShortcut for all defaults', () => {
@@ -308,68 +246,51 @@ describe('buildShortcutString — recording a new binding', () => {
 describe('matchesShortcutQuery — Settings search', () => {
   // Representative row: command-palette → label "Command Palette", canonical
   // "Cmd+Shift+P", display on mac "⇧⌘P".
-  const label = 'Command Palette';
-  const canonical = 'Cmd+Shift+P';
-  const display = '⇧⌘P';
+  const row: [string, string, string] = ['Command Palette', 'Cmd+Shift+P', '⇧⌘P'];
 
-  it('empty query matches everything', () => {
-    expect(matchesShortcutQuery(label, canonical, display, '')).toBe(true);
-    expect(matchesShortcutQuery(label, canonical, display, '   ')).toBe(true);
-  });
+  function expectQueries(rows: Array<[[string, string, string], string, boolean]>) {
+    for (const [[label, canonical, display], query, expected] of rows) {
+      expect.soft(matchesShortcutQuery(label, canonical, display, query), `"${query}" in ${label}`).toBe(expected);
+    }
+  }
 
-  it('matches by English label substring (case-insensitive)', () => {
-    expect(matchesShortcutQuery(label, canonical, display, 'palette')).toBe(true);
-    expect(matchesShortcutQuery(label, canonical, display, 'COMMAND')).toBe(true);
-  });
-
-  it('matches by CJK label substring', () => {
-    expect(matchesShortcutQuery('命令面板', canonical, display, '面板')).toBe(true);
-    expect(matchesShortcutQuery('大纲', 'Cmd+Alt+1', '⌥⌘1', '大纲')).toBe(true);
-  });
-
-  it('matches by canonical shortcut', () => {
-    expect(matchesShortcutQuery(label, canonical, display, 'cmd+shift+p')).toBe(true);
-    expect(matchesShortcutQuery(label, canonical, display, 'Cmd+Shift+P')).toBe(true);
-  });
-
-  it('matches by display shortcut (Apple symbols)', () => {
-    expect(matchesShortcutQuery(label, canonical, display, '⇧⌘P')).toBe(true);
-    expect(matchesShortcutQuery(label, canonical, display, '⌘p')).toBe(true);
-  });
-
-  it('ignores whitespace in query', () => {
-    expect(matchesShortcutQuery(label, canonical, display, '⌘ P')).toBe(true);
-    expect(matchesShortcutQuery(label, canonical, display, 'cmd + shift + p')).toBe(true);
-  });
-
-  it('ignores whitespace in label/canonical too', () => {
-    expect(matchesShortcutQuery(' Command  Palette ', canonical, display, 'commandpalette')).toBe(true);
+  it('matches label, canonical, or display text ignoring case and whitespace', () => {
+    expectQueries([
+      // empty query matches everything
+      [row, '', true],
+      [row, '   ', true],
+      // English and CJK label substrings
+      [row, 'palette', true],
+      [row, 'COMMAND', true],
+      [['命令面板', 'Cmd+Shift+P', '⇧⌘P'], '面板', true],
+      [['大纲', 'Cmd+Alt+1', '⌥⌘1'], '大纲', true],
+      // canonical shortcut, including a partial prefix
+      [row, 'cmd+shift+p', true],
+      [row, 'Cmd+Shift+P', true],
+      [row, 'shift+p', true],
+      // display shortcut (Apple symbols)
+      [row, '⇧⌘P', true],
+      [row, '⌘p', true],
+      // whitespace in the query and in the label
+      [row, '⌘ P', true],
+      [row, 'cmd + shift + p', true],
+      [[' Command  Palette ', 'Cmd+Shift+P', '⇧⌘P'], 'commandpalette', true],
+    ]);
   });
 
   it('returns false when nothing matches', () => {
-    expect(matchesShortcutQuery(label, canonical, display, 'outline')).toBe(false);
-    expect(matchesShortcutQuery(label, canonical, display, '⌥F5')).toBe(false);
-  });
-
-  it('partial prefix of canonical still matches', () => {
-    expect(matchesShortcutQuery(label, canonical, display, 'shift+p')).toBe(true);
+    expectQueries([
+      [row, 'outline', false],
+      [row, '⌥F5', false],
+    ]);
   });
 });
 
 describe('shortcutsStore — overrides and defaults', () => {
-  it('returns default when no override is set', () => {
-    // Assuming a fresh store (other tests haven't polluted this id).
-    expect(shortcutsStore.defaults['command-palette']).toBe('Cmd+Shift+P');
-  });
-
-  it('allCommandIds includes every default', () => {
-    const ids = shortcutsStore.allCommandIds;
-    expect(ids).toContain('command-palette');
-    expect(ids).toContain('toggle-outline');
-    expect(ids).toContain('editor-bold');
-  });
-
-  it('appCommandIds excludes editor formatting commands', () => {
+  it('lists every command id and keeps editor formatting out of app commands', () => {
+    expect(shortcutsStore.allCommandIds).toEqual(
+      expect.arrayContaining(['command-palette', 'toggle-outline', 'editor-bold']),
+    );
     expect(shortcutsStore.appCommandIds).toContain('command-palette');
     expect(shortcutsStore.appCommandIds).not.toContain('editor-bold');
     expect(shortcutsStore.appCommandIds).not.toContain('editor-italic');
@@ -390,5 +311,39 @@ describe('shortcutsStore — overrides and defaults', () => {
     shortcutsStore.resetAll();
     expect(shortcutsStore.isCustomized('go-to-line')).toBe(false);
     expect(shortcutsStore.isCustomized('close-tab')).toBe(false);
+  });
+});
+
+describe('[regression] macOS separation of Ctrl and Cmd shortcuts', () => {
+  const originalIsMac = platformInfo.isMac;
+  afterEach(() => {
+    platformInfo.isMac = originalIsMac;
+  });
+
+  it('rejects Ctrl chords against Cmd shortcuts on macOS while allowing Cmd chords', () => {
+    platformInfo.isMac = true;
+    const cases: Array<[KeyOpts, string, boolean]> = [
+      [{ key: '1', code: 'Digit1', ctrlKey: true }, 'Cmd+1', false],
+      [{ key: '1', code: 'Digit1', ctrlKey: true, shiftKey: true }, 'Cmd+Shift+1', false],
+      [{ key: '!', code: 'Digit1', ctrlKey: true, shiftKey: true }, 'Cmd+Shift+1', false],
+      [{ key: '5', code: 'Digit5', ctrlKey: true, altKey: true }, 'Cmd+Alt+5', false],
+      [{ key: 'b', ctrlKey: true }, 'Cmd+B', false],
+      [{ key: '1', code: 'Digit1', metaKey: true }, 'Cmd+1', true],
+      [{ key: '!', code: 'Digit1', metaKey: true, shiftKey: true }, 'Cmd+Shift+1', true],
+      [{ key: '∞', code: 'Digit5', metaKey: true, altKey: true }, 'Cmd+Alt+5', true],
+      [{ key: 'b', metaKey: true }, 'Cmd+B', true],
+    ];
+    expectMatches(cases);
+  });
+
+  it('records and matches explicit Ctrl bindings separately from Cmd on macOS', () => {
+    platformInfo.isMac = true;
+    expect(buildShortcutString(fakeKeyEvent({ key: '1', code: 'Digit1', ctrlKey: true }))).toBe('Ctrl+1');
+    expect(buildShortcutString(fakeKeyEvent({ key: '1', code: 'Digit1', metaKey: true }))).toBe('Cmd+1');
+    expect(matchesShortcut(fakeKeyEvent({ key: '1', code: 'Digit1', ctrlKey: true }), 'Ctrl+1')).toBe(true);
+    expect(matchesShortcut(fakeKeyEvent({ key: '1', code: 'Digit1', metaKey: true }), 'Ctrl+1')).toBe(false);
+    expect(isPrimaryModifier(fakeKeyEvent({ key: '1', ctrlKey: true }))).toBe(false);
+    expect(isPrimaryModifier(fakeKeyEvent({ key: '1', metaKey: true }))).toBe(true);
+    expect(isPrimaryModifier(fakeKeyEvent({ key: '1', metaKey: true, ctrlKey: true }))).toBe(false);
   });
 });

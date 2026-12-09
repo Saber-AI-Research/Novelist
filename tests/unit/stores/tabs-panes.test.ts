@@ -1,4 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { EditorSelection, EditorState } from '@codemirror/state';
+import { EditorView } from '@codemirror/view';
 
 /**
  * [contract] tabsStore — split-pane management, tab lifecycle, and the
@@ -14,6 +16,7 @@ vi.mock('$lib/ipc/commands', () => ({
     registerWriteIgnore: vi.fn().mockResolvedValue({ status: 'ok', data: null }),
     registerOpenFile: vi.fn().mockResolvedValue({ status: 'ok', data: null }),
     writeFile: vi.fn().mockResolvedValue({ status: 'ok', data: null }),
+    writeFileIfUnchanged: vi.fn().mockResolvedValue({ status: 'ok', data: true }),
     unregisterOpenFile: vi.fn().mockResolvedValue({ status: 'ok', data: null }),
   },
 }));
@@ -43,6 +46,7 @@ beforeEach(() => {
   (commands.registerWriteIgnore as any).mockResolvedValue({ status: 'ok', data: null });
   (commands.registerOpenFile as any).mockResolvedValue({ status: 'ok', data: null });
   (commands.writeFile as any).mockResolvedValue({ status: 'ok', data: null });
+  (commands.writeFileIfUnchanged as any).mockResolvedValue({ status: 'ok', data: true });
   (commands.unregisterOpenFile as any).mockResolvedValue({ status: 'ok', data: null });
   (commands.broadcastFileRenamed as any).mockResolvedValue({ status: 'ok', data: null });
 });
@@ -347,24 +351,23 @@ describe('[contract] tabsStore.moveTabToPane', () => {
     expect(tabsStore.getPaneActiveTabId('pane-2')).toBe(bId);
   });
 
-  it('no-op when the target pane does not exist', () => {
+  it('is a no-op for a missing target pane, the source pane, or an unknown tab id', () => {
+    // target pane does not exist
     tabsStore.openTab('/a.md', '');
-    const id = tabsStore.activeTabId!;
-    tabsStore.moveTabToPane(id, 'pane-ghost');
-    expect(tabsStore.tabs).toHaveLength(1);
-  });
+    tabsStore.moveTabToPane(tabsStore.activeTabId!, 'pane-ghost');
+    expect.soft(tabsStore.tabs, 'missing target pane').toHaveLength(1);
 
-  it('no-op when the target pane is the source pane', () => {
+    // target pane is the source pane
+    tabsStore.closeAll();
     tabsStore.openTab('/a.md', '');
-    const id = tabsStore.activeTabId!;
-    tabsStore.moveTabToPane(id, 'pane-1');
-    expect(tabsStore.getPaneTabs('pane-1')).toHaveLength(1);
-  });
+    tabsStore.moveTabToPane(tabsStore.activeTabId!, 'pane-1');
+    expect.soft(tabsStore.getPaneTabs('pane-1'), 'source pane').toHaveLength(1);
 
-  it('no-op when the tab id is unknown', () => {
+    // unknown tab id
+    tabsStore.closeAll();
     tabsStore.toggleSplit();
-    expect(() => tabsStore.moveTabToPane('ghost', 'pane-2')).not.toThrow();
-    expect(tabsStore.getPaneTabs('pane-2')).toHaveLength(0);
+    expect.soft(() => tabsStore.moveTabToPane('ghost', 'pane-2'), 'unknown tab id').not.toThrow();
+    expect.soft(tabsStore.getPaneTabs('pane-2'), 'unknown tab id').toHaveLength(0);
   });
 });
 
@@ -394,7 +397,7 @@ describe('[contract] tabsStore.allTabs / dirtyTabs / saveAllDirty', () => {
     const saved = await tabsStore.saveAllDirty();
 
     expect(saved).toBe(true);
-    expect(commands.writeFile).toHaveBeenCalledTimes(2);
+    expect(commands.writeFileIfUnchanged).toHaveBeenCalledTimes(2);
     expect(tabsStore.dirtyTabs).toHaveLength(0);
   });
 
@@ -402,7 +405,7 @@ describe('[contract] tabsStore.allTabs / dirtyTabs / saveAllDirty', () => {
     tabsStore.openTab('/a.md', 'A');
     const saved = await tabsStore.saveAllDirty();
     expect(saved).toBe(true);
-    expect(commands.writeFile).not.toHaveBeenCalled();
+    expect(commands.writeFileIfUnchanged).not.toHaveBeenCalled();
   });
 
   it('saveAllDirty writes an empty dirty document instead of skipping it', async () => {
@@ -413,14 +416,14 @@ describe('[contract] tabsStore.allTabs / dirtyTabs / saveAllDirty', () => {
     const saved = await tabsStore.saveAllDirty();
 
     expect(saved).toBe(true);
-    expect(commands.writeFile).toHaveBeenCalledWith('/empty.md', '');
+    expect(commands.writeFileIfUnchanged).toHaveBeenCalledWith('/empty.md', '', 'initial');
     expect(tabsStore.dirtyTabs).toHaveLength(0);
   });
 
   it('saveAllDirty reports false and leaves the tab dirty when a write fails', async () => {
     tabsStore.openTab('/a.md', 'A');
     tabsStore.markDirty(tabsStore.activeTabId!);
-    (commands.writeFile as any).mockResolvedValueOnce({ status: 'error', error: 'disk full' });
+    (commands.writeFileIfUnchanged as any).mockResolvedValueOnce({ status: 'error', error: 'disk full' });
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
     const saved = await tabsStore.saveAllDirty();
@@ -539,5 +542,47 @@ describe('[contract] tabsStore.moveTabToPaneAt / reorderTabInPane / createPaneWi
     expect(newId).not.toBeNull();
     expect(tabsStore.getPaneTabs('pane-1').map(t => t.filePath)).toEqual(['/a.md']);
     expect(tabsStore.getPaneTabs(newId!).map(t => t.filePath)).toEqual(['/b.md']);
+  });
+});
+
+describe('[contract] tabsStore per-file position memory', () => {
+  it('captures position on tab close, restores it on reopen, migrates on rename, and clears on closeAll', async () => {
+    const doc = 'line1\nline2\nline3\nline4';
+    tabsStore.openTab('/book/ch1.md', doc);
+    const tab1 = tabsStore.activeTab!;
+    const parent = document.createElement('div');
+    document.body.appendChild(parent);
+    const view = new EditorView({
+      parent,
+      state: EditorState.create({
+        doc,
+        selection: EditorSelection.single(6, 11),
+      }),
+    });
+    Object.defineProperty(view.scrollDOM, 'scrollTop', { value: 240, configurable: true });
+    registerEditorView(tab1.id, view);
+
+    await tabsStore.closeTab(tab1.id);
+    unregisterEditorView(tab1.id);
+    view.destroy();
+    document.body.innerHTML = '';
+
+    expect(tabsStore.getRememberedFilePosition('/book/ch1.md')).toMatchObject({
+      anchor: 6,
+      head: 11,
+      scrollTop: 240,
+      docLength: doc.length,
+    });
+
+    tabsStore.openTab('/book/ch1.md', doc);
+    expect(tabsStore.activeTab?.cursorPosition).toBe(11);
+    expect(tabsStore.activeTab?.scrollPosition).toBe(240);
+
+    tabsStore.updatePath('/book/ch1.md', '/book/ch1-renamed.md');
+    expect(tabsStore.getRememberedFilePosition('/book/ch1.md')).toBeUndefined();
+    expect(tabsStore.getRememberedFilePosition('/book/ch1-renamed.md')?.head).toBe(11);
+
+    tabsStore.closeAll();
+    expect(tabsStore.getRememberedFilePosition('/book/ch1-renamed.md')).toBeUndefined();
   });
 });

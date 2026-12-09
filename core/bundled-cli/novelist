@@ -57,6 +57,13 @@ if [ -z "${BIN:-}" ] || [ ! -x "$BIN" ]; then
     exit 1
 fi
 
+# `novelist mcp` is a stdio server: the agent that launched us talks to it
+# over this process's stdin/stdout, so it must replace this shell in the
+# foreground and keep the pipes (the background launch below detaches them).
+if [ "${1:-}" = "mcp" ]; then
+    exec "$BIN" "$@"
+fi
+
 # Detached background launch keeps the shell prompt responsive. The
 # single-instance plugin in the running app receives our argv and routes
 # files/folders to windows; this process exits as soon as the plugin pipe

@@ -14,52 +14,47 @@ function stateFrom(doc: string): EditorState {
 }
 
 describe('[precision] extractHeadings', () => {
-  it('returns an empty array for a doc with no headings', () => {
-    expect(extractHeadings(stateFrom('just prose here'))).toEqual([]);
-  });
-
-  it('extracts a single H1 with trimmed text', () => {
-    const result = extractHeadings(stateFrom('# Title'));
-    expect(result).toHaveLength(1);
-    expect(result[0]).toEqual({ level: 1, text: 'Title', from: 0 });
-  });
-
-  it('captures level 1..6 with correct text', () => {
-    const doc = '# A\n## B\n### C\n#### D\n##### E\n###### F';
-    const result = extractHeadings(stateFrom(doc));
-    expect(result.map(h => h.level)).toEqual([1, 2, 3, 4, 5, 6]);
-    expect(result.map(h => h.text)).toEqual(['A', 'B', 'C', 'D', 'E', 'F']);
-  });
-
-  it('records position (from) at the start of the heading line', () => {
-    const doc = 'para\n\n## Heading';
-    const result = extractHeadings(stateFrom(doc));
-    expect(result).toHaveLength(1);
-    // "para\n\n" = 6 chars before "## Heading"
-    expect(result[0].from).toBe(6);
-  });
-
-  it('skips heading markers with no text (empty-text filter)', () => {
+  it('returns nothing when no heading has text', () => {
+    expect.soft(extractHeadings(stateFrom('just prose here')), 'no headings').toEqual([]);
     // "##" alone is a valid ATXHeading2 but has no text — must be dropped.
-    const result = extractHeadings(stateFrom('##'));
-    expect(result).toEqual([]);
+    expect.soft(extractHeadings(stateFrom('##')), 'empty-text heading').toEqual([]);
   });
 
-  it('handles CJK heading text', () => {
-    const result = extractHeadings(stateFrom('# 第一章 开始'));
-    expect(result).toHaveLength(1);
-    expect(result[0].text).toBe('第一章 开始');
+  it('extracts level, trimmed text, and line-start position in document order', () => {
+    const cases: Array<[string, string, Array<{ level?: number; text?: string; from?: number }>]> = [
+      ['single H1 with trimmed text', '# Title', [{ level: 1, text: 'Title', from: 0 }]],
+      [
+        'levels 1..6',
+        '# A\n## B\n### C\n#### D\n##### E\n###### F',
+        [
+          { level: 1, text: 'A' },
+          { level: 2, text: 'B' },
+          { level: 3, text: 'C' },
+          { level: 4, text: 'D' },
+          { level: 5, text: 'E' },
+          { level: 6, text: 'F' },
+        ],
+      ],
+      // "para\n\n" = 6 chars before "## Heading"
+      ['position at the start of the heading line', 'para\n\n## Heading', [{ from: 6 }]],
+      ['CJK heading text', '# 第一章 开始', [{ text: '第一章 开始' }]],
+      ['inline formatting characters preserved', '# Hello **World**', [{ text: 'Hello **World**' }]],
+      [
+        'document order',
+        '# A\n\nbody\n\n## B\n\n### C\n\n# D',
+        [{ from: 0 }, { from: 11 }, { from: 17 }, { from: 24 }],
+      ],
+    ];
+    for (const [label, doc, expected] of cases) {
+      expect.soft(extractHeadings(stateFrom(doc)), label).toMatchObject(expected);
+    }
   });
 
-  it('preserves inline formatting characters in heading text', () => {
-    const result = extractHeadings(stateFrom('# Hello **World**'));
-    expect(result[0].text).toBe('Hello **World**');
-  });
-
-  it('returns headings in document order', () => {
-    const doc = '# A\n\nbody\n\n## B\n\n### C\n\n# D';
-    const froms = extractHeadings(stateFrom(doc)).map(h => h.from);
-    const sorted = [...froms].sort((a, b) => a - b);
-    expect(froms).toEqual(sorted);
+  it('ignores ATX headings inside blockquotes', () => {
+    const doc = '# 正文标题\n\n> # 引用内标题\n> ## 引用二级\n\n## 下一章';
+    expect(extractHeadings(stateFrom(doc))).toMatchObject([
+      { level: 1, text: '正文标题' },
+      { level: 2, text: '下一章' },
+    ]);
   });
 });
