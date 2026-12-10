@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { markdown } from '@codemirror/lang-markdown';
-import { toggleWrap, toggleLinePrefix } from '$lib/editor/formatting';
+import { insertTable, toggleWrap, toggleLinePrefix } from '$lib/editor/formatting';
 
 /**
  * Unit tests for `toggleWrap`.
@@ -147,5 +147,31 @@ describe('toggleLinePrefix', () => {
     view.dispatch({ selection: { anchor: 0 } });
     toggleLinePrefix(view, '#');
     expect(view.state.doc.toString()).toBe('# #话题 text');
+  });
+});
+
+describe('insertTable', () => {
+  let view: EditorView | null = null;
+  afterEach(() => {
+    view?.destroy();
+    view = null;
+    document.body.innerHTML = '';
+  });
+  const table = (cell = '') => `| Column 1 | Column 2 | Column 3 |\n| --- | --- | --- |\n| ${cell} |  |  |`;
+
+  it('starts a separate block after a line of text and puts the caret in the first cell', () => {
+    view = makeView('第一段。\n第二段。');
+    view.dispatch({ selection: { anchor: 2 } });
+    insertTable(view);
+    expect(view.state.doc.toString()).toBe(`第一段。\n\n${table()}\n\n第二段。`);
+    view.dispatch(view.state.replaceSelection('甲'));
+    expect(view.state.doc.toString()).toContain(table('甲'));
+  });
+
+  it('uses a blank line in place, still apart from the text above', () => {
+    view = makeView('第一段。\n');
+    view.dispatch({ selection: { anchor: view.state.doc.length } });
+    insertTable(view);
+    expect(view.state.doc.toString()).toBe(`第一段。\n\n${table()}`);
   });
 });

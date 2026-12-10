@@ -7,6 +7,7 @@
   import { syntaxHighlighting, defaultHighlightStyle } from '@codemirror/language';
   import { commands } from '$lib/ipc/commands';
   import { projectStore } from '$lib/stores/project.svelte';
+  import { platform } from '$lib/stores/platform.svelte';
   import { t } from '$lib/i18n';
   import { registerRenameFlushProvider } from '$lib/services/rename-coordinator';
   import { registerProjectSwitchFlushProvider } from '$lib/services/project-switch-coordinator';
@@ -33,7 +34,8 @@
   const draftTheme = EditorView.theme({
     '&': {
       height: '100%',
-      fontSize: '13.5px',
+      // iOS zooms the page when a focused field is under 16px.
+      fontSize: platform.isMobile ? '16px' : '13.5px',
       backgroundColor: 'var(--novelist-bg)',
       color: 'var(--novelist-text)',
     },

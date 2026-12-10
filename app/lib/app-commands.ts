@@ -11,6 +11,7 @@ import { pendingAiTalkAction } from '$lib/components/ai-talk/pending-action.svel
 import * as fmt from '$lib/editor/formatting';
 import { applyBlockTransform, type BlockTransformTarget } from '$lib/editor/block-transform';
 import { deleteCurrentParagraph } from '$lib/editor/delete-paragraph';
+import { openOrRefocusSearch } from '$lib/editor/search-panel';
 import { i18n, t as tFn, tIn } from '$lib/i18n';
 import { pathDirname } from '$lib/utils/path';
 
@@ -146,6 +147,11 @@ export function registerAppCommands(ctx: AppCommandContext) {
     if (tabsStore.activeTab && projectStore.dirPath) ctx.openMovePalette();
   }});
   reg({ id: 'project-search', labelKey: 'command.projectSearch', shortcut: 'Cmd+Shift+F', handler: ctx.toggleProjectSearch });
+  // Runs synchronously: iOS only raises the keyboard for a focus() made
+  // inside the tap. Cmd+F itself stays in the editor keymap.
+  reg({ id: 'find-in-document', labelKey: 'command.findInDocument', shortcut: 'Cmd+F', available: () => !!getActiveEditorView(), handler: () => {
+    const view = getActiveEditorView(); if (view) openOrRefocusSearch(view);
+  }});
   reg({
     id: 'image-host.upload-all',
     labelKey: 'command.imageHostUploadAll',
@@ -262,6 +268,9 @@ export function registerAppCommands(ctx: AppCommandContext) {
   }});
   reg({ id: 'editor-strikethrough', labelKey: 'command.strikethrough', shortcut: shortcutsStore.get('editor-strikethrough'), handler: () => {
     const view = getActiveEditorView(); if (view) fmt.toggleWrap(view, '~~');
+  }});
+  reg({ id: 'editor-insert-table', labelKey: 'command.insertTable', handler: () => {
+    const view = getActiveEditorView(); if (view) fmt.insertTable(view);
   }});
   reg({ id: 'editor-delete-paragraph', labelKey: 'command.deleteParagraph', handler: () => {
     const view = getActiveEditorView(); if (view) deleteCurrentParagraph(view);

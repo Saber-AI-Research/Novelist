@@ -12,6 +12,8 @@ import { invoke } from '@tauri-apps/api/core';
 import { open as shellOpen } from '@tauri-apps/plugin-shell';
 import { imeComposingField } from './ime-guard';
 import { rootScale } from './root-scale';
+import { longPress } from '$lib/actions/long-press';
+import { clampPopup } from '$lib/actions/clamp-to-viewport';
 import { fileManagerLabel } from '$lib/utils/platform-labels';
 import { platform } from '$lib/stores/platform.svelte';
 import { readLocalImageDataUri } from '$lib/services/image-host';
@@ -218,13 +220,21 @@ class ImageWidget extends WidgetType {
     const documentDir = this.documentDir;
     const isLocalImg = !imgSrc.startsWith('http://') && !imgSrc.startsWith('https://') && !imgSrc.startsWith('data:');
 
-    wrapper.addEventListener('contextmenu', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
+    const openMenu = (clientX: number, clientY: number) => {
+      if (!wrapper.isConnected) return;
       document.querySelectorAll('.cm-image-context-menu').forEach(el => el.remove());
       const pos = view.posAtDOM(wrapper);
       const line = view.state.doc.lineAt(pos);
-      new ImageContextMenu(view, imgSrc, imgAlt, line.from, line.to, e.clientX, e.clientY, isLocalImg, documentDir);
+      new ImageContextMenu(view, imgSrc, imgAlt, line.from, line.to, clientX, clientY, isLocalImg, documentDir);
+    };
+    // iOS raises no `contextmenu` for a long-press; Android does, and
+    // `longPress` claims (prevents) it so the menu opens once.
+    longPress(wrapper, { onLongPress: (e) => openMenu(e.clientX, e.clientY) });
+    wrapper.addEventListener('contextmenu', (e) => {
+      if (e.defaultPrevented) return;
+      e.preventDefault();
+      e.stopPropagation();
+      openMenu(e.clientX, e.clientY);
     });
 
     return wrapper;
@@ -346,9 +356,10 @@ class ImageContextMenu {
       const el = document.createElement('div');
       el.className = 'cm-image-context-menu-item' + (item.danger ? ' cm-image-context-menu-item-danger' : '');
       el.textContent = item.label;
-      // pointerdown covers mouse, pen and touch (Android opens this menu on
-      // long-press); cancelling it keeps the editor focus and selection.
-      el.addEventListener('pointerdown', (e) => {
+      // Cancelling the press keeps the editor focus and selection. Act on
+      // `click`: WebKit grants clipboard access to a finished tap only.
+      el.addEventListener('mousedown', (e) => e.preventDefault());
+      el.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
         item.action();
@@ -363,18 +374,11 @@ class ImageContextMenu {
     this.dom.style.top = `${clientY / scale}px`;
     document.body.appendChild(this.dom);
 
-    requestAnimationFrame(() => {
-      if (!this.dom) return;
-      const rect = this.dom.getBoundingClientRect();
-      if (rect.bottom > window.innerHeight) {
-        this.dom.style.top = `${(clientY - rect.height) / scale}px`;
-      }
-      if (rect.right > window.innerWidth) {
-        this.dom.style.left = `${(clientX - rect.width) / scale}px`;
-      }
-    });
+    clampPopup(this.dom);
 
-    const onClickOutside = (e: MouseEvent) => {
+    // A new press, not `mousedown`: lifting the finger of the long-press that
+    // opened the menu may still synthesize mouse events on the image.
+    const onPressOutside = (e: PointerEvent) => {
       if (this.dom && !this.dom.contains(e.target as Node)) {
         this.destroy();
       }
@@ -383,11 +387,12 @@ class ImageContextMenu {
       if (e.key === 'Escape') this.destroy();
     };
     setTimeout(() => {
-      document.addEventListener('mousedown', onClickOutside);
+      if (!this.dom) return;
+      document.addEventListener('pointerdown', onPressOutside, true);
       document.addEventListener('keydown', onEscape);
     }, 0);
     this.cleanup = () => {
-      document.removeEventListener('mousedown', onClickOutside);
+      document.removeEventListener('pointerdown', onPressOutside, true);
       document.removeEventListener('keydown', onEscape);
     };
   }

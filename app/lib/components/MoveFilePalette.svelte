@@ -280,7 +280,7 @@
     max-height: calc(var(--novelist-vv-height, 100vh) - 56px);
     border-top: none;
     border-radius: 0 0 14px 14px;
-    padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+    padding: var(--novelist-safe-top, 0px) env(safe-area-inset-right) 0 env(safe-area-inset-left);
   }
   :global(html[data-layout='phone']) .palette-item,
   :global(html[data-layout='phone']) .palette-subject {

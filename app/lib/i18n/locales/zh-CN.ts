@@ -588,6 +588,7 @@ export const zhCN: TranslationMap = {
 
   'command.commandPalette': '命令面板',
   'command.projectSearch': '在项目中搜索',
+  'command.findInDocument': '在当前文档中查找替换',
   'command.toggleSplit': '切换分屏',
   'command.newFile': '新建文件',
   'command.newProject': '从模板新建项目',
@@ -613,6 +614,7 @@ export const zhCN: TranslationMap = {
   'command.bold': '粗体',
   'command.italic': '斜体',
   'command.insertLink': '插入链接',
+  'command.insertTable': '插入表格',
   'command.toggleHeading': '切换标题',
   'command.inlineCode': '行内代码',
   'command.strikethrough': '删除线',

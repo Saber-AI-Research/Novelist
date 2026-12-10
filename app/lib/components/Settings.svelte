@@ -66,6 +66,13 @@
   /** Phone layout shows either the section list or one section page. */
   let phoneSectionOpen = $state(requestedSection !== null);
   let phoneLayout = $derived(platform.layout === 'phone');
+  // Narrowing the window (Split View, Stage Manager) keeps the section being
+  // read instead of dropping back to the section list.
+  let wasPhoneLayout = untrack(() => phoneLayout);
+  $effect.pre(() => {
+    if (phoneLayout && !wasPhoneLayout) phoneSectionOpen = true;
+    wasPhoneLayout = phoneLayout;
+  });
   let dialogEl = $state<HTMLDivElement | null>(null);
   let phoneBackButton = $state<HTMLButtonElement | null>(null);
 
@@ -2196,7 +2203,10 @@
 /* Tablets keep the two-column dialog, clamped to the visible viewport. */
 .settings-dialog-mobile:not(.settings-dialog-phone) {
   max-width: min(820px, calc(100vw - 32px));
-  height: min(640px, calc(var(--novelist-vv-height, 100dvh) - 32px));
+  height: min(640px, 100%);
+}
+:global(html[data-mobile='true']:not([data-layout='phone'])) .settings-overlay-touch {
+  padding: var(--novelist-dialog-inset);
 }
 .settings-dialog-mobile:not(.settings-dialog-phone) .settings-nav {
   width: 190px;
@@ -2266,7 +2276,7 @@
   border: none;
   border-radius: 0;
   box-shadow: none;
-  padding-top: env(safe-area-inset-top, 0px);
+  padding-top: var(--novelist-safe-top, 0px);
   padding-left: env(safe-area-inset-left, 0px);
   padding-right: env(safe-area-inset-right, 0px);
 }

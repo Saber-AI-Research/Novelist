@@ -23,6 +23,8 @@ import { syntaxTree } from '@codemirror/language';
 import { StateField, type EditorState, type Range } from '@codemirror/state';
 import { imeComposingField } from './ime-guard';
 import { rootScale } from './root-scale';
+import { clampPopup } from '$lib/actions/clamp-to-viewport';
+import { platform } from '$lib/stores/platform.svelte';
 import { isBlockContainer } from './markdown-extensions';
 
 /* ── Model ────────────────────────────────────────────────── */
@@ -468,6 +470,9 @@ class TableWidget extends WidgetType {
     this.rowToolbar = this.buildRowToolbar(tableEl, view);
     this.colToolbar = this.buildColToolbar(tableEl, view);
     controls.append(this.rowToolbar, this.colToolbar);
+    // The context menu is the only other place to delete a table, and a touch
+    // long-press in a cell belongs to text selection.
+    if (platform.isMobile) controls.append(this.buildTableToolbar(tableEl, view));
     const scroller = document.createElement('div');
     scroller.className = 'cm-novelist-table-scroll';
     scroller.appendChild(tableEl);
@@ -738,6 +743,27 @@ class TableWidget extends WidgetType {
     return bar;
   }
 
+  private buildTableToolbar(tableEl: HTMLElement, view: EditorView): HTMLElement {
+    const bar = document.createElement('div');
+    bar.className = 'cm-novelist-table-toolbar cm-novelist-table-toolbar-table';
+    bar.contentEditable = 'false';
+    bar.setAttribute('role', 'group');
+    bar.setAttribute('aria-label', 'Table actions');
+    bar.appendChild(makeToolButton(ICON.trash, MENU.delTable, () => {
+      if (!this.composing) this.deleteTable(tableEl, view);
+    }));
+    return bar;
+  }
+
+  private deleteTable(tableEl: HTMLElement, view: EditorView) {
+    const range = currentTableRange(view, tableEl);
+    if (!range) return;
+    // Remove the table block (and a trailing newline if present).
+    const to = Math.min(range.to + 1, view.state.doc.length);
+    view.dispatch({ changes: { from: range.from, to, insert: '' }, selection: { anchor: range.from } });
+    view.focus();
+  }
+
   private refreshToolbars() {
     if (!this.rowToolbar || !this.colToolbar) return;
     const row = this.active?.row ?? -1;
@@ -804,23 +830,11 @@ class TableWidget extends WidgetType {
     item(MENU.alignCenter, () => applyStructural(view, tableEl, t => setAlignment(t, c, 'center'), () => ({ row: r, col: c })));
     item(MENU.alignRight, () => applyStructural(view, tableEl, t => setAlignment(t, c, 'right'), () => ({ row: r, col: c })));
     sep();
-    item(MENU.delTable, () => {
-      const range = currentTableRange(view, tableEl);
-      if (!range) return;
-      // Remove the table block (and a trailing newline if present).
-      const to = Math.min(range.to + 1, view.state.doc.length);
-      view.dispatch({ changes: { from: range.from, to, insert: '' }, selection: { anchor: range.from } });
-      view.focus();
-    }, true);
+    item(MENU.delTable, () => this.deleteTable(tableEl, view), true);
 
     document.body.appendChild(menu);
     this.menu = menu;
-    const viewport = window.visualViewport;
-    const width = (viewport?.width ?? window.innerWidth) / scale;
-    const height = (viewport?.height ?? window.innerHeight) / scale;
-    menu.style.maxHeight = `${Math.max(0, height - 16)}px`;
-    menu.style.left = `${clamp(e.clientX / scale, 8, Math.max(8, width - menu.offsetWidth - 8))}px`;
-    menu.style.top = `${clamp(e.clientY / scale, 8, Math.max(8, height - menu.offsetHeight - 8))}px`;
+    clampPopup(menu);
     menu.addEventListener('keydown', (event) => {
       event.stopPropagation();
       if (event.key === 'Escape') {

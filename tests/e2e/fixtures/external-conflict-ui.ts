@@ -72,10 +72,16 @@ export function externalConflictUiTests(touch: boolean) {
       const message = dialog.getByRole('region');
       await message.focus();
       await expect(message).toBeFocused();
+      // Arrow keys must not put the caret back into the editor behind the dialog.
+      await app.keyboard.press('ArrowDown');
+      await expect(message).toBeFocused();
       const overflows = await message.evaluate(el => el.scrollHeight > el.clientHeight);
       if (overflows) {
-        await app.keyboard.press('ArrowDown');
-        await expect.poll(() => message.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+        // A key pressed before the resized layout is committed scrolls nothing.
+        await expect.poll(async () => {
+          await app.keyboard.press('ArrowDown');
+          return message.evaluate(el => el.scrollTop);
+        }).toBeGreaterThan(0);
       }
       await app.screenshot({ path: testInfo.outputPath('unsaved-long-name.png') });
       const handled = await back(app);

@@ -72,6 +72,8 @@
   import { rootScale } from '$lib/editor/root-scale';
   import * as fmt from '$lib/editor/formatting';
   import { makeResizeHandler } from '$lib/utils/resize-drag';
+  import { layoutRightPanels } from '$lib/utils/panel-layout';
+  import { clampToViewport } from '$lib/actions/clamp-to-viewport';
   import { handleTitlebarDrag } from '$lib/utils/window-drag';
   import { useWindowTitle } from '$lib/composables/window-title.svelte';
   import { promptGoToLine } from '$lib/utils/go-to-line';
@@ -170,7 +172,7 @@
   }
 
   // Divider `i` sits between columns i-1 and i and redistributes width between
-  // them. Returns a fresh mousedown handler bound to that divider index.
+  // them. Returns a fresh pointerdown handler bound to that divider index.
   function startDividerDrag(i: number) {
     return makeResizeHandler({
       shouldStart: () => tabsStore.panes.length > 1,
@@ -214,7 +216,7 @@
     setDragging: (v) => { isDraggingRightPanel = v; },
     init: (e) => ({
       x: e.clientX,
-      w: effectiveRightPanelWidth,
+      w: panelChainVisible ? rightPanels.panelWidth : rightPanels.outlineWidth,
       aiTalk: isAiTalkRightPanel(),
     }),
     // Dragging left increases width (right panel grows leftward)
@@ -250,31 +252,11 @@
     }
   });
 
-  const EDITOR_MIN_WIDTH = 560;
   let activeExtensionPanel = $derived(
     extensionStore.activePanelId
       ? extensionStore.panels.find(p => p.pluginId === extensionStore.activePanelId)
       : undefined,
   );
-  let effectiveRightPanelWidth = $derived.by(() => {
-    const desired = !uiStore.activeRightPanel && activeExtensionPanel?.pluginId === 'ai-talk'
-      ? uiStore.aiTalkPanelWidth
-      : uiStore.rightPanelWidth;
-    if (platform.layout !== 'tablet') return desired;
-    const sidebarWidth = !uiStore.sidebarIsDrawer && uiStore.sidebarVisible ? uiStore.sidebarWidth : 0;
-    const maxDocked = platform.viewportWidth - sidebarWidth - EDITOR_MIN_WIDTH;
-    return maxDocked >= 280 ? Math.min(desired, maxDocked) : desired;
-  });
-  // --- Touch shell: right-panel sheet + horizontal panel bar ---------------
-  // Phone: every right panel (AI Talk included) is a full sheet. Tablet:
-  // a panel docks only while the editor keeps a useful width; otherwise it
-  // overlays as a side sheet. Desktop layout keeps the docked column.
-  let rightPanelAsSheet = $derived.by(() => {
-    if (platform.layout === 'desktop') return false;
-    if (platform.layout === 'phone') return true;
-    const sidebarWidth = !uiStore.sidebarIsDrawer && uiStore.sidebarVisible ? uiStore.sidebarWidth : 0;
-    return platform.viewportWidth - sidebarWidth - effectiveRightPanelWidth < EDITOR_MIN_WIDTH;
-  });
   // Mirrors the desktop column's priority chain (draft › … › extension).
   let panelChainVisible = $derived(
     (uiStore.draftVisible && !!tabsStore.activeTab)
@@ -285,6 +267,46 @@
     || activeExtensionPanel?.pluginId === 'ai-talk'
     || (!!activeExtensionPanel && !!tabsStore.activeTab),
   );
+  // --- Touch shell: right-panel sheet + horizontal panel bar ---------------
+  // Phone: every right panel (AI Talk included) is a full sheet. Tablet:
+  // panels dock only while the editor keeps a useful width; otherwise they
+  // overlay as a side sheet. Desktop layout keeps the docked column.
+  let rightPanels = $derived(layoutRightPanels({
+    layout: platform.layout,
+    viewportWidth: platform.viewportWidth,
+    sidebarWidth: !uiStore.sidebarIsDrawer && uiStore.sidebarVisible ? uiStore.sidebarWidth : 0,
+    outlineOpen: uiStore.outlineVisible,
+    panelOpen: panelChainVisible,
+    outlineWidth: uiStore.rightPanelWidth,
+    panelWidth: !uiStore.activeRightPanel && activeExtensionPanel?.pluginId === 'ai-talk'
+      ? uiStore.aiTalkPanelWidth
+      : uiStore.rightPanelWidth,
+  }));
+  let rightPanelAsSheet = $derived(rightPanels.asSheet);
+  // Without room for both, the other panel covers a still-open outline (a
+  // narrower window must not forget that the outline was open).
+  let outlineDocked = $derived(uiStore.outlineVisible && (rightPanels.fitsBoth || !panelChainVisible));
+  // Opening one of the two where only one fits replaces the other, whichever
+  // path opened it (panel bar, shortcut, command palette, sidebar button).
+  let outlineWasOpen = false;
+  let panelWasOpen = false;
+  $effect(() => {
+    const outlineOpen = uiStore.outlineVisible;
+    const panelOpen = panelChainVisible;
+    const fitsBoth = rightPanels.fitsBoth;
+    untrack(() => {
+      if (outlineOpen && panelOpen && !fitsBoth) {
+        if (!outlineWasOpen) {
+          uiStore.activeRightPanel = null;
+          extensionStore.activePanelId = null;
+        } else if (!panelWasOpen) {
+          uiStore.outlineVisible = false;
+        }
+      }
+      outlineWasOpen = uiStore.outlineVisible;
+      panelWasOpen = panelChainVisible;
+    });
+  });
   let sheetPanel = $derived<'chain' | 'outline' | null>(
     !rightPanelAsSheet ? null
       : panelChainVisible ? 'chain'
@@ -391,9 +413,12 @@
   let showFormatBar = $derived(
     platform.touchShell && !!activeEditorRef && (editorFocused || platform.layout !== 'phone'),
   );
-  // Phones hide the panel bar while typing so the editor keeps its rows.
+  // Phones hide the panel bar while typing so the editor keeps its rows, and
+  // so does a landscape iPad once its keyboard takes half the screen.
   let showPanelBar = $derived(
-    platform.touchShell && !(platform.layout === 'phone' && (editorFocused || platform.keyboardOpen)),
+    platform.touchShell
+      && !platform.keyboardCramped
+      && !(platform.layout === 'phone' && (editorFocused || platform.keyboardOpen)),
   );
 
   // Opening a file from the drawer returns to the editor.
@@ -1232,8 +1257,9 @@
   onclick={closeEditorCtxMenu}
   oncontextmenu={(e: MouseEvent) => {
     // Mobile: long-press/selection callouts (copy, paste, look up, dictation)
-    // stay native; formatting lives in the touch format bar instead.
-    if (platform.isMobile) return;
+    // stay native; formatting lives in the touch format bar instead. A
+    // trackpad's secondary click gets the same menu as on the desktop.
+    if (platform.isMobile && !platform.mousePointer) return;
     const target = e.target as HTMLElement | null;
     if (!target) { e.preventDefault(); return; }
     // Inside the editor: show a styled custom menu (matches the app theme)
@@ -1284,6 +1310,7 @@
     tabindex="-1"
     class="context-menu"
     data-testid="editor-context-menu"
+    use:clampToViewport={{ enabled: platform.isMobile, x: editorCtxMenu.x, y: editorCtxMenu.y }}
     style="left: {editorCtxMenu.x}px; top: {editorCtxMenu.y}px;"
     onclick={(e) => e.stopPropagation()}
     oncontextmenu={(e) => e.preventDefault()}
@@ -1506,7 +1533,7 @@
             <path d="M10 4L6 8l4 4" />
           </svg>
         </button>
-        <div class="panel-resize-handle" onmousedown={startLeftSidebarDrag}></div>
+        <div class="panel-resize-handle" data-testid="sidebar-resize-handle" onpointerdown={startLeftSidebarDrag}></div>
       </div>
     {:else if projectStore.isOpen}
       <button
@@ -1532,7 +1559,7 @@
           {#if !platform.singlePane || pane.id === tabsStore.activePaneId}
           {#if i > 0 && !platform.singlePane}
             <!-- svelte-ignore a11y_no_static_element_interactions -->
-            <div class="split-divider" onmousedown={startDividerDrag(i)}></div>
+            <div class="split-divider" onpointerdown={startDividerDrag(i)}></div>
           {/if}
           <div class="flex flex-col min-w-0" style="flex: {platform.singlePane ? 1 : paneFlex(i)} 1 0%;">
             <EditorPane
@@ -1559,15 +1586,15 @@
       <!-- Resize handle for right panel -->
       {#if rightPanelContentVisible}
         <!-- svelte-ignore a11y_no_static_element_interactions -->
-        <div class="panel-resize-handle" onmousedown={startRightPanelDrag}></div>
+        <div class="panel-resize-handle" data-testid="right-panel-resize-handle" onpointerdown={startRightPanelDrag}></div>
       {/if}
       <!-- Panel content -->
-      {#if uiStore.outlineVisible}
-        <div class="overflow-y-auto" style="width: {uiStore.rightPanelWidth}px; border-right: 1px solid var(--novelist-border-subtle, var(--novelist-border));">
+      {#if outlineDocked}
+        <div class="overflow-y-auto" data-testid="outline-docked" style="width: {rightPanels.outlineWidth}px; border-right: 1px solid var(--novelist-border-subtle, var(--novelist-border));">
           {@render outlinePanel(false)}
         </div>
       {/if}
-      {@render panelChain(`${effectiveRightPanelWidth}px`, false)}
+      {@render panelChain(`${rightPanels.panelWidth}px`, false)}
       {#if !platform.touchShell}
       <!-- Vertical toggle tabs -->
       <div
@@ -1942,6 +1969,7 @@
     flex-shrink: 0;
     width: 5px;
     cursor: col-resize;
+    touch-action: none;
     background: var(--novelist-border-subtle, var(--novelist-border));
     transition: background 150ms;
   }
@@ -1950,14 +1978,46 @@
   }
 
   .panel-resize-handle {
+    position: relative;
     flex-shrink: 0;
     width: 4px;
     cursor: col-resize;
+    touch-action: none;
     background: var(--novelist-border-subtle, var(--novelist-border));
     transition: background 150ms;
   }
   .panel-resize-handle:hover {
     background: var(--novelist-accent);
+  }
+
+  /* Touch: the line stays 4px, its grab area reaches 12px into both
+     neighbours, and a grip shows that it can be dragged. */
+  @media (pointer: coarse) {
+    .panel-resize-handle::before {
+      content: '';
+      position: absolute;
+      inset: 0 -12px;
+      z-index: 60;
+    }
+    .panel-resize-handle::after {
+      content: '';
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      z-index: 60;
+      width: 5px;
+      height: 36px;
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--novelist-text-secondary) 55%, transparent);
+      transform: translate(-50%, -50%);
+      pointer-events: none;
+    }
+  }
+  /* The touch toolbar owns the sidebar toggle; the 12px hover tab would only
+     swallow presses meant for the resize grip. */
+  .app-shell-touch .sidebar-toggle-handle,
+  .app-shell-touch .sidebar-reopen-handle {
+    display: none;
   }
 
   .sidebar-edge {
@@ -2162,7 +2222,7 @@
   }
 
   :global(html[data-mobile='true']) .operation-error-toast {
-    top: calc(env(safe-area-inset-top, 0px) + 52px);
+    top: calc(var(--novelist-safe-top, 0px) + 52px);
     right: max(12px, env(safe-area-inset-right, 0px));
     bottom: auto;
     width: min(420px, calc(100vw - 24px));

@@ -38,7 +38,13 @@ const GESTURE_TAIL_MS = 600;
 const claimedPointerDowns = new WeakSet<Event>();
 
 /** Long-press inside text fields stays native (caret, selection, paste menu). */
-const EDITABLE_SELECTOR = 'input, textarea, select, [contenteditable]:not([contenteditable="false"])';
+function inEditable(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  // Nearest boundary wins: a `contenteditable="false"` widget inside an
+  // editor (an image, a chart) is not a text field.
+  const host = target.closest('input, textarea, select, [contenteditable]');
+  return !!host && host.getAttribute('contenteditable') !== 'false';
+}
 
 export function longPress(
   node: HTMLElement,
@@ -95,7 +101,7 @@ export function longPress(
     }
     if (claimedPointerDowns.has(e)) return;
     claimedPointerDowns.add(e);
-    if (e.target instanceof Element && e.target.closest(EDITABLE_SELECTOR)) return;
+    if (inEditable(e.target)) return;
 
     stopTracking();
     clearTailTimer();
@@ -143,7 +149,7 @@ export function longPress(
   }
 
   function onContextMenu(e: MouseEvent) {
-    if (e.target instanceof Element && e.target.closest(EDITABLE_SELECTOR)) return;
+    if (inEditable(e.target)) return;
     if (fired) {
       e.preventDefault();
       e.stopPropagation();

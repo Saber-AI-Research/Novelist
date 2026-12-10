@@ -510,6 +510,34 @@ const novelistTheme = EditorView.theme({
     backgroundColor: 'color-mix(in srgb, var(--novelist-accent) 55%, transparent)',
     outline: '1px solid var(--novelist-accent)',
   },
+  '@media (pointer: coarse)': {
+    '.cm-panel.cm-search': {
+      padding: '8px calc(var(--novelist-touch-target) + 4px) 8px 8px',
+    },
+    '.cm-search-row .cm-textfield, .cm-search-row .cm-button': {
+      minHeight: 'var(--novelist-touch-target)',
+    },
+    '.cm-search-row .cm-button': {
+      padding: '4px 14px',
+      fontSize: '14px',
+    },
+    '.cm-panel.cm-search label': {
+      minHeight: 'var(--novelist-touch-target)',
+      padding: '0 6px',
+      fontSize: '14px',
+    },
+    '.cm-panel.cm-search input[type=checkbox]': {
+      width: '20px',
+      height: '20px',
+    },
+    '.cm-panel.cm-search [name=close]': {
+      top: '4px',
+      right: '2px',
+      width: 'var(--novelist-touch-target)',
+      height: 'var(--novelist-touch-target)',
+      fontSize: '24px',
+    },
+  },
 });
 
 export type FileType = 'markdown' | 'json' | 'plaintext';

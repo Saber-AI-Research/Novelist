@@ -67,7 +67,8 @@
   const isProse = $derived(!node.is_dir && /\.(md|markdown|txt)$/i.test(node.name));
   // iOS lifts a draggable element on long-press, which would steal the
   // long-press menu; touch moves go through the menu's "Move to…" instead.
-  const rowDraggable = $derived(platform.isMobile ? 'false' : 'true');
+  // A trackpad has no long-press, so it drags as on the desktop.
+  const rowDraggable = $derived(platform.rowDragAvailable ? 'true' : 'false');
 
   // Right-aligned compact word count ("942" / "1.5k") with full tooltip ("2,233 字 · 8 分钟前").
   const wordCount = $derived(fileMetaStore.showFileMeta ? fileMetaStore.wordCounts[node.path] : undefined);

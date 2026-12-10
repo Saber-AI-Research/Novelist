@@ -50,6 +50,27 @@ export default defineConfig<{ mockPlatform: 'macos' | 'ios' | 'android' }>({
       use: { ...devices['iPad (gen 7) landscape'], mockPlatform: 'ios' },
     },
     {
+      // 13" iPad in landscape: wide enough for a desktop window, still touch.
+      name: 'ipad-pro-landscape',
+      testMatch: '**/mobile/**/*.spec.ts',
+      use: {
+        ...devices['iPad Pro 11 landscape'],
+        viewport: { width: 1366, height: 1024 },
+        screen: { width: 1366, height: 1024 },
+        mockPlatform: 'ios',
+      },
+    },
+    {
+      name: 'ipad-mini',
+      testMatch: '**/mobile/**/*.spec.ts',
+      use: {
+        ...devices['iPad Mini'],
+        viewport: { width: 744, height: 1133 },
+        screen: { width: 744, height: 1133 },
+        mockPlatform: 'ios',
+      },
+    },
+    {
       name: 'android-phone',
       testMatch: '**/mobile/**/*.spec.ts',
       use: { ...devices['Pixel 7'], mockPlatform: 'android' },

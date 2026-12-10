@@ -176,7 +176,7 @@
       role="tab"
       tabindex="0"
       aria-selected={tab.id === paneActiveTabId}
-      draggable={platform.isMobile ? 'false' : 'true'}
+      draggable={platform.rowDragAvailable ? 'true' : 'false'}
       ondragstart={(e) => handleDragStart(e, tab.id)}
       ondragend={handleDragEnd}
       onclick={() => handleTabClick(tab.id)}
@@ -404,6 +404,7 @@
       height: var(--novelist-touch-target);
     }
     .tab-bar {
+      overflow-y: hidden;
       -webkit-overflow-scrolling: touch;
       overscroll-behavior-x: contain;
     }
@@ -412,7 +413,15 @@
       -webkit-user-select: none;
       user-select: none;
     }
+    /* The pill keeps its size; the tab takes taps over the full bar height. */
+    .tab-item::before {
+      content: '';
+      position: absolute;
+      inset: -9px 0;
+    }
     .close-btn {
+      position: relative;
+      z-index: 1;
       width: var(--novelist-touch-target);
       height: var(--novelist-touch-target);
       margin-left: 0;

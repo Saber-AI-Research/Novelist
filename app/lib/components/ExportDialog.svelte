@@ -548,9 +548,11 @@
     top: var(--novelist-vv-top, 0px);
     bottom: auto;
     height: var(--novelist-vv-height, 100dvh);
+    padding: var(--novelist-dialog-inset);
   }
   :global(html[data-mobile='true']) .export-card {
-    max-height: calc(100% - 32px);
+    max-height: 100%;
+    margin: 0;
     overflow-y: auto;
   }
   :global(html[data-mobile='true']) .export-card button {
@@ -558,6 +560,7 @@
   }
   :global(html[data-layout='phone']) .export-overlay {
     align-items: flex-end;
+    padding: var(--novelist-safe-top, 0px) 0 0;
   }
   :global(html[data-layout='phone']) .export-card {
     max-width: none;

@@ -588,6 +588,7 @@ export const en: TranslationMap = {
 
   'command.commandPalette': 'Command Palette',
   'command.projectSearch': 'Search in Project',
+  'command.findInDocument': 'Find and Replace in Document',
   'command.toggleSplit': 'Toggle Split View',
   'command.newFile': 'New File',
   'command.newProject': 'New Project from Template',
@@ -613,6 +614,7 @@ export const en: TranslationMap = {
   'command.bold': 'Bold',
   'command.italic': 'Italic',
   'command.insertLink': 'Insert Link',
+  'command.insertTable': 'Insert Table',
   'command.toggleHeading': 'Toggle Heading',
   'command.inlineCode': 'Inline Code',
   'command.strikethrough': 'Strikethrough',

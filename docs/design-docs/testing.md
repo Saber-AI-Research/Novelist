@@ -163,9 +163,13 @@ whenever possible.
 
 ## Mobile browser projects
 
-`playwright.config.ts` adds `iphone`, `ipad`, `ipad-landscape` and
-`android-phone` projects that run only `tests/e2e/specs/mobile/**`; the
-desktop projects ignore that folder. Each project sets the `mockPlatform`
+`playwright.config.ts` adds `iphone`, `ipad`, `ipad-landscape`,
+`ipad-pro-landscape` (13", 1366 px: as wide as a desktop window but touch),
+`ipad-mini` (744 px) and `android-phone` projects that run only
+`tests/e2e/specs/mobile/**`; the desktop projects ignore that folder.
+`tests/e2e/fixtures/ipad.ts` emulates what Playwright does not: an on-screen
+keyboard that shrinks only the visual viewport (iOS) and Split View, where the
+window narrows but the screen does not. Each project sets the `mockPlatform`
 fixture option (`macos` default, `ios`, `android`), and the Tauri mock
 answers `get_platform_capabilities` with that platform's capability set plus
 the library, staging (`stage_import_file`), export and
