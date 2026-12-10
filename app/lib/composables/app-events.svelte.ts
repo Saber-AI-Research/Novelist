@@ -28,6 +28,8 @@ export type AppEventContext = {
   onGotoLine: (line: number) => void;
   /** Called when a folder must be opened in *this* window (cold start path). */
   onOpenProjectInThisWindow: (dirPath: string) => Promise<void> | void;
+  /** Mobile: the system handed over documents ("Open in Novelist"). */
+  onDocumentsOpened?: () => Promise<void> | void;
 };
 
 const TEXT_EXTENSIONS = ['.md', '.markdown', '.txt', '.canvas', '.kanban', '.json', '.jsonl', '.csv', '.novtrans', '.litstudy'];
@@ -103,6 +105,7 @@ export function wireAppEvents(ctx: AppEventContext): () => void {
   let unlistenDragDrop: (() => void) | null = null;
   let unlistenOpenFile: (() => void) | null = null;
   let unlistenOpenFileDeliver: (() => void) | null = null;
+  let unlistenDocumentsOpened: (() => void) | null = null;
   let unlistenFileRoutingBids: (() => void) | null = null;
   let unlistenFileRenamed: (() => void) | null = null;
   let unlistenDirectoryChanged: (() => void) | null = null;
@@ -123,7 +126,10 @@ export function wireAppEvents(ctx: AppEventContext): () => void {
   // (CLI args, macOS "Open With" on cold start). Folders take precedence:
   // if both are pending, the first folder loads as the project here and
   // any other folders spawn additional windows; files then load as tabs.
-  (async () => {
+  // Mobile has no command line or windows to route between; what other apps
+  // hand over is staged and placed by `onDocumentsOpened`.
+  if (platform.isMobile) void safeAsync('documents-opened', () => ctx.onDocumentsOpened?.())(undefined);
+  else (async () => {
     try {
       const pendingProjects = await invoke<string[]>('get_pending_open_projects');
       const pendingFiles = await invoke<PendingFile[]>('get_pending_open_files');
@@ -180,6 +186,10 @@ export function wireAppEvents(ctx: AppEventContext): () => void {
     if (notForThisWindow(event.payload.target_label)) return;
     await routeSingleFileOpen(event.payload.path);
   }, fn => { unlistenOpenFile = fn; });
+
+  if (platform.isMobile) {
+    bindEvent('documents-opened', () => ctx.onDocumentsOpened?.(), fn => { unlistenDocumentsOpened = fn; });
+  }
 
   // Router delivered this file *to this window*. Open it locally.
   bindEvent<{ path: string; line: number | null; col: number | null; target_label?: string }>(
@@ -566,6 +576,7 @@ export function wireAppEvents(ctx: AppEventContext): () => void {
     unlistenDragDrop?.();
     unlistenOpenFile?.();
     unlistenOpenFileDeliver?.();
+    unlistenDocumentsOpened?.();
     unlistenFileRoutingBids?.();
     unlistenFileRenamed?.();
     unlistenRecentProjectsUpdated?.();

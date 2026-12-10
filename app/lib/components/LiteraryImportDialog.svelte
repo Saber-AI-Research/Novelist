@@ -41,6 +41,8 @@
     onClose: () => void;
     mode?: 'create' | 'replace';
     projectPath?: string | null;
+    /** Mobile: an already staged file to start with. */
+    initialSource?: { path: string; name: string } | null;
     beforeReplace?: () => Promise<boolean>;
     onProjectCreated?: (
       projectPath: string,
@@ -53,6 +55,7 @@
     onClose,
     mode = 'create',
     projectPath = null,
+    initialSource = null,
     beforeReplace,
     onProjectCreated,
     onBookReplaced,
@@ -100,6 +103,11 @@
         const result = await commands.getLibraryPath();
         if (result.status === 'ok') parentDir = result.data;
         else error = t('library.locationFailed', { error: result.error });
+        if (initialSource) {
+          sourcePath = initialSource.path;
+          sourceName = initialSource.name;
+          await inspectSource();
+        }
         return;
       }
       try {

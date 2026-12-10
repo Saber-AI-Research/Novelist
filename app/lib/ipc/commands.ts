@@ -473,16 +473,21 @@ export const commands = {
 	saveAiChat: (projectDir: string, filename: string, body: string) => typedError<string, string>(__TAURI_INVOKE("save_ai_chat", { projectDir, filename, body })),
 	refreshMenu: (labels: MenuLabels, recent: RecentEntry[]) => typedError<null, string>(__TAURI_INVOKE("refresh_menu", { labels, recent })),
 	/**
-	 *  Match the NSWindow's appearance to the app theme so the system-drawn
-	 *  title-bar chrome (top-edge highlight, traffic-light hover states) blends
-	 *  in. Without this, a dark-themed app on a default-appearance NSWindow gets
-	 *  a bright 1px highlight at the very top, because macOS draws the highlight
-	 *  for *light* windows.
+	 *  Match system-drawn chrome to the app theme. `None` (the "system" theme)
+	 *  follows the OS setting again; a forced appearance would also be what the
+	 *  webview's `prefers-color-scheme` reports.
 	 *
-	 *  No-op on non-macOS and on macOS versions predating `NSAppearance` (which
-	 *  effectively means no-op if the selector doesn't exist).
+	 *  - macOS: the NSWindow's appearance, so the title-bar top-edge highlight and
+	 *    traffic-light hover states blend in. Without this, a dark-themed app on a
+	 *    default-appearance NSWindow gets a bright 1px highlight at the very top,
+	 *    because macOS draws the highlight for *light* windows. No-op on versions
+	 *    predating `NSAppearance`.
+	 *  - iOS: the UIWindow's interface style, so status-bar text, the on-screen
+	 *    keyboard, share sheets and alerts match. A dark theme on a light system
+	 *    otherwise leaves black status-bar text on a black page.
+	 *  - Elsewhere: no-op.
 	 */
-	setWindowAppearance: (dark: boolean) => __TAURI_INVOKE<void>("set_window_appearance", { dark }),
+	setWindowAppearance: (dark: boolean | null) => __TAURI_INVOKE<void>("set_window_appearance", { dark }),
 	/**
 	 *  Open the native WebView developer tools for this window. Desktop builds
 	 *  enable Tauri's `devtools` feature (see Cargo.toml); the UI gates the
@@ -513,6 +518,11 @@ export const commands = {
 	 *  `import_library_file` / `import_library_project`.
 	 */
 	stageImportFile: (name: string, base64Data: string) => typedError<string, string>(__TAURI_INVOKE("stage_import_file", { name, base64Data })),
+	/**
+	 *  Documents handed over since the last call. The system delivers them before
+	 *  or while the webview runs, so they queue until the frontend asks.
+	 */
+	takeOpenedDocuments: () => typedError<OpenedDocument[], string>(__TAURI_INVOKE("take_opened_documents")),
 	/**
 	 *  Copy a staged Markdown / text / Novelist document into a folder of a
 	 *  library project, bumping `name 2.md` on collision. Returns the new path.
@@ -1313,6 +1323,13 @@ export type NewFileConfig_Serialize = {
 	 */
 	last_used_dir?: string | null,
 };
+
+/**  A document another app handed to Novelist ("Open in Novelist"). */
+export type OpenedDocument =
+/**  Already part of a library project: open it in place. */
+{ kind: "library"; project_dir: string; path: string } |
+/**  Copied into the staging area, ready for the import commands. */
+{ kind: "staged"; path: string; name: string } | { kind: "failed"; name: string; error: string };
 
 export type OutlineConfig = {
 	order?: string[],

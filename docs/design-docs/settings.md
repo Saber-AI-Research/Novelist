@@ -30,6 +30,16 @@ from defaults; malformed existing data is not overwritten. Project writes use
 capture/restore. Started filesystem workers retain their guards if the caller
 is cancelled. Read-only helpers remain lock-free to avoid reentrant locking.
 
+Image-host and Publish credentials live in the file on desktop (owner-only mode).
+On mobile the file is part of the device backup, so
+`core/src/services/settings_credentials.rs` moves each credential to its own
+keychain/keystore entry and leaves the field blank. `read_global_settings()`
+returns the file as it is; code that uses a credential calls
+`read_global_settings_with_credentials()`, which fails when the vault does,
+so a locked vault never looks like a cleared credential. Setters for those two
+sections go through `replace_credential_section()`. A new provider must be added
+to the exhaustive match in `credentials()`.
+
 Frontend snapshot-setting responses use the same generation/scope checks as
 other sections; a late project A response cannot overwrite project B's state.
 

@@ -128,6 +128,7 @@ vi.mock('$lib/stores/ui.svelte', () => ({
   },
 }));
 
+import { platform } from '$lib/stores/platform.svelte';
 import { wireAppEvents, type AppEventContext } from '$lib/composables/app-events.svelte';
 
 const activeTeardowns: Array<() => void> = [];
@@ -293,6 +294,22 @@ describe('[contract] pending-files drain', () => {
     activeTeardowns.push(wireAppEvents(ctx));
     await flushAsyncWork();
     expect(ctx.onOpenProjectInThisWindow).toHaveBeenCalledWith('/work/novel');
+  });
+
+  it('[regression] mobile hands documents from other apps to the context callback instead', async () => {
+    const isMobile = vi.spyOn(platform, 'isMobile', 'get').mockReturnValue(true);
+    try {
+      const onDocumentsOpened = vi.fn();
+      activeTeardowns.push(wireAppEvents({ ...defaultCtx(), onDocumentsOpened }));
+      await flushAsyncWork();
+      // Once for what arrived before the app was ready, then per announcement.
+      expect(onDocumentsOpened).toHaveBeenCalledTimes(1);
+      expect(hoisted.invoke).not.toHaveBeenCalledWith('get_pending_open_files');
+      await hoisted.listeners.get('documents-opened')!({ payload: null });
+      expect(onDocumentsOpened).toHaveBeenCalledTimes(2);
+    } finally {
+      isMobile.mockRestore();
+    }
   });
 
   it('swallows errors from the get_pending_* commands', async () => {

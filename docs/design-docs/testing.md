@@ -174,7 +174,8 @@ fixture option (`macos` default, `ios`, `android`), and the Tauri mock
 answers `get_platform_capabilities` with that platform's capability set plus
 the library, staging (`stage_import_file`), export and
 `plugin:mobile-support|share_file` commands. `__TAURI_MOCK_STATE__.sharedFiles`
-and `.stagedImports` expose what a test shared or imported. The app refuses
+and `.stagedImports` expose what a test shared or imported, and `.handOver()`
+plays a document opened from another app. The app refuses
 to mount without capabilities (explicit `platform-init-error` screen), so
 every new boot-time IPC must exist in the mock for all platforms.
 

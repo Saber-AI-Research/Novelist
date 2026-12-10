@@ -16,6 +16,7 @@ use crate::models::image_host::{ImageHostSettings, ProviderConfig};
 use crate::services::image_host::naming;
 use crate::services::image_host::types::{HostError, UploadInput, UploadResult};
 use crate::services::image_host::{aliyun_oss, custom, imgur, qiniu, s3, smms};
+use crate::services::settings_credentials::CredentialSection;
 use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::ambient_authority;
 use cap_std::fs::{Dir, Metadata, OpenOptions as CapOpenOptions};
@@ -311,7 +312,7 @@ pub async fn upload_image_custom(
 #[tauri::command]
 #[specta::specta]
 pub async fn get_image_host_settings() -> Result<ImageHostSettings, AppError> {
-    let g = crate::commands::settings::read_global_settings().await;
+    let g = crate::commands::settings::read_global_settings_with_credentials().await?;
     Ok(g.image_hosts)
 }
 
@@ -319,10 +320,13 @@ pub async fn get_image_host_settings() -> Result<ImageHostSettings, AppError> {
 #[tauri::command]
 #[specta::specta]
 pub async fn set_image_host_settings(settings: ImageHostSettings) -> Result<(), AppError> {
-    crate::commands::settings::update_global_settings(move |current| {
-        current.image_hosts = settings;
-        Ok(())
-    })
+    crate::commands::settings::replace_credential_section(
+        CredentialSection::ImageHosts,
+        move |current| {
+            current.image_hosts = settings;
+            Ok(())
+        },
+    )
     .await
 }
 

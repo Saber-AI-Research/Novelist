@@ -76,7 +76,7 @@ use commands::image_host::{
 };
 use commands::library::{
     export_library_document, export_library_project, get_library_path, import_library_file,
-    import_library_project, list_library_projects, stage_import_file,
+    import_library_project, list_library_projects, stage_import_file, take_opened_documents,
 };
 use commands::literary_study::{
     create_literary_study_project, inspect_literary_source, read_literary_study_overview,
@@ -143,7 +143,7 @@ use services::file_watcher::{
 use services::platform::get_platform_capabilities;
 use services::plugin_host::sandbox::PluginHostState;
 use specta::Type;
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "ios"))]
 use tauri::Emitter;
 use tauri::Manager;
 use tauri_specta::{collect_commands, Builder};
@@ -184,8 +184,9 @@ fn log_native_e2e_startup(message: &str) {
 }
 
 /// Files queued for opening before the frontend listener is ready.
-/// Populated by CLI args and macOS `RunEvent::Opened`; drained by the
-/// frontend via `get_pending_open_files` on mount.
+/// Populated by CLI args and `RunEvent::Opened` (macOS, iOS); drained by the
+/// frontend via `get_pending_open_files` (desktop) or `take_opened_documents`
+/// (mobile) on mount.
 pub struct PendingOpenFiles(Mutex<Vec<PendingFile>>);
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -529,6 +530,7 @@ macro_rules! app_commands {
             set_projects_folder,
             list_folder_projects,
             stage_import_file,
+            take_opened_documents,
             import_library_file,
             import_library_project,
             export_library_project,
@@ -893,6 +895,21 @@ pub fn run() {
             // the mobile-support plugin (initialized before this hook).
             #[cfg(all(mobile, feature = "sync"))]
             crate::services::cloud::install_native_vault(app.handle());
+            // Earlier versions kept image-host and publishing credentials in
+            // settings.json, which is part of the device backup.
+            #[cfg(mobile)]
+            tauri::async_runtime::spawn(async {
+                let store = crate::services::settings_credentials::CredentialStore::current();
+                if let Err(error) =
+                    crate::commands::settings::migrate_plaintext_credentials(store).await
+                {
+                    tracing::warn!(
+                        target: "novelist::settings",
+                        %error,
+                        "could not move credentials to secure storage"
+                    );
+                }
+            });
 
             #[cfg(feature = "e2e-testing")]
             log_native_e2e_startup("setup.begin");
@@ -1060,6 +1077,27 @@ pub fn run() {
                                 break;
                             }
                         }
+                    }
+                }
+            }
+            // iOS: "Open in Novelist" from the Files app or a share sheet. The
+            // frontend stages what is queued here through
+            // `take_opened_documents`, on this event or when it first mounts.
+            #[cfg(target_os = "ios")]
+            if let tauri::RunEvent::Opened { urls } = &event {
+                let pending = app.state::<PendingOpenFiles>();
+                let mut queued = false;
+                for path in urls.iter().filter_map(|url| url.to_file_path().ok()) {
+                    pending.push(PendingFile::from_path(path.to_string_lossy().into_owned()));
+                    queued = true;
+                }
+                if queued {
+                    if let Err(error) = app.emit("documents-opened", ()) {
+                        tracing::warn!(
+                            target: "novelist::library",
+                            %error,
+                            "could not announce an opened document"
+                        );
                     }
                 }
             }

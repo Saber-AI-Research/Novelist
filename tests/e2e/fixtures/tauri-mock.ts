@@ -223,6 +223,7 @@ export function buildTauriMockScript(config: TauriMockConfig): string {
       const platformCapabilities = ${JSON.stringify(mockPlatformCapabilities(config.platform ?? 'macos'))};
       const libraryRoot = ${JSON.stringify(config.projectDir.slice(0, config.projectDir.lastIndexOf('/')) || '/')};
       const stagedImports = {};
+      const openedDocuments = [];
       const importedLibraryProjects = [];
       const sharedFiles = [];
       let shareError = null;
@@ -906,6 +907,7 @@ export function buildTauriMockScript(config: TauriMockConfig): string {
             stagedImports[staged] = { name: safeName, bytes, text: new TextDecoder().decode(bytes) };
             return staged;
           }
+          case 'take_opened_documents': return openedDocuments.splice(0);
           case 'import_library_project': {
             const staged = stagedImports[args.archivePath];
             if (!staged) throw new Error('archive is not a staged import: ' + args.archivePath);
@@ -1834,6 +1836,20 @@ export function buildTauriMockScript(config: TauriMockConfig): string {
               window['_' + h]({ event, payload });
             }
           }
+        },
+        // "Open in Novelist": what the system hands over, already staged by Rust.
+        handOver(documents) {
+          for (const document of documents) {
+            if (document.kind === 'staged') {
+              const bytes = document.base64 ? stagedBytes(document.base64) : new TextEncoder().encode(document.text || '');
+              const path = '/mock/cache/imports/' + Object.keys(stagedImports).length + '-' + document.name;
+              stagedImports[path] = { name: document.name, bytes, text: new TextDecoder().decode(bytes) };
+              openedDocuments.push({ kind: 'staged', path, name: document.name });
+            } else {
+              openedDocuments.push(document);
+            }
+          }
+          this.emitEvent('documents-opened', null);
         },
         openProject(dirPath, newFiles) {
           projectDir = dirPath;

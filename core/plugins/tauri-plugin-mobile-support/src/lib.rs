@@ -21,6 +21,8 @@
 //!   random IV per write, entry-bound AAD) in app-private SharedPreferences.
 //!   Failures are the opaque [`Error::Vault`]; there is no plaintext
 //!   fallback and nothing is logged.
+//! - **Interface style** (iOS, Rust-only): sets the window's
+//!   `overrideUserInterfaceStyle` to one of three fixed values.
 //! - **Desktop**: every API returns [`Error::Unsupported`].
 //!
 //! Native calls on Android run through the UI thread, so the async APIs must

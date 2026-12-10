@@ -107,13 +107,21 @@ Requirements:
 - `tauri ios build` rewrites tracked files under `core/gen/apple` (bundle id,
   team, signing style, merged `Info.plist`). The scripts warn when that
   happens; never commit a team ID or signing identity from a local publish.
+  The committed project always carries `com.novelist.app` and no team
+  (`tests/unit/ios-project.test.mjs`). For a personal-team device build, set
+  your own team and bundle ID in Xcode and keep that change out of commits.
 - App icons: the iOS app icon set and the Android launcher/adaptive icons in
   `core/gen` are generated from `core/icons/mobile-source/` (full-bleed logo,
   transparent adaptive foreground, `#1e293b` background). Regenerate with
   `pnpm tauri icon core/icons/mobile-source/icon-manifest.json -o <tmp>` and
-  copy only `<tmp>/android/*` into `core/gen/android/app/src/main/res/` and
-  `<tmp>/ios/*.png` into the `AppIcon.appiconset`; the desktop icons in
-  `core/icons` keep their own padded artwork.
+  copy only `<tmp>/android/*` into `core/gen/android/app/src/main/res/`. Install
+  the iOS set with `node scripts/ios-icons.mjs <tmp>/ios`, not by copying:
+  `tauri icon` writes RGBA files and App Store Connect rejects an app icon with
+  an alpha channel (ITMS-90717), so the script flattens them to opaque RGB.
+  The desktop icons in `core/icons` keep their own padded artwork.
+- `core/Info.ios.plist` is merged into the generated `Info.plist` at build time;
+  `core/gen/apple/project.yml` repeats its keys for `xcodegen`. Change all three
+  together (the same test compares them).
 - Android `MainActivity` declares every user-triggerable `configChanges`
   (including `fontScale` and `density`): the Tauri WebView crashes
   (RenderThread SIGSEGV) if the activity is recreated. System Back calls
@@ -378,9 +386,17 @@ and is not expired, and that the profile is an unexpired App Store profile for
 - **Builds expire 90 days** after upload. Upload a new build before testers'
   builds expire; the public link keeps working for new builds added to the
   group.
-- **Export compliance:** `Info.plist` sets `ITSAppUsesNonExemptEncryption =
-  false` (the app only uses HTTPS and OS-provided storage encryption). This is
-  the publisher's declaration; revisit it before adding other cryptography.
+- **Export compliance:** `Info.plist` does not set
+  `ITSAppUsesNonExemptEncryption`, so App Store Connect asks for each build
+  ("Missing Compliance") before testers can get it. Besides HTTPS and the
+  Keychain, the app encrypts data itself for the optional settings sync and
+  encrypted project sync: AES-256-GCM, with Argon2 for the sync password
+  (`core/src/services/account_config.rs`, `project_encryption.rs`). That is
+  standard cryptography outside the operating system's, which Apple's
+  questionnaire does not treat like HTTPS. The answer is the publisher's legal
+  declaration. Once it is decided, record it here and set the key in all three
+  plist sources (with `ITSEncryptionExportComplianceCode` if Apple issues one)
+  to stop the per-build question.
 - **Privacy manifest:** `PrivacyInfo.xcprivacy` declares the required-reason
   APIs (file timestamps `C617.1`, system boot time `35F9.1`, the app's own
   UserDefaults `CA92.1`), no tracking and no data collected by the
@@ -461,6 +477,12 @@ check a download with `apksigner verify --print-certs`.
   iOS that is `Documents/Projects`, visible in the Files app (On My
   iPhone/iPad → Novelist → Projects); settings, credentials and sync state stay
   in private app data. On Android everything is app-private.
+- **Opening files from other apps (iOS):** Markdown, plain text, EPUB and
+  project `.zip` files offer Novelist in the Files app and in share sheets. A
+  chapter that is already in the library opens in its project. Any other file is
+  copied in: text goes into the open project, or waits until one is opened; an
+  archive becomes a project; an EPUB starts the book import. The original file
+  is never changed.
 - **Uninstalling deletes local projects.** iOS deletes the app container;
   Android deletes app data and, with `allowBackup=false`, keeps no cloud
   backup. Before uninstalling, switching between debug and release builds, or
@@ -476,6 +498,11 @@ check a download with `apksigner verify --print-certs`.
   server-side (Files → Versions, Deleted files).
 - **Moving to a new device:** install Novelist, connect the cloud account, then
   Library → Download from Cloud; or import a `.zip` export.
+- **Image-host and publishing credentials** are in the same keychain/keystore
+  as the sync password, one entry each; `settings.json` keeps only the
+  non-secret fields, because iOS includes that file in device backups. Versions
+  that stored them in the file are migrated at the next start. The entries are
+  `ThisDeviceOnly`: after restoring a backup to another device, enter them again.
 - **Credentials:** the app password is stored only on the device. Disconnecting
   the cloud account deletes it there and turns sync off; it deletes no local or
   remote files. A lost device is cut off by revoking its app password on the

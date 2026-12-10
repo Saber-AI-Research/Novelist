@@ -62,6 +62,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Versioned configuration exports retain the chosen directory across devices:
   portable strings use V2 and encrypted account documents use schema 2, with
   legacy reads preserving the endpoint-folder layout.
+- iPad and iPhone: Markdown, text, EPUB and project `.zip` files can be opened
+  in Novelist from the Files app and from share sheets.
+- iPad and Android: publishing to Ghost and WordPress works without Pandoc,
+  through a built-in Markdown converter.
 
 ### Changed
 
@@ -74,6 +78,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the on-screen one. Panel edges can be dragged with a finger.
 - The format bar on phones and tablets adds Find, Ask AI about the selection and
   Insert Table. With the keyboard up in landscape, secondary bars fold away.
+- Status-bar text, the on-screen keyboard and system sheets follow the app
+  theme on iOS; the "system" theme keeps following the device.
+- iOS and Android keep image-host and publishing credentials in the system
+  keychain/keystore. Credentials already in `settings.json` move there at the
+  next start, so they no longer end up in device backups.
 
 ### Removed
 
@@ -104,6 +113,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tables have a visible toolbar.
 - Arrow keys pressed in an open dialog no longer move the caret in the editor
   behind it.
+- iOS app icons have no alpha channel, which App Store Connect rejects, and the
+  committed Xcode project uses the release bundle ID without a personal team.
 
 - Literary commentary opens a comment from the 中括号 key in every
   punctuation mode: `[…]` and `［…］` now delimit comments alongside

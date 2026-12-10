@@ -45,6 +45,7 @@
   import { OPEN_MOVE_PALETTE_EVENT, type OpenMovePaletteDetail } from '$lib/components/move-file-palette';
   import { platform } from '$lib/stores/platform.svelte';
   import { pickAndStageFile } from '$lib/services/mobile-files';
+  import { createOpenedDocuments, type StagedDocument } from '$lib/services/opened-documents';
   import { dismissTopBackLayer } from '$lib/services/back-layers';
   import { focusOpenedEditor } from '$lib/editor/focus-after-open';
   import { updaterState } from '$lib/stores/updater-state.svelte';
@@ -151,6 +152,8 @@
   let translationImportDialogOpen = $state(false);
   let literaryImportDialogOpen = $state(false);
   let literaryImportMode = $state<'create' | 'replace'>('create');
+  /** An EPUB another app handed over; preselected when the dialog opens. */
+  let literaryImportSource = $state<StagedDocument | null>(null);
   let operationError = $state<string | null>(null);
   // Opening the template dialog from outside TemplatePanel (e.g. from the
   // command palette) — the panel consumes this object then calls back to clear.
@@ -519,6 +522,12 @@
   }
 
   async function openProjectFromPath(dirPath: string) {
+    await switchToProject(dirPath);
+    // Documents opened from another app wait here for a project to land in.
+    if (projectStore.dirPath === dirPath) void openedDocuments.projectOpened();
+  }
+
+  async function switchToProject(dirPath: string) {
     const token = projectOpenOwner.begin(dirPath, projectStore.dirPath, projectStore.generation);
     if (!token) return;
     const isCurrent = () => projectOpenOwner.isCurrent(token);
@@ -824,17 +833,35 @@
     try {
       const staged = await pickAndStageFile('.md,.markdown,.txt,text/markdown,text/plain');
       if (!staged || projectStore.dirPath !== projectDir) return;
-      const imported = await commands.importLibraryFile(staged.path, projectDir);
-      if (imported.status === 'error') {
-        showOperationError(imported.error);
-        return;
-      }
-      await projectStore.refreshFolder(projectDir);
-      if (projectStore.dirPath === projectDir) await openSingleFile(imported.data);
+      await importStagedFile(staged.path, projectDir);
     } catch (error) {
       showOperationError(t('mobile.importFailed', { error: (error as Error)?.message ?? String(error) }));
     }
   }
+
+  async function importStagedFile(stagedPath: string, projectDir: string): Promise<void> {
+    const imported = await commands.importLibraryFile(stagedPath, projectDir);
+    if (imported.status === 'error') {
+      showOperationError(imported.error);
+      return;
+    }
+    await projectStore.refreshFolder(projectDir);
+    if (projectStore.dirPath === projectDir) await openSingleFile(imported.data);
+  }
+
+  /** Mobile "Open in Novelist" from the Files app and share sheets. */
+  const openedDocuments = createOpenedDocuments({
+    currentProject: () => projectStore.dirPath,
+    openProject: (dir) => openProjectFromPath(dir),
+    openFile: (path) => openSingleFile(path),
+    importIntoProject: importStagedFile,
+    importBook: (source) => {
+      literaryImportMode = 'create';
+      literaryImportSource = source;
+      literaryImportDialogOpen = true;
+    },
+    notify: (message) => { operationError = message; },
+  });
 
   /** Open the active file's containing folder as a project. */
   async function handleOpenContainingFolder() {
@@ -1193,6 +1220,7 @@
           ref?.jumpToAbsoluteLine(line);
         },
         onOpenProjectInThisWindow: (dirPath) => openProjectFromPath(dirPath),
+        onDocumentsOpened: () => openedDocuments.receive(),
       });
 
       // Spawned-window seed: this window may have been launched by the
@@ -1850,14 +1878,17 @@
 
 {#if literaryImportDialogOpen}
   {#await loadLiteraryImportDialog() then { default: LiteraryImportDialog }}
+    {#key literaryImportSource}
     <LiteraryImportDialog
-      onClose={() => { literaryImportDialogOpen = false; }}
+      onClose={() => { literaryImportDialogOpen = false; literaryImportSource = null; }}
       mode={literaryImportMode}
+      initialSource={literaryImportSource}
       projectPath={projectStore.dirPath}
       beforeReplace={prepareLiteraryBookReplacement}
       onProjectCreated={handleLiteraryProjectCreated}
       onBookReplaced={handleLiteraryBookReplaced}
     />
+    {/key}
   {/await}
 {/if}
 

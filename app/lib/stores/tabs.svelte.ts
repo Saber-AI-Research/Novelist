@@ -12,6 +12,7 @@ import {
 } from '$lib/utils/placeholder';
 import { extractFirstH1 } from '$lib/utils/h1';
 import { projectStore } from '$lib/stores/project.svelte';
+import { platform } from '$lib/stores/platform.svelte';
 import { t } from '$lib/i18n';
 import { pathBasename, pathDirname, pathStartsWithChild, pathsEqual } from '$lib/utils/path';
 import { sanitizeFilenameStem } from '$lib/utils/filename';
@@ -954,6 +955,12 @@ class TabsStore {
   private async saveScratchBeforeClose(id: string): Promise<boolean> {
     const before = this.findTab(id);
     if (!before) return false;
+    // Mobile has no save panel (the app cannot write where it would point) and
+    // does not create scratch files; keep the text open rather than lose it.
+    if (platform.isMobile) {
+      reportSaveFailure(before.fileName, t('dialog.saveFailedGeneric'));
+      return false;
+    }
     const savePath = await saveDialog({
       defaultPath: before.fileName,
       filters: [{ name: 'Text files', extensions: ['md', 'markdown', 'txt', 'json', 'jsonl', 'csv'] }],

@@ -19,6 +19,7 @@ use crate::services::file_tree_meta::{
     normalize_order_list, read_folder_view, seed_missing_project_file_meta,
     write_folder_view_locked,
 };
+use crate::services::settings_credentials::{self, CredentialSection, CredentialStore};
 use crate::services::sidecar::{atomic_write_bytes, atomic_write_json_private, read_json};
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
@@ -92,6 +93,9 @@ fn global_settings_path() -> PathBuf {
     crate::services::portable::novelist_home().join("settings.json")
 }
 
+/// Global settings as stored on disk. On mobile the image-host and publishing
+/// credentials are blank here; callers that use them need
+/// [`read_global_settings_with_credentials`].
 pub(crate) async fn read_global_settings() -> GlobalSettings {
     let path = global_settings_path();
     if !path.exists() {
@@ -103,9 +107,54 @@ pub(crate) async fn read_global_settings() -> GlobalSettings {
     }
 }
 
+/// Global settings including credentials. Fails when the platform vault cannot
+/// be read: a blank credential must not look like one the user never entered.
+pub(crate) async fn read_global_settings_with_credentials() -> Result<GlobalSettings, AppError> {
+    read_with_credentials(&CredentialStore::current()).await
+}
+
+async fn read_with_credentials(store: &CredentialStore) -> Result<GlobalSettings, AppError> {
+    let mut settings = read_global_settings().await;
+    settings_credentials::load(store, &mut settings).await?;
+    Ok(settings)
+}
+
+/// Move credentials that an earlier version left in `settings.json` into the
+/// platform vault. Does nothing on desktop or once the file is clean.
+#[cfg(any(mobile, test))]
+pub(crate) async fn migrate_plaintext_credentials(store: CredentialStore) -> Result<(), AppError> {
+    if !settings_credentials::has_plaintext(&mut read_global_settings().await) {
+        return Ok(());
+    }
+    update_settings_in(store, None, |_| Ok(())).await
+}
+
 /// Own the entire read-modify-write transaction, not a caller's stale settings
 /// snapshot. Only a genuinely absent file may start from defaults.
 pub(crate) async fn update_global_settings<F>(update: F) -> Result<(), AppError>
+where
+    F: FnOnce(&mut GlobalSettings) -> Result<(), AppError> + Send + 'static,
+{
+    update_settings_in(CredentialStore::current(), None, update).await
+}
+
+/// Like [`update_global_settings`], for an update that replaces `section`
+/// including its credentials.
+pub(crate) async fn replace_credential_section<F>(
+    section: CredentialSection,
+    update: F,
+) -> Result<(), AppError>
+where
+    F: FnOnce(&mut GlobalSettings) -> Result<(), AppError> + Send + 'static,
+{
+    update_settings_in(CredentialStore::current(), Some(section), update).await
+}
+
+async fn update_settings_in<F>(
+    store: CredentialStore,
+    replaced: Option<CredentialSection>,
+    update: F,
+) -> Result<(), AppError>
 where
     F: FnOnce(&mut GlobalSettings) -> Result<(), AppError> + Send + 'static,
 {
@@ -140,9 +189,16 @@ where
         let mut current = read_json::<GlobalSettings>(&path)
             .await?
             .unwrap_or_default();
+        let mut previous = current.clone();
         update(&mut current)?;
-        // Holds image-host and publishing credentials: owner-only file mode.
-        atomic_write_json_private(&path, &current).await
+        let orphans =
+            settings_credentials::externalize(&store, &mut previous, &mut current, replaced)
+                .await?;
+        // Holds image-host and publishing credentials on desktop: owner-only
+        // file mode.
+        atomic_write_json_private(&path, &current).await?;
+        settings_credentials::remove_orphans(&store, orphans).await;
+        Ok(())
     })
     .await
     .map_err(|error| AppError::Custom(format!("Settings transaction failed: {error}")))?
@@ -473,6 +529,273 @@ mod tests {
     use super::*;
     use serial_test::serial;
     use tempfile::TempDir;
+
+    use crate::models::image_host::{HostConfig, ImageHostSettings, ProviderConfig};
+    use crate::models::publish::{ChannelConfig, PlatformConfig, PublishSettings};
+    use crate::services::settings_credentials::MemoryVault;
+
+    type Vault = Arc<Mutex<MemoryVault>>;
+
+    fn vault() -> (Vault, CredentialStore) {
+        let vault = Vault::default();
+        (vault.clone(), CredentialStore::Memory(vault))
+    }
+
+    fn s3_host(id: &str, secret: &str) -> HostConfig {
+        HostConfig {
+            id: id.into(),
+            name: "R2".into(),
+            config: ProviderConfig::S3 {
+                access_key_id: "AKIA".into(),
+                secret_access_key: secret.into(),
+                bucket: "blog".into(),
+                region: "auto".into(),
+                endpoint: None,
+                path_prefix: None,
+                custom_domain: None,
+            },
+        }
+    }
+
+    fn smms_host(id: &str, token: Option<&str>) -> HostConfig {
+        HostConfig {
+            id: id.into(),
+            name: "sm.ms".into(),
+            config: ProviderConfig::Smms {
+                api_token: token.map(str::to_owned),
+            },
+        }
+    }
+
+    fn ghost_channel(id: &str, key: &str) -> ChannelConfig {
+        ChannelConfig {
+            id: id.into(),
+            name: "Ghost".into(),
+            config: PlatformConfig::Ghost {
+                admin_url: "https://blog.example.com".into(),
+                api_key: key.into(),
+            },
+        }
+    }
+
+    async fn save_hosts(store: &CredentialStore, hosts: Vec<HostConfig>) -> Result<(), AppError> {
+        update_settings_in(
+            store.clone(),
+            Some(CredentialSection::ImageHosts),
+            move |settings| {
+                settings.image_hosts = ImageHostSettings {
+                    hosts,
+                    ..Default::default()
+                };
+                Ok(())
+            },
+        )
+        .await
+    }
+
+    async fn save_channels(
+        store: &CredentialStore,
+        channels: Vec<ChannelConfig>,
+    ) -> Result<(), AppError> {
+        update_settings_in(
+            store.clone(),
+            Some(CredentialSection::Publish),
+            move |settings| {
+                settings.publish = PublishSettings { channels };
+                Ok(())
+            },
+        )
+        .await
+    }
+
+    #[tokio::test]
+    #[serial(settings_data_dir)]
+    async fn vaulted_credentials_never_reach_the_settings_file() {
+        let tmp = TempDir::new().unwrap();
+        let _settings_dir = SettingsDataDirGuard::set(tmp.path());
+        let (vault, store) = vault();
+
+        save_hosts(
+            &store,
+            vec![
+                s3_host("h1", "s3-secret"),
+                smms_host("h2", Some("sm-token")),
+            ],
+        )
+        .await
+        .unwrap();
+        save_channels(&store, vec![ghost_channel("c1", "id:ghost-secret")])
+            .await
+            .unwrap();
+
+        let file = std::fs::read_to_string(tmp.path().join("settings.json")).unwrap();
+        for secret in ["s3-secret", "sm-token", "ghost-secret"] {
+            assert!(!file.contains(secret), "{secret} is in the file: {file}");
+        }
+        assert!(file.contains("AKIA") && file.contains("https://blog.example.com"));
+        assert_eq!(vault.lock().unwrap().entries.len(), 3);
+
+        let loaded = read_with_credentials(&store).await.unwrap();
+        assert_eq!(
+            loaded.image_hosts.hosts,
+            [
+                s3_host("h1", "s3-secret"),
+                smms_host("h2", Some("sm-token"))
+            ]
+        );
+        assert_eq!(
+            loaded.publish.channels,
+            [ghost_channel("c1", "id:ghost-secret")]
+        );
+    }
+
+    #[tokio::test]
+    #[serial(settings_data_dir)]
+    async fn unrelated_saves_keep_vaulted_credentials_and_edits_replace_them() {
+        let tmp = TempDir::new().unwrap();
+        let _settings_dir = SettingsDataDirGuard::set(tmp.path());
+        let (vault, store) = vault();
+        save_hosts(
+            &store,
+            vec![s3_host("h1", "old"), smms_host("h2", Some("token"))],
+        )
+        .await
+        .unwrap();
+
+        update_settings_in(store.clone(), None, |settings| {
+            settings.pandoc_path = Some("/x".into());
+            Ok(())
+        })
+        .await
+        .unwrap();
+        save_channels(&store, vec![ghost_channel("c1", "key")])
+            .await
+            .unwrap();
+        assert_eq!(
+            read_with_credentials(&store)
+                .await
+                .unwrap()
+                .image_hosts
+                .hosts,
+            [s3_host("h1", "old"), smms_host("h2", Some("token"))]
+        );
+
+        // One rotated, one cleared by the user.
+        save_hosts(&store, vec![s3_host("h1", "new"), smms_host("h2", None)])
+            .await
+            .unwrap();
+        assert_eq!(
+            read_with_credentials(&store)
+                .await
+                .unwrap()
+                .image_hosts
+                .hosts,
+            [s3_host("h1", "new"), smms_host("h2", None)]
+        );
+
+        // Removing a host removes its credential, and only its credential.
+        save_hosts(&store, vec![]).await.unwrap();
+        let entries = vault.lock().unwrap().entries.clone();
+        assert_eq!(entries.values().collect::<Vec<_>>(), ["key"]);
+    }
+
+    #[tokio::test]
+    #[serial(settings_data_dir)]
+    async fn plaintext_credentials_from_earlier_versions_are_migrated() {
+        let tmp = TempDir::new().unwrap();
+        let _settings_dir = SettingsDataDirGuard::set(tmp.path());
+        let path = tmp.path().join("settings.json");
+        let legacy = GlobalSettings {
+            image_hosts: ImageHostSettings {
+                hosts: vec![s3_host("h1", "legacy-secret")],
+                active_host_id: Some("h1".into()),
+                auto_on_paste: true,
+            },
+            ..Default::default()
+        };
+        std::fs::write(&path, serde_json::to_string(&legacy).unwrap()).unwrap();
+        let (vault, store) = vault();
+
+        // Usable before the migration, and an unavailable vault loses nothing.
+        assert_eq!(read_with_credentials(&store).await.unwrap(), legacy);
+        vault.lock().unwrap().locked = true;
+        migrate_plaintext_credentials(store.clone()).await.unwrap();
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("legacy-secret"));
+
+        vault.lock().unwrap().locked = false;
+        // Spawned, as at startup.
+        tokio::spawn(migrate_plaintext_credentials(store.clone()))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("legacy-secret"));
+        assert_eq!(read_with_credentials(&store).await.unwrap(), legacy);
+    }
+
+    #[tokio::test]
+    #[serial(settings_data_dir)]
+    async fn a_locked_vault_fails_the_save_and_the_read_instead_of_leaking_or_blanking() {
+        let tmp = TempDir::new().unwrap();
+        let _settings_dir = SettingsDataDirGuard::set(tmp.path());
+        let path = tmp.path().join("settings.json");
+        let (vault, store) = vault();
+        save_hosts(&store, vec![s3_host("h1", "first")])
+            .await
+            .unwrap();
+        let before = std::fs::read(&path).unwrap();
+
+        vault.lock().unwrap().locked = true;
+        assert!(save_hosts(&store, vec![s3_host("h1", "second")])
+            .await
+            .is_err());
+        assert!(read_with_credentials(&store).await.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        // Other settings stay usable.
+        update_settings_in(store.clone(), None, |settings| {
+            settings.pandoc_path = Some("/x".into());
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+        vault.lock().unwrap().locked = false;
+        assert_eq!(
+            read_with_credentials(&store)
+                .await
+                .unwrap()
+                .image_hosts
+                .hosts,
+            [s3_host("h1", "first")]
+        );
+    }
+
+    #[tokio::test]
+    #[serial(settings_data_dir)]
+    async fn desktop_keeps_credentials_in_the_settings_file() {
+        let tmp = TempDir::new().unwrap();
+        let _settings_dir = SettingsDataDirGuard::set(tmp.path());
+        replace_credential_section(CredentialSection::ImageHosts, |settings| {
+            settings.image_hosts.hosts = vec![s3_host("h1", "desktop-secret")];
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert!(std::fs::read_to_string(tmp.path().join("settings.json"))
+            .unwrap()
+            .contains("desktop-secret"));
+        assert_eq!(
+            read_global_settings_with_credentials()
+                .await
+                .unwrap()
+                .image_hosts
+                .hosts,
+            [s3_host("h1", "desktop-secret")]
+        );
+    }
 
     fn write_minimal_project(dir: &TempDir, overlay_toml: &str) {
         let novelist_dir = dir.path().join(".novelist");
