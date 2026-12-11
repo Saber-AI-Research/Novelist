@@ -35,6 +35,8 @@ impl EncodingState {
 
 static TEXT_WRITE_LOCKS: Lazy<Mutex<HashMap<PathBuf, Arc<AsyncMutex<()>>>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
+static SEEDED_FILE_META_ROOTS: Lazy<Mutex<std::collections::HashSet<PathBuf>>> =
+    Lazy::new(|| Mutex::new(std::collections::HashSet::new()));
 
 fn resolve_text_write_target(path: &Path) -> Result<PathBuf, AppError> {
     let mut target = path.to_path_buf();
@@ -81,6 +83,14 @@ fn text_write_lock_for_target(target: &Path) -> Result<Arc<AsyncMutex<()>>, AppE
         .entry(target.to_path_buf())
         .or_insert_with(|| Arc::new(AsyncMutex::new(())))
         .clone())
+}
+
+pub(crate) async fn acquire_path_write_lock(
+    path: &Path,
+) -> Result<tokio::sync::OwnedMutexGuard<()>, AppError> {
+    let target = resolve_text_write_target(path)?;
+    let lock = text_write_lock_for_target(&target)?;
+    Ok(lock.lock_owned().await)
 }
 
 /// Move every encoding entry under a renamed/moved path. Handles both a single
@@ -168,7 +178,7 @@ pub(crate) fn decode_bytes(bytes: &[u8]) -> (Option<&'static str>, String) {
 }
 
 /// Encode a UTF-8 string back to the specified encoding.
-fn encode_string(content: &str, encoding_name: &str) -> Result<Vec<u8>, AppError> {
+pub(crate) fn encode_string(content: &str, encoding_name: &str) -> Result<Vec<u8>, AppError> {
     let encoding = encoding_rs::Encoding::for_label(encoding_name.as_bytes())
         .ok_or_else(|| AppError::Custom(format!("Unknown encoding: {}", encoding_name)))?;
     // encoding_rs intentionally encodes UTF-16 labels as UTF-8. Preserve the
@@ -193,7 +203,7 @@ fn encode_string(content: &str, encoding_name: &str) -> Result<Vec<u8>, AppError
     Ok(encoded.into_owned())
 }
 
-fn validate_path(path: &str) -> Result<PathBuf, AppError> {
+pub(crate) fn validate_path(path: &str) -> Result<PathBuf, AppError> {
     if path.contains('\0') {
         return Err(AppError::PathNotAllowed(path.to_string()));
     }
@@ -317,7 +327,7 @@ fn utf16_offset_at_byte(s: &str, byte_idx: usize) -> usize {
         .unwrap_or_else(|| s.encode_utf16().count())
 }
 
-fn fold_with_original_byte_map(s: &str) -> (String, Vec<usize>) {
+pub(crate) fn fold_with_original_byte_map(s: &str) -> (String, Vec<usize>) {
     let mut folded = String::new();
     let mut map = Vec::new();
 
@@ -334,13 +344,13 @@ fn fold_with_original_byte_map(s: &str) -> (String, Vec<usize>) {
     (folded, map)
 }
 
-fn original_byte_for_folded_byte(map: &[usize], folded_byte_idx: usize) -> usize {
+pub(crate) fn original_byte_for_folded_byte(map: &[usize], folded_byte_idx: usize) -> usize {
     map.get(folded_byte_idx)
         .copied()
         .unwrap_or_else(|| map.last().copied().unwrap_or(0))
 }
 
-fn next_char_boundary(s: &str, byte_idx: usize) -> usize {
+pub(crate) fn next_char_boundary(s: &str, byte_idx: usize) -> usize {
     if byte_idx >= s.len() {
         return s.len();
     }
@@ -448,7 +458,8 @@ async fn write_file_locked(
     enc_state: &EncodingState,
     file_watcher_state: Option<&crate::services::file_watcher::FileWatcherState>,
     write_owner: Option<&str>,
-) -> Result<(), AppError> {
+    expected_disk: Option<&[u8]>,
+) -> Result<bool, AppError> {
     tracing::info!(
         "[write_file] path={}, content_bytes={}, content_lines={}",
         p.display(),
@@ -482,6 +493,25 @@ async fn write_file_locked(
     let temp_path = tokio::task::spawn_blocking(move || stage_sibling_temp(&target, &bytes))
         .await
         .map_err(|e| AppError::Custom(format!("write task failed: {e}")))??;
+    // Staging can take time for a large document. Recheck the exact bytes
+    // immediately before publication, without advancing watcher state on a
+    // conflict. Uncooperative OS writers can still race the final rename.
+    if let Some(expected) = expected_disk {
+        match tokio::fs::read(p).await {
+            Ok(actual) if actual == expected => {}
+            Ok(_) => {
+                discard_staged_temp(&temp_path).await;
+                return Ok(false);
+            }
+            Err(error) => {
+                discard_staged_temp(&temp_path).await;
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    return Ok(false);
+                }
+                return Err(error.into());
+            }
+        }
+    }
     if let Some(watcher_state) = file_watcher_state {
         if let Err(error) = crate::services::file_watcher::register_expected_write_inner(
             &p.to_string_lossy(),
@@ -508,7 +538,8 @@ async fn write_file_locked(
             error
         )));
     }
-    Ok(())
+    crate::services::file_tree_meta::record_file_created_or_modified(p, false).await;
+    Ok(true)
 }
 
 static STAGED_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -579,7 +610,9 @@ pub(crate) async fn write_file_inner(
     let p = resolve_text_write_target(&validate_path(path)?)?;
     let mutex = text_write_lock_for_target(&p)?;
     let _guard = mutex.lock().await;
-    write_file_locked(&p, content, enc_state, None, None).await
+    write_file_locked(&p, content, enc_state, None, None, None)
+        .await
+        .map(|_| ())
 }
 
 pub(crate) async fn write_file_with_watcher_inner(
@@ -600,6 +633,114 @@ pub(crate) async fn write_file_with_watcher_inner(
         enc_state,
         Some(file_watcher_state),
         write_owner,
+        None,
+    )
+    .await
+    .map(|_| ())
+}
+
+/// Optimistic editor save: compare against the text this editor last accepted,
+/// under the same canonical-path lock as ordinary writes. Reading for notify
+/// must not silently advance this caller-owned baseline.
+pub(crate) async fn write_file_if_unchanged_inner(
+    path: &str,
+    content: &str,
+    expected_content: &str,
+    enc_state: &EncodingState,
+    watcher: Option<&crate::services::file_watcher::FileWatcherState>,
+    owner: Option<&str>,
+) -> Result<bool, AppError> {
+    let p = resolve_text_write_target(&validate_path(path)?)?;
+    let mutex = text_write_lock_for_target(&p)?;
+    let _guard = mutex.lock().await;
+    ensure_text_write_parent_exists(&p)?;
+    let bytes = match tokio::fs::read(&p).await {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    let (current, encoding) = decode_file_bytes_detached(&p, &bytes);
+    if current != expected_content && current != content {
+        return Ok(false);
+    }
+    encoding.store(enc_state)?;
+    // Another writer may already have saved exactly this text. Accept it
+    // without an unnecessary rewrite or watcher suppression.
+    if current == content {
+        return Ok(true);
+    }
+    write_file_locked(&p, content, enc_state, watcher, owner, Some(&bytes)).await
+}
+
+/// Replace a file's raw bytes only if it still holds exactly
+/// `expected_disk`, using the same per-path lock, sibling temp file and atomic
+/// rename as editor saves. Used by `novelist mcp`, which must write back the
+/// original encoding, BOM and line endings byte for byte (and pre-images when
+/// undoing a change). Returns `false` when the file changed or disappeared.
+/// No watcher suppression: in the GUI this is an ordinary external write.
+#[cfg_attr(not(all(desktop, feature = "mcp")), allow(dead_code))]
+pub(crate) async fn write_bytes_if_unchanged_inner(
+    path: &Path,
+    bytes: Vec<u8>,
+    expected_disk: &[u8],
+) -> Result<bool, AppError> {
+    let p = resolve_text_write_target(&validate_path(&path.to_string_lossy())?)?;
+    let mutex = text_write_lock_for_target(&p)?;
+    let _guard = mutex.lock().await;
+    match tokio::fs::read(&p).await {
+        Ok(current) if current == expected_disk => {}
+        Ok(_) => return Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    }
+    let target = p.clone();
+    let temp_path = tokio::task::spawn_blocking(move || stage_sibling_temp(&target, &bytes))
+        .await
+        .map_err(|e| AppError::Custom(format!("write task failed: {e}")))??;
+    match tokio::fs::read(&p).await {
+        Ok(current) if current == expected_disk => {}
+        Ok(_) => {
+            discard_staged_temp(&temp_path).await;
+            return Ok(false);
+        }
+        Err(error) => {
+            discard_staged_temp(&temp_path).await;
+            if error.kind() == std::io::ErrorKind::NotFound {
+                return Ok(false);
+            }
+            return Err(error.into());
+        }
+    }
+    if let Err(error) = tokio::fs::rename(&temp_path, &p).await {
+        discard_staged_temp(&temp_path).await;
+        return Err(AppError::Custom(format!(
+            "rename {} -> {}: {}",
+            temp_path.display(),
+            p.display(),
+            error
+        )));
+    }
+    crate::services::file_tree_meta::record_file_created_or_modified(&p, false).await;
+    Ok(true)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn write_file_if_unchanged(
+    path: String,
+    content: String,
+    expected_content: String,
+    window: tauri::WebviewWindow,
+    encoding_state: tauri::State<'_, EncodingState>,
+    file_watcher_state: tauri::State<'_, crate::services::file_watcher::FileWatcherState>,
+) -> Result<bool, AppError> {
+    write_file_if_unchanged_inner(
+        &path,
+        &content,
+        &expected_content,
+        &encoding_state,
+        Some(&file_watcher_state),
+        Some(window.label()),
     )
     .await
 }
@@ -657,6 +798,32 @@ pub async fn list_directory(
     if p.join(".novelist/drafts").is_dir() {
         reconcile_project_draft_sidecars(&p).await?;
     }
+    if crate::services::file_tree_meta::should_auto_seed_project_root(&p) {
+        let canonical = p.canonicalize().unwrap_or_else(|_| p.clone());
+        let needs_seed = !p
+            .join(crate::services::file_tree_meta::FILE_META_SIDECAR_REL)
+            .is_file()
+            || !SEEDED_FILE_META_ROOTS
+                .lock()
+                .map_err(|e| AppError::Custom(format!("Lock poisoned: {e}")))?
+                .contains(&canonical);
+        if needs_seed
+            && crate::services::file_tree_meta::seed_missing_project_file_meta(&p)
+                .await
+                .is_ok()
+        {
+            if let Ok(mut roots) = SEEDED_FILE_META_ROOTS.lock() {
+                roots.insert(canonical);
+            }
+        }
+    }
+    let project_meta = match crate::services::file_tree_meta::find_enclosing_novelist_root(&p) {
+        Some(root) => {
+            let meta = crate::services::file_tree_meta::read_file_meta(&root).await;
+            Some((root, meta))
+        }
+        None => None,
+    };
 
     let show_hidden = show_hidden.unwrap_or(false);
     let mut entries = Vec::new();
@@ -673,19 +840,35 @@ pub async fn list_directory(
         }
 
         let metadata = entry.metadata().await?;
-        let mtime = metadata
+        let os_mtime = metadata
             .modified()
             .ok()
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_millis() as i64);
-        let ctime = metadata
+        let os_ctime = metadata
             .created()
             .ok()
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_millis() as i64);
+        let entry_path = entry.path();
+        let (mtime, ctime) = match project_meta.as_ref() {
+            Some((root, meta)) if !name.starts_with('.') => {
+                match crate::services::file_tree_meta::to_project_rel_path(root, &entry_path) {
+                    Some(rel) => crate::services::file_tree_meta::resolve_entry_times(
+                        meta,
+                        &rel,
+                        metadata.is_dir(),
+                        os_mtime,
+                        os_ctime,
+                    ),
+                    None => (os_mtime, os_ctime),
+                }
+            }
+            _ => (os_mtime, os_ctime),
+        };
         entries.push(FileEntry {
             name,
-            path: entry.path().to_string_lossy().to_string(),
+            path: entry_path.to_string_lossy().to_string(),
             is_dir: metadata.is_dir(),
             size: metadata.len(),
             mtime,
@@ -701,32 +884,43 @@ pub async fn list_directory(
 pub async fn create_file(parent_dir: String, filename: String) -> Result<String, AppError> {
     let parent = validate_path(&parent_dir)?;
     let safe_name = sanitize_filename(&filename)?;
-    let mut file_path = parent.join(&safe_name);
-
-    if file_path.exists() {
-        // Auto-generate unique name: "file.md" → "file 2.md" → "file 3.md"
-        let p = std::path::Path::new(&safe_name);
-        let stem = p
-            .file_stem()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_string();
-        let ext = p
-            .extension()
-            .map(|e| format!(".{}", e.to_string_lossy()))
-            .unwrap_or_default();
-        let mut counter = 2u32;
-        loop {
-            file_path = parent.join(format!("{stem} {counter}{ext}"));
-            if !file_path.exists() {
-                break;
+    let p = Path::new(&safe_name);
+    let stem = p.file_stem().unwrap_or_default().to_string_lossy();
+    let ext = p
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    for counter in 1..=9999 {
+        let name = if counter == 1 {
+            safe_name.clone()
+        } else {
+            format!("{stem} {counter}{ext}")
+        };
+        let target = parent.join(name);
+        // The create itself reserves the name; exists()+write() can truncate
+        // another creator's file or follow a dangling symlink.
+        match tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)
+            .await
+        {
+            Ok(file) => {
+                file.sync_all().await?;
+                crate::services::file_tree_meta::record_file_created_or_modified(&target, true)
+                    .await;
+                return Ok(target.to_string_lossy().into_owned());
             }
-            counter += 1;
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                if tokio::fs::symlink_metadata(&target).await.is_ok() {
+                    continue;
+                }
+                return Err(error.into());
+            }
         }
     }
-
-    tokio::fs::write(&file_path, "").await?;
-    Ok(file_path.to_string_lossy().to_string())
+    Err(AppError::Custom("Too many files with the same name".into()))
 }
 
 /// Create a scratch file in ~/.cache/novelist/ for single-file mode.
@@ -809,22 +1003,27 @@ async fn delete_scratch_file_in(scratch_dir: &Path, path: &str) -> Result<(), Ap
 pub async fn create_directory(parent_dir: String, name: String) -> Result<String, AppError> {
     let parent = validate_path(&parent_dir)?;
     let safe_name = sanitize_filename(&name)?;
-    let mut dir_path = parent.join(&safe_name);
-
-    if dir_path.exists() {
-        // Auto-generate unique name: "folder" → "folder 2" → "folder 3"
-        let mut counter = 2u32;
-        loop {
-            dir_path = parent.join(format!("{safe_name} {counter}"));
-            if !dir_path.exists() {
-                break;
+    for counter in 1..=9999 {
+        let name = if counter == 1 {
+            safe_name.clone()
+        } else {
+            format!("{safe_name} {counter}")
+        };
+        let target = parent.join(name);
+        match tokio::fs::create_dir(&target).await {
+            Ok(()) => return Ok(target.to_string_lossy().into_owned()),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                if tokio::fs::symlink_metadata(&target).await.is_ok() {
+                    continue;
+                }
+                return Err(error.into());
             }
-            counter += 1;
         }
     }
-
-    tokio::fs::create_dir(&dir_path).await?;
-    Ok(dir_path.to_string_lossy().to_string())
+    Err(AppError::Custom(
+        "Too many folders with the same name".into(),
+    ))
 }
 
 #[derive(Debug, Clone, serde::Serialize, specta::Type)]
@@ -1075,6 +1274,7 @@ pub(crate) async fn rename_item_inner(
     }
     record_rename_step("metadata-migration");
     let mut migration = migrate_rename_sidecars_guarded(&project_dir, &mappings, false).await;
+    crate::services::file_tree_meta::migrate_renamed_tree(&project_dir, &old, &new_path).await;
     if matches!(migration.status, RenameMigrationStatus::FullSuccess) {
         if let Err(err) = remove_rename_journal(&journal.path).await {
             migration.status = RenameMigrationStatus::UserFileRenamedWithMetadataErrors;
@@ -1302,6 +1502,7 @@ pub(crate) async fn move_item_inner(
         return Err(error.into());
     }
     let mut migration = migrate_rename_sidecars_guarded(&project_dir, &mappings, false).await;
+    crate::services::file_tree_meta::migrate_renamed_tree(&project_dir, &source, &dest).await;
     if matches!(migration.status, RenameMigrationStatus::FullSuccess) {
         if let Err(err) = remove_rename_journal(&journal.path).await {
             migration.status = RenameMigrationStatus::UserFileRenamedWithMetadataErrors;
@@ -1376,6 +1577,7 @@ pub async fn delete_item(project_dir: String, path: String) -> Result<(), AppErr
     } else {
         tokio::fs::remove_file(&target).await?;
     }
+    crate::services::file_tree_meta::remove_deleted_path(&canonical_project, &target).await;
     Ok(())
 }
 
@@ -1472,6 +1674,7 @@ pub async fn duplicate_file(path: String) -> Result<String, AppError> {
     }
 
     tokio::fs::copy(&p, &new_path).await?;
+    crate::services::file_tree_meta::record_file_created_or_modified(&new_path, true).await;
     Ok(new_path.to_string_lossy().to_string())
 }
 
@@ -1659,6 +1862,161 @@ mod tests {
         let content = fs::read_to_string(&file_path).unwrap();
         assert_eq!(content, "# New Content");
         assert_no_staged_temp(&file_path);
+    }
+
+    #[tokio::test]
+    async fn guarded_save_rejects_changed_or_deleted_disk_without_suppression() {
+        let dir = TempDir::new().unwrap();
+        let file = dir.path().join("chapter.md");
+        let path = file.to_string_lossy();
+        let state = enc();
+        let watcher = crate::services::file_watcher::FileWatcherState::new();
+        fs::write(&file, "外部修订").unwrap();
+        assert!(!write_file_if_unchanged_inner(
+            &path,
+            "本地修订",
+            "原文",
+            &state,
+            Some(&watcher),
+            Some("writer")
+        )
+        .await
+        .unwrap());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "外部修订");
+        assert!(!crate::services::file_watcher::expected_write_registered(
+            &path, &watcher
+        ));
+        assert_no_staged_temp(&file);
+        fs::remove_file(&file).unwrap();
+        assert!(!write_file_if_unchanged_inner(
+            &path,
+            "本地修订",
+            "原文",
+            &state,
+            Some(&watcher),
+            Some("writer")
+        )
+        .await
+        .unwrap());
+        assert!(!file.exists());
+        assert_no_staged_temp(&file);
+    }
+
+    #[tokio::test]
+    async fn guarded_save_accepts_successive_baselines_and_equal_content() {
+        let dir = TempDir::new().unwrap();
+        let file = dir.path().join("chapter.md");
+        let path = file.to_string_lossy();
+        let state = enc();
+        fs::write(&file, "原文").unwrap();
+        assert!(
+            write_file_if_unchanged_inner(&path, "修订一", "原文", &state, None, None)
+                .await
+                .unwrap()
+        );
+        assert!(
+            write_file_if_unchanged_inner(&path, "修订二", "修订一", &state, None, None)
+                .await
+                .unwrap()
+        );
+        // An equal version from another writer is safe even with an old base.
+        assert!(
+            write_file_if_unchanged_inner(&path, "修订二", "原文", &state, None, None)
+                .await
+                .unwrap()
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), "修订二");
+        assert_no_staged_temp(&file);
+    }
+
+    #[tokio::test]
+    async fn guarded_save_rechecks_after_staging_without_leaving_a_temp() {
+        let dir = TempDir::new().unwrap();
+        let file = dir.path().join("chapter.md");
+        fs::write(&file, "new external version").unwrap();
+        let watcher = crate::services::file_watcher::FileWatcherState::new();
+        let target = resolve_text_write_target(&file).unwrap();
+        let lock = text_write_lock_for_target(&target).unwrap();
+        let _guard = lock.lock().await;
+        assert!(!write_file_locked(
+            &target,
+            "mine",
+            &enc(),
+            Some(&watcher),
+            Some("writer"),
+            Some(b"old disk snapshot")
+        )
+        .await
+        .unwrap());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "new external version");
+        assert_no_staged_temp(&file);
+        assert!(!crate::services::file_watcher::expected_write_registered(
+            &file.to_string_lossy(),
+            &watcher
+        ));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn guarded_save_preserves_symlink_and_detected_legacy_encoding() {
+        let dir = TempDir::new().unwrap();
+        let file = dir.path().join("target.md");
+        let alias = dir.path().join("alias.md");
+        let (original, _, _) = encoding_rs::GBK.encode("原始章节");
+        fs::write(&file, original.as_ref()).unwrap();
+        std::os::unix::fs::symlink(&file, &alias).unwrap();
+        let state = enc();
+        assert!(write_file_if_unchanged_inner(
+            &alias.to_string_lossy(),
+            "更新章节",
+            "原始章节",
+            &state,
+            None,
+            None
+        )
+        .await
+        .unwrap());
+        let (updated, _, _) = encoding_rs::GBK.encode("更新章节");
+        assert_eq!(fs::read(&file).unwrap(), updated.as_ref());
+        assert!(alias.is_symlink());
+        // Unrepresentable text fails without replacing either original bytes.
+        assert!(write_file_if_unchanged_inner(
+            &alias.to_string_lossy(),
+            "更新😀",
+            "更新章节",
+            &state,
+            None,
+            None
+        )
+        .await
+        .is_err());
+        assert_eq!(fs::read(&file).unwrap(), updated.as_ref());
+        assert!(alias.is_symlink());
+        assert_no_staged_temp(&file);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn guarded_save_serializes_competing_alias_writers() {
+        let dir = TempDir::new().unwrap();
+        let file = dir.path().join("target.md");
+        let alias = dir.path().join("alias.md");
+        fs::write(&file, "base").unwrap();
+        std::os::unix::fs::symlink(&file, &alias).unwrap();
+        let state = enc();
+        let file_path = file.to_string_lossy();
+        let alias_path = alias.to_string_lossy();
+        let (first, second) = tokio::join!(
+            write_file_if_unchanged_inner(&file_path, "first", "base", &state, None, None),
+            write_file_if_unchanged_inner(&alias_path, "second", "base", &state, None, None)
+        );
+        assert_ne!(
+            first.unwrap(),
+            second.unwrap(),
+            "only one stale-baseline writer may win"
+        );
+        assert!(alias.is_symlink());
+        assert_no_staged_temp(&file);
     }
 
     #[tokio::test]
@@ -1868,6 +2226,55 @@ mod tests {
         assert_eq!(fs::read_to_string(&result).unwrap(), "");
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn create_file_does_not_follow_a_dangling_symlink() {
+        let dir = TempDir::new().unwrap();
+        let target = dir.path().join("target.md");
+        let alias = dir.path().join("chapter.md");
+        std::os::unix::fs::symlink(&target, &alias).unwrap();
+        let created = create_file(
+            dir.path().to_string_lossy().into_owned(),
+            "chapter.md".into(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            !target.exists(),
+            "creating a new file must not follow an existing directory entry"
+        );
+        assert!(alias.is_symlink());
+        assert!(created.ends_with("chapter 2.md"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_creates_preserve_every_file_owner() {
+        let dir = TempDir::new().unwrap();
+        let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(32));
+        let mut jobs = Vec::new();
+        for i in 0..32 {
+            let parent = dir.path().to_string_lossy().into_owned();
+            let barrier = barrier.clone();
+            jobs.push(tokio::spawn(async move {
+                barrier.wait().await;
+                let path = create_file(parent, "chapter.md".into()).await.unwrap();
+                let text = format!("writer {i}");
+                tokio::fs::write(&path, &text).await.unwrap();
+                (path, text)
+            }));
+        }
+        let mut created = std::collections::HashSet::new();
+        for job in jobs {
+            let (path, text) = job.await.unwrap();
+            assert!(
+                created.insert(path.clone()),
+                "two creates returned the same file: {path}"
+            );
+            assert_eq!(fs::read_to_string(path).unwrap(), text);
+        }
+        assert_eq!(created.len(), 32);
+    }
+
     #[tokio::test]
     async fn test_create_file_already_exists() {
         let dir = TempDir::new().unwrap();
@@ -1896,6 +2303,33 @@ mod tests {
         .await
         .unwrap();
         assert!(Path::new(&result).is_dir());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn directory_creates_reserve_distinct_names_and_preserve_dangling_links() {
+        let dir = TempDir::new().unwrap();
+        let target = dir.path().join("missing");
+        let alias = dir.path().join("folder");
+        std::os::unix::fs::symlink(&target, &alias).unwrap();
+        let mut jobs = Vec::new();
+        let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(16));
+        for _ in 0..16 {
+            let parent = dir.path().to_string_lossy().into_owned();
+            let barrier = barrier.clone();
+            jobs.push(tokio::spawn(async move {
+                barrier.wait().await;
+                create_directory(parent, "folder".into()).await.unwrap()
+            }));
+        }
+        let mut paths = std::collections::HashSet::new();
+        for job in jobs {
+            assert!(paths.insert(job.await.unwrap()));
+        }
+        assert_eq!(paths.len(), 16);
+        assert!(paths.iter().all(|p| Path::new(p).is_dir()));
+        assert!(alias.is_symlink());
+        assert!(!target.exists());
     }
 
     #[tokio::test]

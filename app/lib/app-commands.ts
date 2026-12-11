@@ -7,9 +7,11 @@ import { projectStore } from '$lib/stores/project.svelte';
 import { extensionStore } from '$lib/stores/extensions.svelte';
 import { platform } from '$lib/stores/platform.svelte';
 import { aiTalkSessions } from '$lib/components/ai-talk/sessions.svelte';
+import { pendingAiTalkAction } from '$lib/components/ai-talk/pending-action.svelte';
 import * as fmt from '$lib/editor/formatting';
 import { applyBlockTransform, type BlockTransformTarget } from '$lib/editor/block-transform';
 import { deleteCurrentParagraph } from '$lib/editor/delete-paragraph';
+import { openOrRefocusSearch } from '$lib/editor/search-panel';
 import { i18n, t as tFn, tIn } from '$lib/i18n';
 import { pathDirname } from '$lib/utils/path';
 
@@ -123,16 +125,33 @@ export function registerAppCommands(ctx: AppCommandContext) {
   reg({ id: 'toggle-sidebar', labelKey: 'command.toggleSidebar', shortcut: shortcutsStore.get('toggle-sidebar'), handler: () => uiStore.toggleSidebar() });
   reg({ id: 'toggle-outline', labelKey: 'command.toggleOutline', shortcut: shortcutsStore.get('toggle-outline'), handler: () => uiStore.toggleOutline() });
   reg({ id: 'toggle-zen', labelKey: 'command.toggleZen', shortcut: shortcutsStore.get('toggle-zen'), handler: () => uiStore.toggleZen() });
-  reg({ id: 'toggle-draft', labelKey: 'command.toggleDraft', shortcut: shortcutsStore.get('toggle-draft'), handler: () => uiStore.toggleDraft() });
-  reg({ id: 'toggle-snapshot', labelKey: 'command.toggleSnapshot', shortcut: shortcutsStore.get('toggle-snapshot'), handler: () => uiStore.toggleSnapshot() });
-  reg({ id: 'toggle-stats', labelKey: 'command.toggleStats', shortcut: shortcutsStore.get('toggle-stats'), handler: () => uiStore.toggleStats() });
-  reg({ id: 'toggle-template', labelKey: 'command.toggleTemplate', shortcut: shortcutsStore.get('toggle-template'), handler: () => uiStore.toggleTemplate() });
+  reg({ id: 'toggle-draft', labelKey: 'command.toggleDraft', shortcut: shortcutsStore.get('toggle-draft'), handler: () => {
+    extensionStore.closePanel();
+    uiStore.toggleDraft();
+  } });
+  reg({ id: 'toggle-snapshot', labelKey: 'command.toggleSnapshot', shortcut: shortcutsStore.get('toggle-snapshot'), handler: () => {
+    extensionStore.closePanel();
+    uiStore.toggleSnapshot();
+  } });
+  reg({ id: 'toggle-stats', labelKey: 'command.toggleStats', shortcut: shortcutsStore.get('toggle-stats'), handler: () => {
+    extensionStore.closePanel();
+    uiStore.toggleStats();
+  } });
+  reg({ id: 'toggle-template', labelKey: 'command.toggleTemplate', shortcut: shortcutsStore.get('toggle-template'), handler: () => {
+    extensionStore.closePanel();
+    uiStore.toggleTemplate();
+  } });
   reg({ id: 'save-current-as-template', labelKey: 'command.saveCurrentAsTemplate', shortcut: shortcutsStore.get('save-current-as-template'), handler: ctx.saveCurrentFileAsTemplate });
   reg({ id: 'command-palette', labelKey: 'command.commandPalette', shortcut: shortcutsStore.get('command-palette'), handler: ctx.togglePalette });
   reg({ id: 'move-file', labelKey: 'command.moveFile', shortcut: shortcutsStore.get('move-file'), handler: () => {
     if (tabsStore.activeTab && projectStore.dirPath) ctx.openMovePalette();
   }});
   reg({ id: 'project-search', labelKey: 'command.projectSearch', shortcut: 'Cmd+Shift+F', handler: ctx.toggleProjectSearch });
+  // Runs synchronously: iOS only raises the keyboard for a focus() made
+  // inside the tap. Cmd+F itself stays in the editor keymap.
+  reg({ id: 'find-in-document', labelKey: 'command.findInDocument', shortcut: 'Cmd+F', available: () => !!getActiveEditorView(), handler: () => {
+    const view = getActiveEditorView(); if (view) openOrRefocusSearch(view);
+  }});
   reg({
     id: 'image-host.upload-all',
     labelKey: 'command.imageHostUploadAll',
@@ -175,13 +194,17 @@ export function registerAppCommands(ctx: AppCommandContext) {
     id: 'toggle-ai-talk',
     labelKey: 'command.toggleAiTalk',
     shortcut: shortcutsStore.get('toggle-ai-talk'),
-    handler: () => extensionStore.togglePanel('ai-talk'),
+    handler: () => {
+      uiStore.clearRightPanel();
+      extensionStore.togglePanel('ai-talk');
+    },
   });
   reg({
     id: 'ai-talk-new-session',
     labelKey: 'command.aiTalkNewSession',
     shortcut: shortcutsStore.get('ai-talk-new-session'),
     handler: () => {
+      uiStore.clearRightPanel();
       if (extensionStore.activePanelId !== 'ai-talk') extensionStore.openPanel('ai-talk');
       aiTalkSessions.requestNewSession();
     },
@@ -191,8 +214,39 @@ export function registerAppCommands(ctx: AppCommandContext) {
     labelKey: 'command.aiTalkSaveChat',
     shortcut: shortcutsStore.get('ai-talk-save-chat'),
     handler: () => {
+      if (extensionStore.activePanelId !== 'ai-talk') {
+        uiStore.clearRightPanel();
+        extensionStore.openPanel('ai-talk');
+      }
       // Delegate to the panel so its save-status toast fires.
       window.dispatchEvent(new CustomEvent('novelist:ai-talk:save-chat'));
+    },
+  });
+  reg({
+    id: 'ai-talk-ask-selection',
+    labelKey: 'command.aiTalkAskSelection',
+    handler: () => {
+      const tab = tabsStore.activeTab;
+      const view = getActiveEditorView();
+      if (tab) {
+        const fullDoc = view?.state.doc.toString() ?? tab.content ?? '';
+        const sel = view?.state.selection.main;
+        const from = sel?.from ?? tab.cursorPosition ?? 0;
+        const to = sel?.to ?? from;
+        const text = fullDoc.slice(from, to);
+        if (text.length > 0) {
+          pendingAiTalkAction.queueSelection({
+            tabId: tab.id,
+            filePath: tab.filePath ?? null,
+            fullDoc,
+            from,
+            to,
+            text,
+          });
+        }
+      }
+      uiStore.clearRightPanel();
+      extensionStore.openPanel('ai-talk');
     },
   });
 
@@ -214,6 +268,9 @@ export function registerAppCommands(ctx: AppCommandContext) {
   }});
   reg({ id: 'editor-strikethrough', labelKey: 'command.strikethrough', shortcut: shortcutsStore.get('editor-strikethrough'), handler: () => {
     const view = getActiveEditorView(); if (view) fmt.toggleWrap(view, '~~');
+  }});
+  reg({ id: 'editor-insert-table', labelKey: 'command.insertTable', handler: () => {
+    const view = getActiveEditorView(); if (view) fmt.insertTable(view);
   }});
   reg({ id: 'editor-delete-paragraph', labelKey: 'command.deleteParagraph', handler: () => {
     const view = getActiveEditorView(); if (view) deleteCurrentParagraph(view);

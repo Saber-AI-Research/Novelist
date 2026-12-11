@@ -10,11 +10,12 @@ import type { PlatformCapabilities } from '$lib/ipc/commands';
  * shows an explicit startup error instead of running desktop code paths on a
  * phone.
  *
- * Layout is derived from the window size, never from the user agent:
- * phone < 768px, tablet 768–1199px, desktop/wide >= 1200px. A desktop window
- * only switches to the phone shell when it is narrower than 768px, so a
- * normal desktop window keeps the docked sidebar/split/vertical rail it
- * always had.
+ * Layout is derived from the window size, never from the user agent. Desktop
+ * windows are phone < 768px, otherwise desktop, so a normal desktop window
+ * keeps the docked sidebar/split/vertical rail it always had. Phones and
+ * tablets are phone < 672px, otherwise tablet: however wide an iPad gets it
+ * keeps the touch shell, whose dialogs and panels follow the on-screen
+ * keyboard.
  */
 
 export type FormFactor = 'phone' | 'tablet' | 'desktop';
@@ -25,31 +26,53 @@ export type BooleanCapability =
   | 'external_processes'
   | 'self_update'
   | 'cli_shim'
+  | 'agent_bridge'
   | 'file_watcher'
   | 'plugin_install';
 
 export const PHONE_MAX_WIDTH = 767;
-export const TABLET_MAX_WIDTH = 1199;
+/**
+ * Mobile phone/tablet boundary. Sits between the widest phone-class window
+ * (iPhone SE landscape, 667) and the narrowest one that has room for the
+ * tablet shell (half of a 13" iPad, 678; iPad mini portrait is 744).
+ */
+export const MOBILE_PHONE_MAX_WIDTH = 671;
+/** Smallest screen side of a tablet-class device (iPad mini: 744; phones stay under 480). */
+const TABLET_DEVICE_MIN_SCREEN = 600;
 /** Tablets narrower than this (iPad portrait) keep the sidebar as a drawer. */
 export const TABLET_DOCKED_SIDEBAR_MIN_WIDTH = 1024;
 /** Visual-viewport shrink beyond this is treated as an on-screen keyboard. */
 const KEYBOARD_MIN_INSET = 120;
+/**
+ * With the keyboard up, a landscape iPad keeps roughly 350–420px. Below this
+ * the secondary bars would leave only two or three lines of text.
+ */
+const SHORT_VIEWPORT_MAX_HEIGHT = 500;
 
-export function formFactorForWidth(width: number): FormFactor {
-  if (width <= PHONE_MAX_WIDTH) return 'phone';
-  if (width <= TABLET_MAX_WIDTH) return 'tablet';
-  return 'desktop';
+/**
+ * Shell layout for a platform/width pair. Mobile never reaches the desktop
+ * layout, not even on a 13" iPad in landscape; desktop windows only collapse
+ * to the phone shell below 768px.
+ */
+export function shellLayoutFor(isMobile: boolean, width: number): FormFactor {
+  if (isMobile) return width <= MOBILE_PHONE_MAX_WIDTH ? 'phone' : 'tablet';
+  return width <= PHONE_MAX_WIDTH ? 'phone' : 'desktop';
 }
 
 /**
- * Shell layout for a platform/width pair. Mobile follows the width-derived
- * form factor (an iPad Pro in landscape gets the wide layout); desktop
- * windows only collapse to the phone shell below 768px.
+ * Height hidden by the on-screen keyboard.
+ *
+ * iOS never resizes the layout viewport for the keyboard, so the difference
+ * to the visual viewport is the keyboard and nothing else. Comparing against
+ * an earlier, taller window (which Android needs, because it resizes the
+ * window itself) would report a shortened Stage Manager window as a keyboard.
  */
-export function shellLayoutFor(isMobile: boolean, width: number): FormFactor {
-  const formFactor = formFactorForWidth(width);
-  if (isMobile) return formFactor;
-  return formFactor === 'phone' ? 'phone' : 'desktop';
+export function keyboardInsetFor(
+  os: PlatformCapabilities['os'],
+  sizes: { innerHeight: number; visibleHeight: number; baselineHeight: number },
+): number {
+  const full = os === 'ios' ? sizes.innerHeight : sizes.baselineHeight;
+  return Math.max(0, Math.round(full - sizes.visibleHeight));
 }
 
 class PlatformStore {
@@ -66,6 +89,12 @@ class PlatformStore {
    * is keyed relative to this root.
    */
   libraryRoot = $state<string | null>(null);
+  /**
+   * The last pointer was a mouse or trackpad. Drives the pointer-only paths a
+   * touch must not trigger (HTML5 drag, secondary-click menus) on iPads that
+   * switch between fingers and a Magic Keyboard within one session.
+   */
+  mousePointer = $state(false);
 
   get ready(): boolean {
     return this.#capabilities !== null;
@@ -96,11 +125,6 @@ class PlatformStore {
     return this.capabilities.export_formats;
   }
 
-  /** Window-size form factor, independent of the platform. */
-  get formFactor(): FormFactor {
-    return formFactorForWidth(this.viewportWidth);
-  }
-
   /** Effective shell layout (see `shellLayoutFor`). */
   get layout(): FormFactor {
     return shellLayoutFor(this.isMobile, this.viewportWidth);
@@ -127,6 +151,14 @@ class PlatformStore {
     return this.layout !== 'desktop';
   }
 
+  /**
+   * HTML5 drag is offered to mice and trackpads only: a touch long-press would
+   * lift a draggable row instead of opening its menu.
+   */
+  get rowDragAvailable(): boolean {
+    return !this.isMobile || this.mousePointer;
+  }
+
   /** Split view is a desktop-window feature. */
   get splitAvailable(): boolean {
     return !this.isMobile && this.layout === 'desktop';
@@ -134,6 +166,22 @@ class PlatformStore {
 
   get keyboardOpen(): boolean {
     return this.isMobile && this.keyboardInset > KEYBOARD_MIN_INSET;
+  }
+
+  /** The keyboard leaves so little height that secondary bars must yield. */
+  get keyboardCramped(): boolean {
+    return this.keyboardOpen && this.viewportHeight < SHORT_VIEWPORT_MAX_HEIGHT;
+  }
+
+  /**
+   * Whether a plain Enter came from a hardware keyboard, where it should
+   * submit instead of inserting a line break. On-screen keyboards either shrink
+   * the viewport or report no physical key.
+   */
+  isHardwareEnter(event: Pick<KeyboardEvent, 'key' | 'code'>): boolean {
+    if (event.key !== 'Enter') return false;
+    if (!this.isMobile) return true;
+    return !this.keyboardOpen && (event.code === 'Enter' || event.code === 'NumpadEnter');
   }
 
   /** @internal Set once by `initPlatform`; tests may inject fixtures. */
@@ -176,12 +224,21 @@ function startViewportTracking() {
     }
     platform.viewportWidth = width;
     platform.viewportHeight = visibleHeight;
-    platform.keyboardInset = Math.max(0, Math.round(baselineHeight - visibleHeight));
+    platform.keyboardInset = keyboardInsetFor(platform.os, {
+      innerHeight: window.innerHeight,
+      visibleHeight,
+      baselineHeight,
+    });
     root.style.setProperty('--novelist-vv-height', `${visibleHeight}px`);
     root.style.setProperty('--novelist-vv-top', `${top}px`);
     root.style.setProperty('--novelist-keyboard-inset', `${platform.keyboardOpen ? platform.keyboardInset : 0}px`);
     root.dataset.layout = platform.layout;
     root.dataset.keyboard = platform.keyboardOpen ? 'open' : 'closed';
+    root.dataset.keyboardCramped = String(platform.keyboardCramped);
+    // Screen, not window: an iPad window in Split View is still an iPad.
+    root.dataset.tabletDevice = String(
+      platform.isMobile && Math.min(window.screen.width, window.screen.height) >= TABLET_DEVICE_MIN_SCREEN,
+    );
   };
   const schedule = () => {
     if (frame) return;
@@ -193,6 +250,15 @@ function startViewportTracking() {
   window.visualViewport?.addEventListener('resize', schedule);
   window.visualViewport?.addEventListener('scroll', schedule);
   measure();
+
+  // Hovering already identifies a trackpad, so rows are draggable before the
+  // press that starts a drag; a finger switches back before its long-press.
+  const trackPointer = (event: PointerEvent) => {
+    platform.mousePointer = event.pointerType === 'mouse';
+  };
+  for (const type of ['pointermove', 'pointerdown'] as const) {
+    window.addEventListener(type, trackPointer, { capture: true, passive: true });
+  }
 }
 
 /**

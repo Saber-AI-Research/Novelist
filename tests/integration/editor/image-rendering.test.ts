@@ -213,7 +213,7 @@ describe('image context menu', () => {
     const { platform } = await import('$lib/stores/platform.svelte');
     platform.setCapabilities({
       os: 'android', is_mobile: true, native_menu: false, multi_window: false, pick_directory: false,
-      external_processes: false, self_update: false, cli_shim: false, file_watcher: false,
+      external_processes: false, self_update: false, cli_shim: false, agent_bridge: false, file_watcher: false,
       plugin_install: true, export_formats: ['markdown', 'html'],
     });
     mount('![local](img/a.png)\nend', [wysiwygImageDocumentDir('/project')]);
@@ -223,6 +223,51 @@ describe('image context menu', () => {
       expect(labels).not.toContain(reveal);
     }
     expect(labels).toEqual(expect.arrayContaining(['Copy Image Path', 'Upload to host', 'Edit Caption', 'Delete Image']));
+  });
+
+  it('[regression] a finger held on an image opens the menu and lifting it keeps it open', () => {
+    vi.useFakeTimers();
+    try {
+      mount('![remote](https://img.example/b.png)\nend', [wysiwygImageDocumentDir('/project')]);
+      const widget = view!.dom.querySelector<HTMLElement>('.cm-novelist-image-widget')!;
+      const menu = () => document.querySelector('.cm-image-context-menu');
+      const touch = { bubbles: true, cancelable: true, pointerId: 3, pointerType: 'touch', isPrimary: true, clientX: 40, clientY: 30 };
+
+      widget.dispatchEvent(new PointerEvent('pointerdown', touch));
+      vi.advanceTimersByTime(300);
+      expect(menu()).toBeNull();
+      vi.advanceTimersByTime(300);
+      expect(itemLabels(menu() as HTMLElement)).toContain('Open in Browser');
+
+      // WebKit may follow the lifted finger with synthesized mouse events.
+      widget.dispatchEvent(new PointerEvent('pointerup', touch));
+      for (const type of ['mousedown', 'mouseup', 'click']) widget.dispatchEvent(new MouseEvent(type, touch));
+      vi.advanceTimersByTime(50);
+      expect(menu()).not.toBeNull();
+
+      document.body.dispatchEvent(new PointerEvent('pointerdown', { ...touch, pointerId: 4 }));
+      expect(menu()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('[regression] one touch gesture opens one menu where the platform also raises contextmenu', () => {
+    vi.useFakeTimers();
+    try {
+      mount('![remote](https://img.example/b.png)\nend', [wysiwygImageDocumentDir('/project')]);
+      const widget = view!.dom.querySelector<HTMLElement>('.cm-novelist-image-widget')!;
+      const touch = { bubbles: true, cancelable: true, pointerId: 3, pointerType: 'touch', isPrimary: true, clientX: 40, clientY: 30 };
+      widget.dispatchEvent(new PointerEvent('pointerdown', touch));
+      widget.dispatchEvent(new MouseEvent('contextmenu', touch));
+      const opened = document.querySelector('.cm-image-context-menu');
+      expect(opened).not.toBeNull();
+      vi.advanceTimersByTime(700);
+      expect(document.querySelectorAll('.cm-image-context-menu')).toHaveLength(1);
+      expect(document.querySelector('.cm-image-context-menu')).toBe(opened);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('positions the menu in layout coordinates at non-100% zoom', () => {
@@ -244,7 +289,7 @@ describe('image context menu', () => {
 
     const item = Array.from(openMenu(1).querySelectorAll<HTMLElement>('.cm-image-context-menu-item'))
       .find((el) => el.textContent === 'Upload to host')!;
-    item.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true }));
+    item.click();
     await vi.waitFor(() => expect(uploadImage).toHaveBeenCalledWith('img/a.png', { baseDir: '/project' }));
 
     view!.dispatch({ changes: { from: 0, insert: '第一章\n\n' } });

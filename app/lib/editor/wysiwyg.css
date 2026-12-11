@@ -39,11 +39,11 @@
 }
 
 /* Inline styles */
-/* Bold renders in an orange accent to stand out against body text;
+/* Bold renders in deep book ink to stand out cleanly against body text;
    themes can override by setting --novelist-bold-color. */
 .cm-novelist-bold {
   font-weight: 700;
-  color: var(--novelist-bold-color, #e67e22);
+  color: var(--novelist-bold-color, var(--novelist-heading-color));
 }
 .cm-novelist-italic { font-style: italic; }
 .cm-novelist-strikethrough { text-decoration: line-through; color: var(--novelist-text-secondary); }
@@ -69,7 +69,14 @@
 .cm-novelist-blockquote-line {
   box-shadow: -3px 0 0 0 var(--novelist-blockquote-border);
   color: var(--novelist-text-secondary);
-  font-style: italic;
+  font-style: normal;
+}
+
+/* Inactive nested QuoteMark (> > …): preserve exact glyph advance width
+   while painting an inner vertical quote bar for each nested level. */
+.cm-novelist-quote-nested {
+  color: transparent;
+  box-shadow: inset 2px 0 0 0 var(--novelist-blockquote-border);
 }
 
 /* Code block — only background color, no font change.
@@ -192,13 +199,15 @@
   border: 1px solid var(--novelist-border);
 }
 .cm-novelist-table-toolbar-row::before,
-.cm-novelist-table-toolbar-col::before {
+.cm-novelist-table-toolbar-col::before,
+.cm-novelist-table-toolbar-table::before {
   padding: 0 5px;
   font: 12px/1.4 var(--novelist-sidebar-font);
   color: var(--novelist-text);
 }
 .cm-novelist-table-toolbar-row::before { content: 'Row'; }
 .cm-novelist-table-toolbar-col::before { content: 'Column'; }
+.cm-novelist-table-toolbar-table::before { content: 'Table'; }
 
 .cm-novelist-table-tool-btn {
   display: inline-flex;
@@ -431,15 +440,29 @@
   word-break: break-word;
 }
 
-/* Zen mode — paragraph focus dimming */
+/* Zen mode — paragraph/line focus dimming */
 .cm-novelist-zen-dim {
   opacity: 0.3;
   transition: opacity 150ms ease-out;
 }
 
+/* Writing-surface progressive prose focus (opacity-only so CM6 height maps stay exact) */
+.cm-novelist-focus-dim,
+.cm-novelist-focus-dim-inline {
+  opacity: 0.34;
+  transition: opacity 150ms ease-out;
+}
+.cm-novelist-focus-mid,
+.cm-novelist-focus-mid-inline {
+  opacity: 0.62;
+  transition: opacity 150ms ease-out;
+}
+
 /* GPU acceleration hints for frequently-transitioned elements */
 .cm-novelist-marker-visible,
-.cm-novelist-zen-dim {
+.cm-novelist-zen-dim,
+.cm-novelist-focus-dim,
+.cm-novelist-focus-mid {
   will-change: opacity;
 }
 
@@ -455,6 +478,7 @@
   width: 280px;
   overflow-y: auto;
   overflow-x: hidden;
+  overscroll-behavior: contain;
   padding: 4px;
   animation: cm-slash-menu-appear 100ms ease-out;
 }
@@ -567,4 +591,61 @@
   height: 1px;
   margin: 4px 8px;
   background: var(--novelist-border, #e0e0e0);
+}
+
+/* ── Touch ──────────────────────────────────────────────── */
+
+@media (pointer: coarse) {
+  /* One scrolling row: the space is reserved above every table, and wrapped
+     44px rows would leave a hole in the prose. */
+  .cm-novelist-table-controls {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+  }
+  .cm-novelist-table-controls::-webkit-scrollbar {
+    display: none;
+  }
+  .cm-novelist-table-toolbar {
+    flex: 0 0 auto;
+    flex-wrap: nowrap;
+  }
+  .cm-novelist-table-tool-btn {
+    width: var(--novelist-touch-target, 44px);
+    height: var(--novelist-touch-target, 44px);
+  }
+  .cm-novelist-table-tool-btn svg {
+    width: 18px;
+    height: 18px;
+  }
+
+  /* One text line tall so neighbouring items keep their own taps; the extra
+     width lies over the hidden list marker and the gap before the text. */
+  .cm-novelist-checkbox-widget::after {
+    content: '';
+    position: absolute;
+    inset: -6px -6px -6px -22px;
+  }
+
+  .cm-slash-menu-item {
+    min-height: var(--novelist-touch-target, 44px);
+  }
+  .cm-image-context-menu-item {
+    display: flex;
+    align-items: center;
+    min-height: var(--novelist-touch-target, 44px);
+  }
+
+  /* The image opens its own menu on a long-press, not the system callout. */
+  .cm-novelist-image-widget {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}
+
+/* iOS zooms the page when a focused field is under 16px. */
+html[data-mobile='true'] .cm-novelist-rendered-table {
+  font-size: max(16px, var(--novelist-table-font-size, 14px));
 }

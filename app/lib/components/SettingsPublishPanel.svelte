@@ -3,6 +3,7 @@
   import { open as shellOpen } from '@tauri-apps/plugin-shell';
   import { commands, type ChannelConfig, type PandocStatus, type PlatformConfig, type PublishSettings } from '$lib/ipc/commands';
   import { t } from '$lib/i18n';
+  import { describeCredentialError } from '$lib/utils/secure-storage-error';
   import { platform } from '$lib/stores/platform.svelte';
 
   type PlatformId = PlatformConfig['platform'];
@@ -12,6 +13,8 @@
   let settings: Required<PublishSettings> = $state({ channels: [] });
   let loading = $state(true);
   let saveError = $state<string | null>(null);
+  /** Saving replaces the whole list, so nothing is editable until it was read. */
+  let loadError = $state<string | null>(null);
   let testStatus = $state<Record<string, { kind: 'idle' | 'pending' | 'ok' | 'err'; message?: string }>>({});
 
   let editing = $state<{ channel: ChannelConfig; isNew: boolean } | null>(null);
@@ -71,12 +74,13 @@
   async function reload() {
     const r = await commands.getPublishSettings();
     if (r.status === 'ok') settings = { channels: r.data.channels ?? [] };
+    else loadError = describeCredentialError(r.error);
   }
 
   async function persist() {
     saveError = null;
     const r = await commands.setPublishSettings(settings);
-    if (r.status !== 'ok') saveError = r.error;
+    if (r.status !== 'ok') saveError = describeCredentialError(r.error);
   }
 
   function platformLabel(p: PlatformId): string {
@@ -186,6 +190,8 @@
 
   {#if loading}
     <div class="text-sm" style="color: var(--novelist-text-secondary);">…</div>
+  {:else if loadError}
+    <div class="text-sm" role="alert" style="color: var(--novelist-error);">{t('settings.publish.failedToLoad', { error: loadError })}</div>
   {:else}
     <!-- Pandoc status card — Ghost / WordPress publish flows need
          pandoc on the system. We never bundle it (binary-size cost),
@@ -349,7 +355,7 @@
           <button class="text-xs px-3 py-1.5 cursor-pointer rounded" onclick={cancelEdit}
                   style="border: 1px solid var(--novelist-border); background: transparent;">{t('settings.publish.cancel')}</button>
           <button class="text-xs px-3 py-1.5 cursor-pointer rounded" onclick={saveEdit}
-                  style="border: none; background: var(--novelist-accent); color: white;">{editing.isNew ? t('settings.publish.add') : t('settings.publish.save')}</button>
+                  style="border: none; background: var(--novelist-accent); color: var(--novelist-on-accent);">{editing.isNew ? t('settings.publish.add') : t('settings.publish.save')}</button>
         </div>
       </div>
     </div>

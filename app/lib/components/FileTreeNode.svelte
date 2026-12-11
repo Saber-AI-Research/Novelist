@@ -2,8 +2,8 @@
   import { projectStore, type FileNode } from '$lib/stores/project.svelte';
   import { tabsStore } from '$lib/stores/tabs.svelte';
   import { fileMetaStore, formatRelativeTime } from '$lib/stores/file-meta.svelte';
+  import { formatCompactWordCount } from '$lib/stores/book-meta.svelte';
   import { i18n, t } from '$lib/i18n';
-  import { compareByMode } from '$lib/utils/file-sort';
   import { platform } from '$lib/stores/platform.svelte';
   import { longPress, type LongPressEvent } from '$lib/actions/long-press';
   // Self-import replaces <svelte:self> (deprecated in Svelte 5).
@@ -54,7 +54,7 @@
 
   // Sort using the project-wide sort mode (folders-first is handled by compareByMode).
   function sortChildren(children: FileNode[]): FileNode[] {
-    return [...children].sort((a, b) => compareByMode(a, b, projectStore.sortMode));
+    return [...children].sort(projectStore.compareNodes);
   }
 
   async function toggleFolder() {
@@ -62,12 +62,15 @@
     else await projectStore.expandFolder(node.path);
   }
 
-  const indentPx = $derived(depth * 12 + 6);
+  const dirIndentPx = $derived(depth * 14 + 8);
+  const fileIndentPx = $derived(depth * 14 + 31);
+  const isProse = $derived(!node.is_dir && /\.(md|markdown|txt)$/i.test(node.name));
   // iOS lifts a draggable element on long-press, which would steal the
   // long-press menu; touch moves go through the menu's "Move to…" instead.
-  const rowDraggable = $derived(platform.isMobile ? 'false' : 'true');
+  // A trackpad has no long-press, so it drags as on the desktop.
+  const rowDraggable = $derived(platform.rowDragAvailable ? 'true' : 'false');
 
-  // "2,233 字 · 8 分钟前" under text files (OpenFic-style chapter list).
+  // Right-aligned compact word count ("942" / "1.5k") with full tooltip ("2,233 字 · 8 分钟前").
   const wordCount = $derived(fileMetaStore.showFileMeta ? fileMetaStore.wordCounts[node.path] : undefined);
   const editedAt = $derived(
     fileMetaStore.showFileMeta
@@ -85,6 +88,9 @@
     }
     return parts.join(' · ');
   });
+  const compactCount = $derived(
+    fileMetaStore.showFileMeta && wordCount !== undefined ? formatCompactWordCount(wordCount) : '',
+  );
   const unsaved = $derived(tabsStore.allTabs.some((tab) => tab.filePath === node.path && tab.isDirty));
   const selected = $derived(selectedPaths.includes(node.path));
   let renameInputEl = $state<HTMLInputElement | null>(null);
@@ -99,7 +105,7 @@
 </script>
 
 {#if renamingPath === node.path}
-  <div class="tree-input-row" style="padding-left: {node.is_dir ? indentPx : indentPx + 16}px;">
+  <div class="tree-input-row" style="padding-left: {node.is_dir ? dirIndentPx : fileIndentPx}px;">
     <input
       bind:this={renameInputEl}
       value={renameValue}
@@ -121,8 +127,10 @@
     class="tree-row tree-dir"
     class:tree-row-selected={selected}
     class:drag-over={node.dragOver}
+    class:drop-before={node.dropPosition === 'before'}
+    class:drop-after={node.dropPosition === 'after'}
     class:tree-row-wrap={projectStore.wrapFileNames}
-    style="padding-left: {indentPx}px;"
+    style="padding-left: {dirIndentPx}px;"
     data-testid="sidebar-folder-{node.name}"
     data-tree-path={node.path}
     oncontextmenu={(e) => onContextMenu(e, node)}
@@ -192,12 +200,17 @@
     class="tree-row tree-file"
     class:tree-file-active={tabsStore.activeTab?.filePath === node.path}
     class:tree-row-selected={selected}
+    class:drop-before={node.dropPosition === 'before'}
+    class:drop-after={node.dropPosition === 'after'}
     class:tree-row-wrap={projectStore.wrapFileNames}
-    style="padding-left: {indentPx + 16}px;"
+    style="padding-left: {fileIndentPx}px;"
     data-testid="sidebar-file-{node.name}"
     data-tree-path={node.path}
     draggable={rowDraggable}
     ondragstart={(e) => onDragStart(e, node)}
+    ondragover={(e) => onDragOver(e, node)}
+    ondragleave={(e) => onDragLeave(e, node)}
+    ondrop={(e) => onDrop(e, node)}
     onclick={(e) => {
       onSelect(e, node);
       if (!e.shiftKey && !e.metaKey && !e.ctrlKey) onFileOpen(node);
@@ -210,18 +223,16 @@
       <path d="M4 2h5l3 3v9H4z" />
       <path d="M9 2v3h3" />
     </svg>
-    {#if metaText}
-      <span class="tree-text">
-        <span class="tree-name">{node.name.replace(/\.(md|markdown|txt|json|jsonl|csv)$/i, '')}</span>
-        <span class="tree-meta" data-testid="sidebar-row-meta">{metaText}</span>
-      </span>
-    {:else}
-      <span class="tree-name">{node.name.replace(/\.(md|markdown|txt|json|jsonl|csv)$/i, '')}</span>
-    {/if}
+    <span class="tree-name">{node.name.replace(/\.(md|markdown|txt|json|jsonl|csv)$/i, '')}</span>
     {#if unsaved}
       <span class="tree-dirty-dot" title={t('sidebar.fileMeta.unsaved')} aria-label={t('sidebar.fileMeta.unsaved')}></span>
     {/if}
-    <span class="tree-ext">.{node.name.split('.').pop()}</span>
+    {#if compactCount}
+      <span class="tree-word-count" data-testid="sidebar-row-meta" title={metaText}>{compactCount}</span>
+    {/if}
+    {#if !isProse}
+      <span class="tree-ext">.{node.name.split('.').pop()}</span>
+    {/if}
   </button>
 {:else}
   <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -231,9 +242,16 @@
     tabindex="-1"
     class="tree-row tree-file tree-disabled"
     class:tree-row-selected={selected}
+    class:drop-before={node.dropPosition === 'before'}
+    class:drop-after={node.dropPosition === 'after'}
     class:tree-row-wrap={projectStore.wrapFileNames}
-    style="padding-left: {indentPx + 16}px;"
+    style="padding-left: {fileIndentPx}px;"
     data-tree-path={node.path}
+    draggable={rowDraggable}
+    ondragstart={(e) => onDragStart(e, node)}
+    ondragover={(e) => onDragOver(e, node)}
+    ondragleave={(e) => onDragLeave(e, node)}
+    ondrop={(e) => onDrop(e, node)}
     oncontextmenu={(e) => onContextMenu(e, node)}
     ondblclick={(e) => { e.preventDefault(); onRenameRequest(node); }}
     use:longPress={{ onLongPress: (e) => onLongPress(e, node) }}
@@ -251,23 +269,24 @@
     display: flex;
     align-items: center;
     width: 100%;
-    min-height: 30px;
-    padding-top: 4px;
-    padding-bottom: 4px;
-    padding-right: 8px;
+    margin: 2px 0;
+    min-height: 33px;
+    padding-top: 5.5px;
+    padding-bottom: 5.5px;
+    padding-right: 10px;
     border: none;
-    border-radius: 5px;
+    border-radius: 6px;
     background: transparent;
     color: var(--novelist-sidebar-text);
     font-family: var(--novelist-sidebar-font, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
     font-size: var(--novelist-sidebar-file-font-size, 14px);
-    line-height: var(--novelist-sidebar-file-line-height, 1.35);
+    line-height: var(--novelist-sidebar-file-line-height, 1.5);
     text-align: left;
     cursor: pointer;
     transition: background 80ms;
     white-space: nowrap;
     overflow: hidden;
-    gap: 6px;
+    gap: 7px;
   }
   .tree-input-row {
     padding-top: 2px;
@@ -315,7 +334,7 @@
     flex-shrink: 0;
   }
   .tree-chevron:hover { color: var(--novelist-text); }
-  .tree-icon { flex-shrink: 0; opacity: 0.5; }
+  .tree-icon { flex-shrink: 0; opacity: 0.42; }
   .tree-row-selected {
     background: var(--novelist-sidebar-active) !important;
     color: var(--novelist-text);
@@ -325,7 +344,7 @@
     color: var(--novelist-accent);
     font-weight: 500;
   }
-  .tree-file-active .tree-icon { opacity: 0.75; }
+  .tree-file-active .tree-icon { opacity: 0.82; }
   .tree-disabled { cursor: default; opacity: 0.35; }
   .tree-name {
     flex: 1 1 auto;
@@ -333,6 +352,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     font-family: inherit;
+    letter-spacing: 0.025em;
   }
   .tree-row-wrap .tree-name {
     overflow: visible;
@@ -341,25 +361,18 @@
     overflow-wrap: anywhere;
     word-break: break-word;
   }
-  .tree-text {
-    flex: 1 1 auto;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-  }
-  .tree-meta {
-    font-size: 11px;
-    line-height: 1.3;
+  .tree-word-count {
+    margin-left: auto;
+    padding-left: 12px;
+    font-size: 11.5px;
     font-weight: 400;
-    color: var(--novelist-text-tertiary, var(--novelist-text-secondary));
+    letter-spacing: 0;
+    color: var(--novelist-text-tertiary);
     font-variant-numeric: tabular-nums;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    flex-shrink: 0;
   }
-  .tree-file-active .tree-meta {
-    color: color-mix(in srgb, var(--novelist-accent) 60%, var(--novelist-text-tertiary, var(--novelist-text-secondary)));
+  .tree-file-active .tree-word-count {
+    color: color-mix(in srgb, var(--novelist-accent) 75%, var(--novelist-text-tertiary));
   }
   .tree-dirty-dot {
     flex-shrink: 0;
@@ -382,6 +395,12 @@
     background: color-mix(in srgb, var(--novelist-accent) 18%, transparent) !important;
     outline: 1px dashed var(--novelist-accent);
     outline-offset: -1px;
+  }
+  .drop-before {
+    box-shadow: inset 0 2px 0 0 var(--novelist-accent);
+  }
+  .drop-after {
+    box-shadow: inset 0 -2px 0 0 var(--novelist-accent);
   }
   @media (pointer: coarse) {
     /* Rows are chrome: no text selection / iOS callout on long-press. */

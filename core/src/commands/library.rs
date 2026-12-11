@@ -31,6 +31,11 @@ const ARCHIVE_LIMITS: ArchiveLimits = ArchiveLimits {
 };
 const IMPORTS_DIR: &str = "imports";
 const EXPORTS_DIR: &str = "exports";
+/// Sibling of the app cache root where the iOS plugin copies documents opened
+/// from another app (`OpenedDocuments` in `MobileSupportPlugin.swift`).
+const OPENED_DIR: &str = "novelist-opened";
+/// Where iOS itself puts files it hands over as copies, beside the library.
+const INBOX_DIR: &str = "Inbox";
 /// Hidden, so neither the library listing nor the Files app shows a project
 /// that is still being assembled.
 const PROJECT_STAGING_PREFIX: &str = ".novelist-import-";
@@ -50,11 +55,15 @@ const TEMP_MARKER: &str = ".novelist-tmp";
 /// in-flight transaction journals stay behind.
 const METADATA_FILES: &[&str] = &[
     "project.toml",
+    "sync-name.json",
     "sync-identity.json",
+    "view.json",
+    "file-meta.json",
     "literary-study.json",
     "book-translation.json",
 ];
 const METADATA_DIRS: &[&str] = &[
+    "images",
     "ai",
     "chats",
     "drafts",
@@ -86,6 +95,44 @@ pub struct LibraryProject {
     pub name: String,
     /// Unix epoch milliseconds of the project folder's last change.
     pub modified_at: Option<i64>,
+}
+
+/// A document another app handed to Novelist ("Open in Novelist").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum OpenedDocument {
+    /// Already part of a library project: open it in place.
+    Library {
+        project_dir: String,
+        path: String,
+    },
+    /// Copied into the staging area, ready for the import commands.
+    Staged {
+        path: String,
+        name: String,
+    },
+    Failed {
+        name: String,
+        error: String,
+    },
+}
+
+/// Documents handed over since the last call. The system delivers them before
+/// or while the webview runs, so they queue until the frontend asks.
+#[tauri::command]
+#[specta::specta]
+pub async fn take_opened_documents(
+    pending: tauri::State<'_, crate::PendingOpenFiles>,
+) -> Result<Vec<OpenedDocument>, AppError> {
+    let layout = portable::library()?;
+    let files = pending.drain();
+    blocking(move || {
+        Ok(files
+            .iter()
+            .map(|file| opened_document(layout, Path::new(&file.path)))
+            .collect())
+    })
+    .await
 }
 
 /// Absolute path of the project library; the parent directory for
@@ -216,7 +263,7 @@ fn list_projects_in(root: &Path) -> Result<Vec<LibraryProject>, AppError> {
     Ok(projects)
 }
 
-fn project_display_name(project: &Path) -> Option<String> {
+pub(crate) fn project_display_name(project: &Path) -> Option<String> {
     #[derive(Deserialize)]
     struct ProjectToml {
         project: ProjectName,
@@ -363,6 +410,84 @@ fn staged_file(layout: &LibraryLayout, staged: &str) -> Result<PathBuf, AppError
         )));
     }
     Ok(path)
+}
+
+fn opened_document(layout: &LibraryLayout, path: &Path) -> OpenedDocument {
+    let name = safe_name(
+        &path.file_name().unwrap_or_default().to_string_lossy(),
+        "Document",
+    );
+    accept_opened(layout, path, &name).unwrap_or_else(|error| OpenedDocument::Failed {
+        error: error.to_string(),
+        name,
+    })
+}
+
+fn accept_opened(
+    layout: &LibraryLayout,
+    path: &Path,
+    name: &str,
+) -> Result<OpenedDocument, AppError> {
+    let source = std::fs::canonicalize(path)?;
+    // The Files app shows the library itself; a chapter tapped there must not
+    // become a second copy.
+    if let Ok((entry, depth)) = library_entry(layout, &path_string(&source)) {
+        if depth >= 2 && entry.is_file() && is_project_content_path(Path::new(name)) {
+            let root = layout.canonical_library_root();
+            if let Some(project) = entry
+                .strip_prefix(root)
+                .ok()
+                .and_then(|relative| relative.components().next())
+            {
+                let configured = |path: &Path| {
+                    let path = path_string(path);
+                    layout.configured_path(&path).into_owned()
+                };
+                return Ok(OpenedDocument::Library {
+                    project_dir: configured(&root.join(project)),
+                    path: configured(&entry),
+                });
+            }
+        }
+    }
+    let file = File::open(&source)?;
+    if !file.metadata()?.is_file() {
+        return Err(AppError::InvalidInput(format!("Not a document: {name}")));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_STAGED_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_STAGED_FILE_BYTES {
+        return Err(AppError::InvalidInput(format!(
+            "Imported files are limited to {} MiB",
+            MAX_STAGED_FILE_BYTES / (1024 * 1024)
+        )));
+    }
+    let staged = stage_bytes_in(&layout.cache_root().join(IMPORTS_DIR), name, &bytes)?;
+    discard_handoff(layout, &source);
+    Ok(OpenedDocument::Staged {
+        path: path_string(&staged),
+        name: name.to_owned(),
+    })
+}
+
+/// Delete the system's or the plugin's hand-over copy once it is staged; the
+/// app owns both. The user's own files are never touched.
+fn discard_handoff(layout: &LibraryLayout, source: &Path) {
+    let owned = |dir: Option<PathBuf>| {
+        dir.and_then(|dir| std::fs::canonicalize(dir).ok())
+            .is_some_and(|dir| source.starts_with(dir))
+    };
+    if owned(
+        layout
+            .library_root()
+            .parent()
+            .map(|dir| dir.join(INBOX_DIR)),
+    ) {
+        let _ = std::fs::remove_file(source);
+    } else if owned(layout.cache_root().parent().map(|dir| dir.join(OPENED_DIR))) {
+        discard_staged(source);
+    }
 }
 
 /// Best effort: the OS also purges the cache directory.
@@ -1117,6 +1242,79 @@ mod tests {
         assert_ne!(first, second);
         assert_eq!(safe_name("..", "Imported file"), "Imported file");
         assert_eq!(safe_name("C:\\Users\\me\\.secret", "x"), "secret");
+    }
+
+    #[test]
+    fn documents_from_other_apps_are_staged_and_hand_over_copies_removed() {
+        let tmp = TempDir::new().unwrap();
+        let layout = layout(&tmp, "A");
+        let documents = layout.library_root().parent().unwrap();
+        let inbox = documents.join(INBOX_DIR).join("第一章.md");
+        let handed_over = layout
+            .cache_root()
+            .parent()
+            .unwrap()
+            .join(OPENED_DIR)
+            .join("uuid")
+            .join("小说.epub");
+        let users_own = tmp.path().join("他处/稿子.txt");
+        for path in [&inbox, &handed_over, &users_own] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "正文").unwrap();
+            let OpenedDocument::Staged { path: staged, name } = opened_document(&layout, path)
+            else {
+                panic!("{path:?} was not staged");
+            };
+            assert_eq!(name, path.file_name().unwrap().to_str().unwrap());
+            assert_eq!(
+                std::fs::read_to_string(staged_file(&layout, &staged).unwrap()).unwrap(),
+                "正文"
+            );
+        }
+        assert!(!inbox.exists());
+        assert!(!handed_over.parent().unwrap().exists());
+        assert!(users_own.exists());
+    }
+
+    #[test]
+    fn a_chapter_tapped_in_the_files_app_opens_in_its_project() {
+        let tmp = TempDir::new().unwrap();
+        let layout = layout(&tmp, "A");
+        let project = layout.library_root().join("长夜");
+        write(&project, "卷一/第一章.md", "正文".as_bytes());
+        let chapter = project.join("卷一").join("第一章.md");
+        // The system reports the resolved spelling (`/private/var/…`).
+        let reported = std::fs::canonicalize(&chapter).unwrap();
+
+        assert_eq!(
+            opened_document(&layout, &reported),
+            OpenedDocument::Library {
+                project_dir: path_string(&project),
+                path: path_string(&chapter),
+            }
+        );
+        // An archive kept inside a project is still an import.
+        write(&project, "备份.zip", b"zip");
+        assert!(matches!(
+            opened_document(&layout, &project.join("备份.zip")),
+            OpenedDocument::Staged { .. }
+        ));
+        assert!(project.join("备份.zip").exists());
+    }
+
+    #[test]
+    fn an_unreadable_opened_document_is_reported_by_name() {
+        let tmp = TempDir::new().unwrap();
+        let layout = layout(&tmp, "A");
+        let missing = tmp.path().join("没有.md");
+        assert!(matches!(
+            opened_document(&layout, &missing),
+            OpenedDocument::Failed { name, .. } if name == "没有.md"
+        ));
+        assert!(matches!(
+            opened_document(&layout, tmp.path()),
+            OpenedDocument::Failed { .. }
+        ));
     }
 
     #[test]

@@ -171,7 +171,7 @@ pub struct PlatformCapabilities {
 - [x] `core/Cargo.toml` 为唯一应用版本源，删除私有 package.json 与 Tauri 配置的重复版本；共享读取/原子 bump 工具迁移所有发布校验。移动 CLI 从该源注入版本，独立递增 build number 不改 marketing version。
 - [x] 移动标识符 `com.novelist.app`；桌面 `com.novelist.desktop` 与稳定 updater 通道不变。
 - [x] iOS 最低 16.0、Android API 26；iPad family 1,2 与旋转配置已提交原生工程。
-- [ ] iOS（仅 TestFlight）：Apple Developer 账号、分发证书与描述文件、App Store Connect API Key 存入 Secrets；`PrivacyInfo.xcprivacy`（文件时间戳、UserDefaults 等 required-reason API）；`ITSAppUsesNonExemptEncryption = false`（仅 HTTPS）；`Info.plist` 文件共享键。TestFlight 外部测试仍需通过 Beta App Review。
+- [ ] iOS（仅 TestFlight）：Apple Developer 账号、分发证书与描述文件、App Store Connect API Key 存入 Secrets；`PrivacyInfo.xcprivacy`（文件时间戳、UserDefaults 等 required-reason API）；出口合规声明待发布者决定（应用自带 AES-256-GCM 同步加密，`Info.plist` 不再预设 `ITSAppUsesNonExemptEncryption`，见 mobile-deployment.md）；`Info.plist` 文件共享键。TestFlight 外部测试仍需通过 Beta App Review。
 - [ ] Android（仅 GitHub APK）：发布 keystore 存入 Secrets，产出 universal 签名 `.apk`（arm64 + x86_64）；不产出 `.aab`、不填 Play Data safety。keystore 一旦发布不可更换，否则用户无法覆盖安装——需离线备份。
 - [x] `mobile-ci.yml` / `mobile-release.yml`、稳定与 mobile beta tag 通道、签名校验/清理、TestFlight 上传脚本已实现；不修改 `latest.json`，不自动发布草稿。
 - [ ] Homepage 下载页增加 TestFlight 公开邀请链接与 Android APK 下载入口（`Novelist-homepage/`）。

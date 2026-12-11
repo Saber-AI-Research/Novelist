@@ -41,6 +41,8 @@
     onClose: () => void;
     mode?: 'create' | 'replace';
     projectPath?: string | null;
+    /** Mobile: an already staged file to start with. */
+    initialSource?: { path: string; name: string } | null;
     beforeReplace?: () => Promise<boolean>;
     onProjectCreated?: (
       projectPath: string,
@@ -53,6 +55,7 @@
     onClose,
     mode = 'create',
     projectPath = null,
+    initialSource = null,
     beforeReplace,
     onProjectCreated,
     onBookReplaced,
@@ -100,6 +103,11 @@
         const result = await commands.getLibraryPath();
         if (result.status === 'ok') parentDir = result.data;
         else error = t('library.locationFailed', { error: result.error });
+        if (initialSource) {
+          sourcePath = initialSource.path;
+          sourceName = initialSource.name;
+          await inspectSource();
+        }
         return;
       }
       try {
@@ -587,7 +595,7 @@
     border: 1px solid var(--novelist-border);
   }
   .primary-button {
-    color: white;
+    color: var(--novelist-on-accent);
     background: var(--novelist-accent);
     border: 1px solid var(--novelist-accent);
   }
@@ -846,6 +854,9 @@
     bottom: auto;
     height: var(--novelist-vv-height, 100dvh);
   }
+  :global(html[data-layout='tablet']) .backdrop {
+    padding: var(--novelist-dialog-inset);
+  }
   :global(html[data-layout='tablet']) .dialog {
     max-height: 100%;
   }
@@ -863,7 +874,7 @@
     height: 100%;
     max-height: none;
     box-sizing: border-box;
-    padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+    padding: var(--novelist-safe-top, 0px) env(safe-area-inset-right) 0 env(safe-area-inset-left);
     overflow-y: auto;
     overscroll-behavior: contain;
     border: 0;

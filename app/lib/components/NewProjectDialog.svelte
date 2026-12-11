@@ -467,7 +467,7 @@
     padding: 1px 4px;
     border-radius: 3px;
     background: var(--novelist-accent);
-    color: #fff;
+    color: var(--novelist-on-accent);
     font-weight: 600;
     text-transform: uppercase;
     letter-spacing: 0.03em;
@@ -579,7 +579,7 @@
     border: none;
     border-radius: 5px;
     background: var(--novelist-accent);
-    color: #fff;
+    color: var(--novelist-on-accent);
     font-size: 0.85rem;
     font-weight: 500;
     cursor: pointer;
@@ -606,9 +606,12 @@
     bottom: auto;
     height: var(--novelist-vv-height, 100dvh);
   }
+  :global(html[data-layout='tablet']) .dialog-backdrop {
+    padding: var(--novelist-dialog-inset);
+  }
   :global(html[data-layout='tablet']) .dialog {
-    width: min(680px, calc(100vw - 32px));
-    max-height: calc(var(--novelist-vv-height, 100vh) - 32px);
+    width: min(680px, 100%);
+    max-height: 100%;
   }
 
   /* Phone: full-screen sheet; the category column becomes a chip strip. */
@@ -617,7 +620,7 @@
     height: 100%;
     max-height: none;
     box-sizing: border-box;
-    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    padding: var(--novelist-safe-top, 0px) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
     border: 0;
     border-radius: 0;
     box-shadow: none;

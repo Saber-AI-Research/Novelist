@@ -2,6 +2,8 @@ mod commands;
 mod error;
 #[cfg(target_os = "android")]
 mod logcat;
+#[cfg(all(desktop, feature = "mcp"))]
+mod mcp;
 mod menu;
 mod models;
 mod services;
@@ -21,6 +23,10 @@ use commands::account::{
     account_authenticate, account_forget, account_load_state, account_recovery_key,
     account_request, account_save_state, account_status,
 };
+#[cfg(feature = "sync")]
+use commands::account::{
+    enable_project_encryption_with_password, project_encryption_status, unlock_project_encryption,
+};
 use commands::account_config::{
     account_config_get_secret, account_config_journal, account_config_set_secret,
 };
@@ -28,10 +34,16 @@ use commands::account_config::{
 use commands::account_config::{
     account_config_remove_restored_webdav, account_config_restore_webdav, account_config_webdav,
 };
-use commands::ai_bridge::{ai_fetch_stream_cancel, ai_fetch_stream_start, AiBridgeState};
+use commands::agent_bridge::{
+    agent_bridge_respond, disconnect_agent_bridge_clients, get_agent_bridge_status,
+    set_agent_bridge_enabled,
+};
+use commands::ai_bridge::{
+    ai_fetch_stream_cancel, ai_fetch_stream_start, ai_fetch_stream_start_ready, AiBridgeState,
+};
 use commands::ai_files::{
-    list_ai_prompt_assets, list_ai_sessions, read_ai_session, save_ai_chat, write_ai_memory,
-    write_ai_session,
+    delete_ai_session, list_ai_prompt_assets, list_ai_sessions, read_ai_session, save_ai_chat,
+    write_ai_memory, write_ai_session,
 };
 use commands::bench::log_startup_phase;
 use commands::book_translation::create_book_translation_project;
@@ -55,7 +67,7 @@ use commands::file::{
     broadcast_file_renamed, create_directory, create_file, create_scratch_file, delete_item,
     delete_scratch_file, duplicate_file, get_file_encoding, list_directory, move_item, read_file,
     rename_item, reveal_in_file_manager, search_in_project, write_binary_file, write_file,
-    EncodingState,
+    write_file_if_unchanged, EncodingState,
 };
 use commands::image_host::{
     get_image_host_settings, read_image_bytes, set_image_host_settings, upload_image_aliyun_oss,
@@ -64,7 +76,7 @@ use commands::image_host::{
 };
 use commands::library::{
     export_library_document, export_library_project, get_library_path, import_library_file,
-    import_library_project, list_library_projects, stage_import_file,
+    import_library_project, list_library_projects, stage_import_file, take_opened_documents,
 };
 use commands::literary_study::{
     create_literary_study_project, inspect_literary_source, read_literary_study_overview,
@@ -81,6 +93,7 @@ use commands::plugin::{
 };
 use commands::portable::is_portable_mode;
 use commands::project::{detect_project, read_project_config};
+use commands::projects_folder::{get_projects_folder, list_folder_projects, set_projects_folder};
 use commands::publish::{
     bind_legacy_publication, clear_publish_cover, convert_markdown_to_html, get_publish_settings,
     list_publish_tags, load_publish_cover, persist_publish_result, publish_to_ghost,
@@ -96,7 +109,8 @@ use commands::recent::{
     set_project_pinned,
 };
 use commands::settings::{
-    get_effective_settings, get_global_settings, write_global_settings, write_project_settings,
+    get_effective_settings, get_global_settings, write_directory_view, write_global_settings,
+    write_project_settings,
 };
 use commands::snapshot::{create_snapshot, delete_snapshot, list_snapshots, restore_snapshot};
 use commands::stats::{get_writing_stats, record_writing_stats};
@@ -106,7 +120,8 @@ use commands::styled_copy::{
 #[cfg(feature = "sync")]
 use commands::sync::{
     adopt_sync_identity, export_sync_config, get_sync_config, import_sync_config,
-    resolve_sync_conflict, save_sync_config, sync_now, test_sync_connection,
+    merge_editor_text, resolve_sync_conflict, save_sync_config, sync_editor_files, sync_now,
+    test_sync_connection,
 };
 use commands::template::{
     create_project_from_template, delete_template, import_template_zip, list_templates,
@@ -128,7 +143,7 @@ use services::file_watcher::{
 use services::platform::get_platform_capabilities;
 use services::plugin_host::sandbox::PluginHostState;
 use specta::Type;
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "ios"))]
 use tauri::Emitter;
 use tauri::Manager;
 use tauri_specta::{collect_commands, Builder};
@@ -169,8 +184,9 @@ fn log_native_e2e_startup(message: &str) {
 }
 
 /// Files queued for opening before the frontend listener is ready.
-/// Populated by CLI args and macOS `RunEvent::Opened`; drained by the
-/// frontend via `get_pending_open_files` on mount.
+/// Populated by CLI args and `RunEvent::Opened` (macOS, iOS); drained by the
+/// frontend via `get_pending_open_files` (desktop) or `take_opened_documents`
+/// (mobile) on mount.
 pub struct PendingOpenFiles(Mutex<Vec<PendingFile>>);
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -367,6 +383,7 @@ macro_rules! app_commands {
         collect_commands![
             read_file,
             write_file,
+            write_file_if_unchanged,
             get_file_encoding,
             list_directory,
             create_file,
@@ -393,6 +410,7 @@ macro_rules! app_commands {
             get_global_settings,
             write_global_settings,
             write_project_settings,
+            write_directory_view,
             start_file_watcher,
             stop_file_watcher,
             register_open_file,
@@ -449,6 +467,10 @@ macro_rules! app_commands {
             submit_file_open_bid,
             cli_shim_status,
             install_cli_shim,
+            get_agent_bridge_status,
+            set_agent_bridge_enabled,
+            disconnect_agent_bridge_clients,
+            agent_bridge_respond,
             read_image_bytes,
             upload_image_qiniu,
             upload_image_aliyun_oss,
@@ -494,6 +516,7 @@ macro_rules! app_commands {
             list_ai_sessions,
             read_ai_session,
             write_ai_session,
+            delete_ai_session,
             list_ai_prompt_assets,
             write_ai_memory,
             save_ai_chat,
@@ -503,7 +526,11 @@ macro_rules! app_commands {
             get_platform_capabilities,
             get_library_path,
             list_library_projects,
+            get_projects_folder,
+            set_projects_folder,
+            list_folder_projects,
             stage_import_file,
+            take_opened_documents,
             import_library_file,
             import_library_project,
             export_library_project,
@@ -518,6 +545,7 @@ macro_rules! app_commands {
 macro_rules! account_commands {
     ($($extra:ident),* $(,)?) => {
         tauri::generate_handler![
+            ai_fetch_stream_start_ready,
             account_status,
             account_authenticate,
             account_request,
@@ -544,6 +572,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
         // payload type must be registered explicitly or it vanishes from the
         // generated bindings — app-events.svelte.ts imports it.
         .typ::<CliOpenPayload>()
+        .typ::<crate::commands::agent_bridge::AgentBridgeRequest>()
         // PublishError + UnsupportedUpdateReason: no command currently
         // returns these directly (commands funnel through AppError string
         // per repo convention), so specta cannot infer they should be
@@ -582,6 +611,23 @@ fn specta_builder() -> Builder<tauri::Wry> {
     }
 }
 
+/// Explicit developer task; does not launch a window or initialize live data.
+#[cfg(all(test, feature = "codegen"))]
+#[test]
+#[ignore = "writes generated TypeScript; run explicitly after changing IPC commands"]
+fn export_typescript_bindings() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/lib/ipc/commands.ts");
+    specta_builder()
+        .export(
+            specta_typescript::Typescript::new()
+                .header("// @ts-nocheck\n// Auto-generated by tauri-specta\n"),
+            &path,
+        )
+        .expect("Failed to export typescript bindings");
+    normalize_generated_typescript(&path)
+        .expect("Failed to normalize generated typescript bindings");
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(feature = "e2e-testing")]
@@ -589,6 +635,17 @@ pub fn run() {
         "run.begin socket={:?}",
         std::env::var("TAURI_PLAYWRIGHT_SOCKET")
     ));
+    // `novelist mcp`: the headless agent server. Branch before anything that
+    // assumes a GUI process (single-instance forwarding would hand the
+    // request to a running app and exit; startup logging writes to stdout,
+    // which belongs to the JSON-RPC stream).
+    #[cfg(all(desktop, feature = "mcp"))]
+    {
+        let argv: Vec<String> = std::env::args().collect();
+        if crate::mcp::is_invocation(&argv) {
+            std::process::exit(crate::mcp::run_from_argv(&argv));
+        }
+    }
     // Early-exit flags (--version, --help) must work even if the portable
     // data directory is unwritable. Run them before portable::init() so a
     // read-only USB stick doesn't crash CLI introspection. Mobile has no
@@ -671,13 +728,19 @@ pub fn run() {
         account_config_webdav,
         account_config_restore_webdav,
         account_config_remove_restored_webdav,
+        project_encryption_status,
+        enable_project_encryption_with_password,
+        unlock_project_encryption,
+        sync_editor_files,
+        merge_editor_text,
     ]);
     #[cfg(not(feature = "sync"))]
     let account_handler: Box<tauri::ipc::InvokeHandler<tauri::Wry>> = Box::new(account_commands![]);
     let core_handler = invoke_handler;
     let invoke_handler =
         move |invoke: tauri::ipc::Invoke<tauri::Wry>| match invoke.message.command() {
-            "account_status"
+            "ai_fetch_stream_start_ready"
+            | "account_status"
             | "account_authenticate"
             | "account_request"
             | "account_forget"
@@ -690,7 +753,12 @@ pub fn run() {
             #[cfg(feature = "sync")]
             "account_config_webdav"
             | "account_config_restore_webdav"
-            | "account_config_remove_restored_webdav" => account_handler(invoke),
+            | "account_config_remove_restored_webdav"
+            | "project_encryption_status"
+            | "enable_project_encryption_with_password"
+            | "unlock_project_encryption"
+            | "sync_editor_files"
+            | "merge_editor_text" => account_handler(invoke),
             _ => core_handler(invoke),
         };
 
@@ -827,6 +895,21 @@ pub fn run() {
             // the mobile-support plugin (initialized before this hook).
             #[cfg(all(mobile, feature = "sync"))]
             crate::services::cloud::install_native_vault(app.handle());
+            // Earlier versions kept image-host and publishing credentials in
+            // settings.json, which is part of the device backup.
+            #[cfg(mobile)]
+            tauri::async_runtime::spawn(async {
+                let store = crate::services::settings_credentials::CredentialStore::current();
+                if let Err(error) =
+                    crate::commands::settings::migrate_plaintext_credentials(store).await
+                {
+                    tracing::warn!(
+                        target: "novelist::settings",
+                        %error,
+                        "could not move credentials to secure storage"
+                    );
+                }
+            });
 
             #[cfg(feature = "e2e-testing")]
             log_native_e2e_startup("setup.begin");
@@ -872,6 +955,20 @@ pub fn run() {
             }
 
             builder.mount_events(app);
+
+            // Agent live bridge: off unless the author enabled it; then the
+            // local endpoint starts with the app.
+            #[cfg(all(desktop, feature = "mcp"))]
+            {
+                let bridge = crate::services::agent_bridge::AgentBridge::new(
+                    crate::services::portable::novelist_home().to_path_buf(),
+                );
+                bridge.attach(std::sync::Arc::new(
+                    crate::services::agent_bridge::TauriFrontend(app.handle().clone()),
+                ));
+                bridge.start_if_enabled();
+                app.manage(bridge);
+            }
 
             // macOS chrome tweaks — run after the main window exists.
             #[cfg(target_os = "macos")]
@@ -923,6 +1020,13 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {
+            #[cfg(all(desktop, feature = "mcp"))]
+            if matches!(event, tauri::RunEvent::Exit) {
+                if let Some(bridge) = app.try_state::<crate::services::agent_bridge::AgentBridge>()
+                {
+                    bridge.stop();
+                }
+            }
             #[cfg(feature = "e2e-testing")]
             if matches!(event, tauri::RunEvent::Ready) {
                 log_native_e2e_startup("event.ready");
@@ -973,6 +1077,27 @@ pub fn run() {
                                 break;
                             }
                         }
+                    }
+                }
+            }
+            // iOS: "Open in Novelist" from the Files app or a share sheet. The
+            // frontend stages what is queued here through
+            // `take_opened_documents`, on this event or when it first mounts.
+            #[cfg(target_os = "ios")]
+            if let tauri::RunEvent::Opened { urls } = &event {
+                let pending = app.state::<PendingOpenFiles>();
+                let mut queued = false;
+                for path in urls.iter().filter_map(|url| url.to_file_path().ok()) {
+                    pending.push(PendingFile::from_path(path.to_string_lossy().into_owned()));
+                    queued = true;
+                }
+                if queued {
+                    if let Err(error) = app.emit("documents-opened", ()) {
+                        tracing::warn!(
+                            target: "novelist::library",
+                            %error,
+                            "could not announce an opened document"
+                        );
                     }
                 }
             }

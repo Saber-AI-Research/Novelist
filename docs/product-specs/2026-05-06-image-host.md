@@ -67,9 +67,10 @@ Per-project settings overlay:
     // hosts[] and credentials are ignored at the project tier
 ```
 
-Credentials are stored plaintext in the global settings JSON. This
-choice is deliberate; the operating system's disk encryption is the
-trust boundary. To prevent accidental git commits, no credential field
+On desktop, credentials are stored plaintext in the global settings JSON.
+This choice is deliberate; the operating system's disk encryption is the
+trust boundary. On iOS and Android that file is included in device backups, so
+credentials are stored in the system keychain/keystore instead. To prevent accidental git commits, no credential field
 is ever written to per-project settings files.
 
 ## User Behaviors

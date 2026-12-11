@@ -8,14 +8,16 @@ import { EditorView } from '@codemirror/view';
  * typed during a write, split collapse, and close-by-stale-index.
  */
 
-const { writeFile, saveDialog } = vi.hoisted(() => ({
+const { writeFile, writeFileIfUnchanged, saveDialog } = vi.hoisted(() => ({
   writeFile: vi.fn(),
+  writeFileIfUnchanged: vi.fn(),
   saveDialog: vi.fn(),
 }));
 
 vi.mock('$lib/ipc/commands', () => ({
   commands: {
     writeFile,
+    writeFileIfUnchanged,
     registerWriteIgnore: vi.fn().mockResolvedValue({ status: 'ok', data: null }),
     unregisterOpenFile: vi.fn().mockResolvedValue({ status: 'ok', data: null }),
   },
@@ -32,7 +34,9 @@ import {
   tabsStore,
   unregisterEditorView,
 } from '$lib/stores/tabs.svelte';
+import { platform } from '$lib/stores/platform.svelte';
 import { resolveUnsavedPrompt, unsavedPromptState } from '$lib/composables/unsaved-prompt.svelte';
+import { createTabsStructuredSaver } from '$lib/components/structured-file-tab-saver';
 
 const views: Array<{ tabId: string; view: EditorView }> = [];
 
@@ -67,6 +71,91 @@ function writtenTo(path: string): string[] {
   return writeFile.mock.calls.filter(([p]) => p === path).map(([, content]) => content as string);
 }
 
+describe('[regression] detected external changes', () => {
+  it('keeps canvas/kanban autosave behind the same disk-version check', async () => {
+    const base = '{"nodes":[]}';
+    tabsStore.openTab('/p/f.canvas', base);
+    const tab = tabsStore.activeTab!;
+    tabsStore.updateContent(tab.id, '{"nodes":[{"id":"mine"}]}');
+    writeFileIfUnchanged.mockResolvedValueOnce({ status: 'ok', data: false });
+    const saver = createTabsStructuredSaver();
+    saver.schedule(tab.id);
+    await saver.flush();
+    expect(writeFile).not.toHaveBeenCalled();
+    expect(writeFileIfUnchanged).toHaveBeenCalledWith('/p/f.canvas', tab.content, base);
+    expect(tab.isDirty).toBe(true);
+    expect(tab.externalConflict).toBe(true);
+  });
+  it('uses accepted disk text, preserves a rejected save and advances only after reload/write', async () => {
+    tabsStore.openTab('/p/f.md', 'original');
+    const tab = tabsStore.activeTab!;
+    tabsStore.updateContent(tab.id, 'mine');
+    writeFileIfUnchanged.mockResolvedValueOnce({ status: 'ok', data: false });
+    const review = vi.fn();
+    window.addEventListener('novelist-review-external-conflicts', review);
+    try {
+      expect(await tabsStore.saveTab(tab.id)).toEqual({ status: 'conflict' });
+      expect(writeFileIfUnchanged).toHaveBeenLastCalledWith('/p/f.md', 'mine', 'original');
+      expect(writeFile).not.toHaveBeenCalled();
+      expect(tab.content).toBe('mine');
+      expect(tab.baseContent).toBe('original');
+      expect(tab.isDirty).toBe(true);
+      expect(tab.externalConflict).toBe(true);
+      expect(review).toHaveBeenCalledOnce();
+      tabsStore.reloadContent(tab.id, 'external');
+      tabsStore.updateContent(tab.id, 'revision');
+      expect((await tabsStore.saveTab(tab.id)).status).toBe('saved');
+      expect(writeFileIfUnchanged).toHaveBeenLastCalledWith('/p/f.md', 'revision', 'external');
+      expect(tab.baseContent).toBe('revision');
+      tabsStore.updateContent(tab.id, 'revision 2');
+      expect((await tabsStore.saveTab(tab.id)).status).toBe('saved');
+      expect(writeFileIfUnchanged).toHaveBeenLastCalledWith('/p/f.md', 'revision 2', 'revision');
+    } finally {
+      window.removeEventListener('novelist-review-external-conflicts', review);
+    }
+  });
+  it('blocks every pane after a rename until Keep Mine explicitly writes the winner', async () => {
+    tabsStore.openTab('/p/f.md', 'v1');
+    const first = tabsStore.activeTab!;
+    const view = mountView(first.id);
+    type(first.id, view, ' local');
+    tabsStore.markExternalConflict('/p/f.md');
+    tabsStore.toggleSplit();
+    tabsStore.openTabInPane('pane-2', '/p/f.md', 'disk version');
+    const second = tabsStore.getPaneActiveTab('pane-2')!;
+    expect(second.externalConflict).toBe(true);
+    for (const tab of tabsStore.findAllByPath('/p/f.md')) tabsStore.updateFilePath(tab.id, '/p/renamed.md');
+    expect(tabsStore.hasExternalConflict('/p/renamed.md')).toBe(true);
+    expect(await tabsStore.saveTab(first.id)).toEqual({ status: 'conflict' });
+    expect(await tabsStore.saveTab(second.id)).toEqual({ status: 'conflict' });
+    const review = vi.fn();
+    window.addEventListener('novelist-review-external-conflicts', review);
+    try {
+      expect(await tabsStore.saveAllDirty()).toBe(false);
+      expect(review).toHaveBeenCalledOnce();
+    } finally {
+      window.removeEventListener('novelist-review-external-conflicts', review);
+    }
+    expect(writeFile).not.toHaveBeenCalled();
+    expect((await tabsStore.saveTab(first.id, { force: true })).status).toBe('saved');
+    expect(writtenTo('/p/renamed.md')).toEqual(['v1 local']);
+    expect(tabsStore.hasExternalConflict('/p/renamed.md')).toBe(false);
+  });
+
+  it('keeps a failed explicit write blocked and clears only after a successful reload', async () => {
+    tabsStore.openTab('/p/f.md', 'mine');
+    const tab = tabsStore.activeTab!;
+    tabsStore.markDirty(tab.id);
+    tabsStore.markExternalConflict('/p/f.md');
+    writeFile.mockResolvedValueOnce({ status: 'error', error: 'disk full' });
+    expect((await tabsStore.saveTab(tab.id, { force: true })).status).toBe('error');
+    expect(tabsStore.hasExternalConflict('/p/f.md')).toBe(true);
+    tabsStore.reloadContent(tab.id, 'external');
+    expect(tabsStore.hasExternalConflict('/p/f.md')).toBe(false);
+    expect(tab.isDirty).toBe(false);
+  });
+});
+
 async function answerPrompt(choice: 'save' | 'discard' | 'cancel') {
   await vi.waitFor(() => expect(unsavedPromptState.pending).not.toBeNull());
   resolveUnsavedPrompt(choice);
@@ -86,6 +175,12 @@ function openInTwoPanes() {
 
 beforeEach(() => {
   writeFile.mockResolvedValue({ status: 'ok', data: null });
+  // Existing lifecycle cases exercise the disk-write/failure seam below;
+  // the regression above separately verifies the conditional IPC contract.
+  writeFileIfUnchanged.mockImplementation(async (path, content) => {
+    const result = await writeFile(path, content);
+    return result.status === 'ok' ? { status: 'ok', data: true } : result;
+  });
 });
 
 afterEach(() => {
@@ -181,6 +276,21 @@ describe('[regression] same file open in two panes', () => {
 });
 
 describe('[regression] edits typed while a save is writing', () => {
+  it('does not replace an explicit newer reload when an old IPC completion arrives', async () => {
+    tabsStore.openTab('/p/a.md', 'base');
+    const tab = tabsStore.activeTab!;
+    tabsStore.updateContent(tab.id, 'old local draft');
+    const write = Promise.withResolvers<{ status: 'ok'; data: null }>();
+    writeFile.mockImplementationOnce(() => write.promise);
+    const saving = tabsStore.saveTab(tab.id);
+    await vi.waitFor(() => expect(writeFile).toHaveBeenCalled());
+    tabsStore.reloadContent(tab.id, 'new accepted disk version');
+    write.resolve({ status: 'ok', data: null });
+    await saving;
+    expect(tab.content).toBe('new accepted disk version');
+    expect(tab.baseContent).toBe('new accepted disk version');
+    expect(tab.isDirty).toBe(false);
+  });
   it('stay dirty after the write completes', async () => {
     tabsStore.openTab('/p/a.md', 'base');
     const tab = tabsStore.activeTab!;
@@ -197,6 +307,8 @@ describe('[regression] edits typed while a save is writing', () => {
     expect(await saving).toEqual({ status: 'saved', filePath: '/p/a.md' });
     expect(writtenTo('/p/a.md')).toEqual(['base one']);
     expect(tabsStore.findTab(tab.id)?.isDirty).toBe(true);
+    expect(tab.baseContent).toBe('base one');
+    expect(view.state.doc.toString()).toBe('base one two');
   });
 
   it('make saveAllDirty report failure so quit does not discard them', async () => {
@@ -235,6 +347,25 @@ describe('[regression] edits typed while a save is writing', () => {
 
     expect(writtenTo('/p/a.md')).toEqual(['base one', 'base one two']);
     expect(tabsStore.findTab(tab.id)?.isDirty).toBe(false);
+  });
+});
+
+describe('[regression] save announcements for project sync', () => {
+  it('saveTab announces written files and stays quiet for clean tabs', async () => {
+    const saved: string[] = [];
+    const onSaved = (e: Event) => saved.push((e as CustomEvent<{ filePath: string }>).detail.filePath);
+    window.addEventListener('novelist-file-saved', onSaved);
+    try {
+      tabsStore.openTab('/p/a.md', 'base');
+      const tab = tabsStore.activeTab!;
+      const view = mountView(tab.id);
+      expect(await tabsStore.saveTab(tab.id)).toEqual({ status: 'clean' });
+      type(tab.id, view, ' more');
+      await tabsStore.saveTab(tab.id);
+      expect(saved).toEqual(['/p/a.md']);
+    } finally {
+      window.removeEventListener('novelist-file-saved', onSaved);
+    }
   });
 });
 
@@ -286,6 +417,28 @@ describe('[regression] closeTab', () => {
 
     expect(writtenTo('/p/kept.md')).toEqual(['draft']);
     expect(tabsStore.allTabs).toHaveLength(0);
+  });
+
+  it('[regression] mobile keeps a scratch tab open instead of asking for a save path', async () => {
+    const isMobile = vi.spyOn(platform, 'isMobile', 'get').mockReturnValue(true);
+    const operationError = vi.fn();
+    window.addEventListener('novelist-operation-error', operationError);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    saveDialog.mockClear();
+    tabsStore.openTab('/cache/novelist_scratch_1700000000000.md', '');
+    const tab = tabsStore.activeTab!;
+    type(tab.id, mountView(tab.id), '草稿');
+
+    const closing = tabsStore.closeTab(tab.id);
+    await answerPrompt('save');
+    await closing;
+
+    expect(saveDialog).not.toHaveBeenCalled();
+    expect(tabsStore.findTab(tab.id)?.isDirty).toBe(true);
+    expect(operationError).toHaveBeenCalledTimes(1);
+    window.removeEventListener('novelist-operation-error', operationError);
+    errorSpy.mockRestore();
+    isMobile.mockRestore();
   });
 
   it('removes the right tab when another tab closed while the prompt was open', async () => {

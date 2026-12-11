@@ -64,7 +64,8 @@
     dragOverIndex = null;
   }
 
-  // --- Touch: long-press menu replaces HTML5 drag (iOS would lift the row) ---
+  // --- Section menu: touch long-press (HTML5 drag would lift the row on iOS)
+  // or a secondary click ---
   let sectionMenu = $state<{ x: number; y: number; index: number } | null>(null);
 
   /** Nearest earlier heading of the same level under the same parent, or -1. */
@@ -87,7 +88,14 @@
     return -1;
   }
 
-  function openSectionMenu(e: LongPressEvent, index: number) {
+  function handleContextMenu(e: MouseEvent, index: number) {
+    if (!onMoveSection) return;
+    e.preventDefault();
+    e.stopPropagation();
+    openSectionMenu(e, index);
+  }
+
+  function openSectionMenu(e: Pick<LongPressEvent, 'clientX' | 'clientY'>, index: number) {
     if (!onMoveSection) return;
     const zoom = parseFloat(document.documentElement.style.transform.match(/scale\(([^)]+)\)/)?.[1] || '1');
     sectionMenu = { x: e.clientX / zoom, y: e.clientY / zoom, index };
@@ -123,7 +131,7 @@
       {#each headings as heading, i}
         <li
           class:drag-over={dragOverIndex === i && dragSourceIndex !== i}
-          draggable={onMoveSection != null && !platform.isMobile ? "true" : "false"}
+          draggable={onMoveSection != null && platform.rowDragAvailable ? "true" : "false"}
           ondragstart={(e) => handleDragStart(e, i)}
           ondragover={(e) => handleDragOver(e, i)}
           ondragenter={(e) => handleDragEnter(e, i)}
@@ -131,6 +139,7 @@
           ondrop={(e) => handleDrop(e, i)}
           ondragend={handleDragEnd}
           role="listitem"
+          oncontextmenu={(e) => handleContextMenu(e, i)}
           use:longPress={{ onLongPress: (e) => openSectionMenu(e, i) }}
         >
           <button
@@ -192,10 +201,10 @@
   .outline-header {
     display: flex;
     align-items: center;
-    padding: 8px 12px;
-    font-size: 0.7rem;
+    padding: 9px 12px;
+    font-size: 12px;
     font-weight: 600;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.03em;
     color: var(--novelist-text-secondary);
     border-bottom: 1px solid var(--novelist-border);
     flex-shrink: 0;
@@ -212,7 +221,7 @@
   .outline-list {
     list-style: none;
     margin: 0;
-    padding: 4px 0;
+    padding: 6px;
     overflow-y: auto;
     flex: 1;
   }
@@ -231,14 +240,17 @@
   .outline-item {
     display: block;
     width: 100%;
-    padding-top: 4px;
-    padding-bottom: 4px;
+    padding-top: 5px;
+    padding-bottom: 5px;
     padding-right: 12px;
+    border-radius: 5px;
     text-align: left;
     background: none;
     border: none;
     cursor: pointer;
     font-size: 0.82rem;
+    line-height: 1.5;
+    letter-spacing: 0.02em;
     color: var(--novelist-text);
     white-space: nowrap;
     overflow: hidden;
@@ -270,6 +282,10 @@
       -webkit-touch-callout: none;
       -webkit-user-select: none;
       user-select: none;
+    }
+    .outline-item {
+      min-height: var(--novelist-touch-target);
+      font-size: 0.9rem;
     }
     .context-menu-item {
       display: flex;

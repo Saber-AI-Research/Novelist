@@ -388,7 +388,7 @@ async function createProject(flow, ctx) {
   return { name: ctx.projectName, hostDir: projectDir, appDir: path.dirname(appChapter), chapter, appChapter, hostChapter, projectToml: { bytes: Buffer.byteLength(toml) } };
 }
 
-/** Open the chapter, type CJK through WebKit editing into CodeMirror, Save, compare disk bytes. */
+/** Open the chapter, type CJK through WebKit editing into CodeMirror, let autosave write it, compare disk bytes. */
 async function typeAndSave(flow, ctx) {
   const { project } = ctx;
   const before = readBytes(project.hostChapter).toString('utf8');
@@ -422,12 +422,13 @@ async function typeAndSave(flow, ctx) {
   const expected = before + text;
   await flow.waitFor(`window.__novelist_view.state.doc.toString() === ${q(expected)}`, 'CodeMirror to contain the typed CJK text', 5_000);
   await flow.waitFor(`document.querySelector('.cm-content')?.textContent.includes(${q(text)})`, 'the typed CJK text in the rendered editor', 5_000);
-  await flow.waitFor(`document.querySelector(${q(DIRTY)})`, 'the unsaved-changes marker');
-  check(readBytes(project.hostChapter).toString('utf8') === before, 'the chapter changed on disk before Save');
-
-  await flow.click('[data-testid="mobile-save"]', 'the toolbar Save button');
-  await flow.waitFor(`!document.querySelector(${q(DIRTY)})`, 'the unsaved-changes marker to clear after Save');
   const expectedBytes = Buffer.from(expected, 'utf8');
+  // Mobile has no Save button: every edit is autosaved after a short
+  // debounce, so the marker may already be gone. The file only ever holds
+  // the old text or exactly the new text, never a partial write.
+  const onDisk = readBytes(project.hostChapter);
+  check(!!onDisk && (onDisk.toString('utf8') === before || onDisk.equals(expectedBytes)), 'the chapter on disk is neither the original nor the typed text');
+  await flow.waitFor(`!document.querySelector(${q(DIRTY)})`, 'the unsaved-changes marker to clear after autosave', 10_000);
   await flow.waitForHost(() => readBytes(project.hostChapter)?.equals(expectedBytes), `${project.chapter} on disk to hold exactly the edited text`, 10_000);
   await flow.waitFor(`window.__novelist_view.state.doc.toString() === ${q(expected)}`, 'CodeMirror to keep the saved text');
   const shot = await flow.screenshot('editor-cjk.png');

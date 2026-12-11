@@ -15,19 +15,17 @@ describe('isTapOnSelected', () => {
     expect(isTapOnSelected(press({ pointerType: 'pen' }), { clientX: 100, clientY: 100 })).toBe(true);
   });
 
-  it('only selects on the first tap, so a tap never edits an unselected node', () => {
-    expect(isTapOnSelected(press({ wasSelected: false }), { clientX: 100, clientY: 100 })).toBe(false);
-  });
-
-  it('leaves mouse editing to dblclick', () => {
-    expect(isTapOnSelected(press({ pointerType: 'mouse' }), { clientX: 100, clientY: 100 })).toBe(false);
-  });
-
-  it('treats a press that travelled as a drag', () => {
-    expect(isTapOnSelected(press(), { clientX: 120, clientY: 100 })).toBe(false);
-  });
-
-  it('ignores a click without a recorded press', () => {
-    expect(isTapOnSelected(null, { clientX: 100, clientY: 100 })).toBe(false);
+  it('does not edit on any other press', () => {
+    for (const [label, recorded, click] of [
+      // only selects on the first tap, so a tap never edits an unselected node
+      ['unselected node', press({ wasSelected: false }), { clientX: 100, clientY: 100 }],
+      // mouse editing is left to dblclick
+      ['mouse press', press({ pointerType: 'mouse' }), { clientX: 100, clientY: 100 }],
+      // a press that travelled is a drag
+      ['travelled press', press(), { clientX: 120, clientY: 100 }],
+      ['no recorded press', null, { clientX: 100, clientY: 100 }],
+    ] as const) {
+      expect.soft(isTapOnSelected(recorded, click), label).toBe(false);
+    }
   });
 });

@@ -1,9 +1,9 @@
-import { EditorState, Compartment, StateEffect, type Extension } from '@codemirror/state';
+import { EditorSelection, EditorState, Compartment, StateEffect, type Extension } from '@codemirror/state';
 import {
   EditorView, ViewPlugin, lineNumbers, highlightActiveLine, keymap, drawSelection,
   dropCursor, rectangularSelection, scrollPastEnd, placeholder,
 } from '@codemirror/view';
-import { defaultKeymap, history, historyKeymap, indentWithTab, cursorLineUp, cursorLineDown, selectLineUp, selectLineDown } from '@codemirror/commands';
+import { defaultKeymap, history, historyKeymap, indentWithTab, cursorLineUp, cursorLineDown, selectLineUp, selectLineDown, selectDocStart, selectDocEnd } from '@codemirror/commands';
 import { markdown, markdownLanguage, markdownKeymap } from '@codemirror/lang-markdown';
 import { json } from '@codemirror/lang-json';
 import { GFM } from '@lezer/markdown';
@@ -19,13 +19,23 @@ import { mermaidPlugin } from './mermaid';
 import { mathPlugin } from './math';
 import { tablePlugin } from './table';
 import { imeComposingField, imeGuardPlugin } from './ime-guard';
-import { typewriterPlugin, lineFocusPlugin } from './zen';
+import { mobileCaretViewport } from './mobile-caret-viewport';
+import { typewriterPlugin, lineFocusPlugin, createProseFocusExtension } from './zen';
+import type { ProseFocusMode } from '$lib/stores/ui.svelte';
 import { codeLanguages } from './languages';
 import { slashCommandExtension } from './slash-commands';
-import { selectedQuoteInputHandler, structuralHierarchyKeymap } from './structural-hierarchy';
+import {
+  blockquoteKeymapExtension,
+  blockquotePasteHandler,
+  selectedQuoteInputHandler,
+  structuralHierarchyKeymap,
+} from './structural-hierarchy';
 import './wysiwyg.css';
 
 export const highlightMatchCompartment = new Compartment();
+export const lineNumbersCompartment = new Compartment();
+export const proseFocusCompartment = new Compartment();
+export const typewriterCompartment = new Compartment();
 
 // Custom top-positioned Find/Replace panel (vertical layout + i18n). Shared
 // across all three editor extension sets. The panel itself lives in
@@ -500,6 +510,34 @@ const novelistTheme = EditorView.theme({
     backgroundColor: 'color-mix(in srgb, var(--novelist-accent) 55%, transparent)',
     outline: '1px solid var(--novelist-accent)',
   },
+  '@media (pointer: coarse)': {
+    '.cm-panel.cm-search': {
+      padding: '8px calc(var(--novelist-touch-target) + 4px) 8px 8px',
+    },
+    '.cm-search-row .cm-textfield, .cm-search-row .cm-button': {
+      minHeight: 'var(--novelist-touch-target)',
+    },
+    '.cm-search-row .cm-button': {
+      padding: '4px 14px',
+      fontSize: '14px',
+    },
+    '.cm-panel.cm-search label': {
+      minHeight: 'var(--novelist-touch-target)',
+      padding: '0 6px',
+      fontSize: '14px',
+    },
+    '.cm-panel.cm-search input[type=checkbox]': {
+      width: '20px',
+      height: '20px',
+    },
+    '.cm-panel.cm-search [name=close]': {
+      top: '4px',
+      right: '2px',
+      width: 'var(--novelist-touch-target)',
+      height: 'var(--novelist-touch-target)',
+      fontSize: '24px',
+    },
+  },
 });
 
 export type FileType = 'markdown' | 'json' | 'plaintext';
@@ -521,6 +559,12 @@ interface EditorOptions {
   indentStyle?: 'tab' | number;
   /** Highlight matching words on selection. Default: true */
   highlightMatches?: boolean;
+  /** Show gutter line numbers and active-line stripe. Default: false */
+  showLineNumbers?: boolean;
+  /** Progressive prose focus highlighting. Default: 'off' */
+  focusMode?: ProseFocusMode;
+  /** Keep active line vertically centered as you write. Default: false */
+  typewriterMode?: boolean;
   /** File type for language mode selection. Default: 'markdown' */
   fileType?: FileType;
   /** Directory of the open document, for resolving relative image paths. */
@@ -536,7 +580,7 @@ export function createEditorExtensions(options?: EditorOptions): Extension[] {
     return createReadOnlyExtensions();
   }
   if (options?.largeFile) {
-    return createLargeFileExtensions();
+    return createLargeFileExtensions(options?.showLineNumbers ?? false);
   }
 
   // Indent configuration
@@ -548,8 +592,9 @@ export function createEditorExtensions(options?: EditorOptions): Extension[] {
     // Tab size and indent unit
     EditorState.tabSize.of(useTab ? spaces : spaces),
     indentUnit.of(indentStr),
-    lineNumbers(),
-    highlightActiveLine(),
+    lineNumbersCompartment.of(
+      options?.showLineNumbers ? [lineNumbers(), highlightActiveLine()] : []
+    ),
     history(),
     drawSelection(),
     unifiedLineSelectionPlugin,
@@ -565,10 +610,13 @@ export function createEditorExtensions(options?: EditorOptions): Extension[] {
     placeholder('Start writing...'),
     syntaxHighlighting(options?.tallDoc ? flatNovelistHighlightStyle : novelistHighlightStyle),
     syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
+    blockquoteKeymapExtension,
     markdown({ base: markdownLanguage, extensions: [GFM, Highlight, Footnote, FrontMatter, InlineMath, DisplayMath], codeLanguages }),
     imeComposingField,
     imeGuardPlugin,
     selectedQuoteInputHandler,
+    blockquotePasteHandler,
+    mobileCaretViewport,
     // NO lineWrapping for tall docs — same reason as large files:
     // CM6's height estimation for unseen wrapped lines is inaccurate,
     // especially with CJK text and bold headings. Over 5000+ lines the
@@ -578,12 +626,7 @@ export function createEditorExtensions(options?: EditorOptions): Extension[] {
     ...(options?.tallDoc ? [] : [EditorView.lineWrapping]),
     novelistTheme,
     keymap.of([
-      // Cmd+Up/Down should move one logical editor line, not jump to the
-      // document edges. CM6's line commands retain the goal column, so an
-      // Up/Down pair returns to the original caret when the intervening line
-      // can represent that column. Shift keeps the native range extension.
-      { key: 'Mod-ArrowUp', run: cursorLineUp, shift: selectLineUp },
-      { key: 'Mod-ArrowDown', run: cursorLineDown, shift: selectLineDown },
+      ...verticalNavigationKeymap,
 
       ...structuralHierarchyKeymap,
       indentWithTab,
@@ -618,9 +661,14 @@ export function createEditorExtensions(options?: EditorOptions): Extension[] {
   // Scroll stabilizer — prevents click-after-scroll jumping in long documents
   exts.push(scrollStabilizer);
 
-  if (options?.zen) {
-    exts.push(typewriterPlugin, lineFocusPlugin);
-  }
+  exts.push(
+    typewriterCompartment.of(options?.zen || options?.typewriterMode ? typewriterPlugin : []),
+    proseFocusCompartment.of(
+      options?.zen
+        ? lineFocusPlugin
+        : createProseFocusExtension(options?.focusMode ?? 'off'),
+    ),
+  );
 
   return exts;
 }
@@ -636,20 +684,22 @@ export function createEditorExtensions(options?: EditorOptions): Extension[] {
  * - No highlightActiveLine (minor but cumulative)
  *
  * Keeps:
- * - lineNumbers (virtualized by CM6)
+ * - lineNumbers (virtualized by CM6, when enabled)
  * - history (incremental)
  * - search (user-initiated)
  * - IME-safe selected-quote and structural hierarchy editing
  */
-function createLargeFileExtensions(): Extension[] {
+function createLargeFileExtensions(showLineNumbers = false): Extension[] {
   return [
-    lineNumbers(),
+    lineNumbersCompartment.of(showLineNumbers ? lineNumbers() : []),
     history({ minDepth: 50 }),
     drawSelection(),
     unifiedLineSelectionPlugin,
     imeComposingField,
     imeGuardPlugin,
     selectedQuoteInputHandler,
+    blockquotePasteHandler,
+    mobileCaretViewport,
     // NO lineWrapping for large files — CM6's line-height estimation is
     // inaccurate for unseen wrapped lines, causing scroll jumps on click
     // after scrolling tens of thousands of lines. Fixed-width lines have
@@ -659,8 +709,7 @@ function createLargeFileExtensions(): Extension[] {
     novelistSearch,
     keymap.of([
       ...structuralHierarchyKeymap,
-      { key: 'Mod-ArrowUp', run: cursorLineUp, shift: selectLineUp },
-      { key: 'Mod-ArrowDown', run: cursorLineDown, shift: selectLineDown },
+      ...verticalNavigationKeymap,
 
       indentWithTab,
       ...defaultKeymap,
@@ -681,16 +730,26 @@ function createReadOnlyExtensions(): Extension[] {
     novelistTheme,
     novelistSearch,
     keymap.of([
-      { key: 'Mod-ArrowUp', run: cursorLineUp, shift: selectLineUp },
-      { key: 'Mod-ArrowDown', run: cursorLineDown, shift: selectLineDown },
+      ...verticalNavigationKeymap,
       ...searchKeymapNoModF,
       { key: 'Mod-f', run: openOrRefocusSearch },
     ]),
   ];
 }
 
-export function createEditorState(doc: string, extensions: Extension[]): EditorState {
-  return EditorState.create({ doc, extensions });
+const verticalNavigationKeymap = [
+  { mac: 'Cmd-Shift-ArrowUp', run: selectDocStart },
+  { mac: 'Cmd-Shift-ArrowDown', run: selectDocEnd },
+  { key: 'Mod-ArrowUp', run: cursorLineUp, shift: selectLineUp },
+  { key: 'Mod-ArrowDown', run: cursorLineDown, shift: selectLineDown },
+];
+
+export function createEditorState(
+  doc: string,
+  extensions: Extension[],
+  selection?: EditorSelection,
+): EditorState {
+  return EditorState.create({ doc, extensions, ...(selection ? { selection } : {}) });
 }
 
 export function reconfigureEditorState(state: EditorState, extensions: Extension[]): EditorState {

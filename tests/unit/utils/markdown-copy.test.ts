@@ -1,153 +1,102 @@
 import { describe, it, expect } from 'vitest';
 import { markdownToHtml, markdownToPlainText } from '$lib/utils/markdown-copy';
 
+function expectHtmlContains(rows: Array<[string, string[]]>) {
+  for (const [md, fragments] of rows) {
+    const html = markdownToHtml(md);
+    for (const fragment of fragments) expect.soft(html, JSON.stringify(md)).toContain(fragment);
+  }
+}
+
+function expectHtml(rows: Array<[string, string]>) {
+  for (const [md, expected] of rows) {
+    expect.soft(markdownToHtml(md), JSON.stringify(md)).toBe(expected);
+  }
+}
+
 describe('markdownToHtml', () => {
-  it('converts headings', () => {
-    expect(markdownToHtml('# Title')).toContain('<h1>Title</h1>');
-    expect(markdownToHtml('## Subtitle')).toContain('<h2>Subtitle</h2>');
-    expect(markdownToHtml('### H3')).toContain('<h3>H3</h3>');
+  it('renders block structure', () => {
+    expectHtmlContains([
+      ['# Title', ['<h1>Title</h1>']],
+      ['## Subtitle', ['<h2>Subtitle</h2>']],
+      ['### H3', ['<h3>H3</h3>']],
+      ['# **Bold** Title', ['<h1><strong>Bold</strong> Title</h1>']],
+      ['> quoted text', ['<blockquote>quoted text</blockquote>']],
+      ['>引用一\n> > 引用二', ['<blockquote>引用一<br>引用二</blockquote>']],
+      ['> 第一段\n>\n> 第二段', ['<blockquote>第一段<br><br>第二段</blockquote>']],
+      ['- item 1\n- item 2', ['<ul>', '<li>item 1</li>', '<li>item 2</li>', '</ul>']],
+      ['1. first\n2. second', ['<ol>', '<li>first</li>', '<li>second</li>', '</ol>']],
+      ['- bullet\n1. numbered', ['<ul>', '</ul>', '<ol>', '</ol>']],
+      ['Hello world', ['<p>Hello world</p>']],
+      ['line 1\n\nline 2', ['<br>']],
+    ]);
   });
 
-  it('converts bold text', () => {
-    expect(markdownToHtml('**bold**')).toContain('<strong>bold</strong>');
-    expect(markdownToHtml('__bold__')).toContain('<strong>bold</strong>');
-  });
-
-  it('converts italic text', () => {
-    expect(markdownToHtml('*italic*')).toContain('<em>italic</em>');
-  });
-
-  it('converts bold+italic text', () => {
-    expect(markdownToHtml('***both***')).toContain('<strong><em>both</em></strong>');
-  });
-
-  it('converts strikethrough', () => {
-    expect(markdownToHtml('~~deleted~~')).toContain('<del>deleted</del>');
-  });
-
-  it('converts inline code', () => {
-    expect(markdownToHtml('use `code` here')).toContain('<code>code</code>');
-  });
-
-  it('converts links', () => {
-    const result = markdownToHtml('[click](https://example.com)');
-    expect(result).toContain('<a href="https://example.com">click</a>');
-  });
-
-  it('converts blockquotes', () => {
-    expect(markdownToHtml('> quoted text')).toContain('<blockquote>quoted text</blockquote>');
-  });
-
-  it('converts unordered lists', () => {
-    const md = '- item 1\n- item 2';
-    const html = markdownToHtml(md);
-    expect(html).toContain('<ul>');
-    expect(html).toContain('<li>item 1</li>');
-    expect(html).toContain('<li>item 2</li>');
-    expect(html).toContain('</ul>');
-  });
-
-  it('converts ordered lists', () => {
-    const md = '1. first\n2. second';
-    const html = markdownToHtml(md);
-    expect(html).toContain('<ol>');
-    expect(html).toContain('<li>first</li>');
-    expect(html).toContain('<li>second</li>');
-    expect(html).toContain('</ol>');
-  });
-
-  it('wraps normal lines in paragraphs', () => {
-    expect(markdownToHtml('Hello world')).toContain('<p>Hello world</p>');
-  });
-
-  it('converts empty lines to br', () => {
-    const result = markdownToHtml('line 1\n\nline 2');
-    expect(result).toContain('<br>');
-  });
-
-  it('handles inline formatting inside headings', () => {
-    expect(markdownToHtml('# **Bold** Title')).toContain('<h1><strong>Bold</strong> Title</h1>');
-  });
-
-  it('handles mixed list types', () => {
-    const md = '- bullet\n1. numbered';
-    const html = markdownToHtml(md);
-    expect(html).toContain('<ul>');
-    expect(html).toContain('</ul>');
-    expect(html).toContain('<ol>');
-    expect(html).toContain('</ol>');
-  });
-
-  it('escapes HTML-significant characters in prose and inline code', () => {
-    expect(markdownToHtml('if a<b && c>d')).toBe('<p>if a&lt;b &amp;&amp; c&gt;d</p>');
-    expect(markdownToHtml('use `Vec<String>` here')).toBe('<p>use <code>Vec&lt;String&gt;</code> here</p>');
-    expect(markdownToHtml('<script>alert(1)</script>')).toBe('<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>');
+  it('renders inline emphasis', () => {
+    expectHtmlContains([
+      ['**bold**', ['<strong>bold</strong>']],
+      ['__bold__', ['<strong>bold</strong>']],
+      ['*italic*', ['<em>italic</em>']],
+      ['***both***', ['<strong><em>both</em></strong>']],
+      ['~~deleted~~', ['<del>deleted</del>']],
+    ]);
   });
 
   it('keeps inline code contents literal instead of applying emphasis', () => {
-    expect(markdownToHtml('`**not bold**`')).toBe('<p><code>**not bold**</code></p>');
+    expectHtmlContains([['use `code` here', ['<code>code</code>']]]);
+    expectHtml([['`**not bold**`', '<p><code>**not bold**</code></p>']]);
+  });
+
+  it('escapes HTML-significant characters in prose and inline code', () => {
+    expectHtml([
+      ['if a<b && c>d', '<p>if a&lt;b &amp;&amp; c&gt;d</p>'],
+      ['use `Vec<String>` here', '<p>use <code>Vec&lt;String&gt;</code> here</p>'],
+      ['<script>alert(1)</script>', '<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>'],
+    ]);
+  });
+
+  it('renders http(s) links with escaped targets and no titles', () => {
+    expectHtmlContains([['[click](https://example.com)', ['<a href="https://example.com">click</a>']]]);
+    expectHtml([
+      ['[a](https://e.com/?q="x"&y=1 "Title")', '<p><a href="https://e.com/?q=&quot;x&quot;&amp;y=1">a</a></p>'],
+      // emphasis rules must not rewrite underscores inside link targets
+      ['[章节](https://e.com/_a_/b)', '<p><a href="https://e.com/_a_/b">章节</a></p>'],
+    ]);
   });
 
   it('drops non-http link targets but keeps their text', () => {
-    expect(markdownToHtml('[点我](javascript:alert(1))')).toBe('<p>点我)</p>');
-    expect(markdownToHtml('[x](data:text/html,hi)')).toBe('<p>x</p>');
-  });
-
-  it('escapes quotes in link targets and ignores link titles', () => {
-    expect(markdownToHtml('[a](https://e.com/?q="x"&y=1 "Title")')).toBe(
-      '<p><a href="https://e.com/?q=&quot;x&quot;&amp;y=1">a</a></p>',
-    );
-  });
-
-  it('does not let emphasis rules rewrite underscores inside link targets', () => {
-    expect(markdownToHtml('[章节](https://e.com/_a_/b)')).toBe('<p><a href="https://e.com/_a_/b">章节</a></p>');
+    expectHtml([
+      ['[点我](javascript:alert(1))', '<p>点我)</p>'],
+      ['[x](data:text/html,hi)', '<p>x</p>'],
+    ]);
   });
 });
 
 describe('markdownToPlainText', () => {
-  it('strips heading markers', () => {
-    expect(markdownToPlainText('# Title')).toBe('Title');
-    expect(markdownToPlainText('### Deep Heading')).toBe('Deep Heading');
-  });
-
-  it('strips bold markers', () => {
-    expect(markdownToPlainText('**bold**')).toBe('bold');
-    expect(markdownToPlainText('__bold__')).toBe('bold');
-  });
-
-  it('strips italic markers', () => {
-    expect(markdownToPlainText('*italic*')).toBe('italic');
-  });
-
-  it('strips bold+italic markers', () => {
-    expect(markdownToPlainText('***both***')).toBe('both');
-  });
-
-  it('strips strikethrough markers', () => {
-    expect(markdownToPlainText('~~deleted~~')).toBe('deleted');
-  });
-
-  it('strips inline code backticks', () => {
-    expect(markdownToPlainText('use `code` here')).toBe('use code here');
-  });
-
-  it('converts links to text only', () => {
-    expect(markdownToPlainText('[click](https://example.com)')).toBe('click');
-  });
-
-  it('strips blockquote markers', () => {
-    expect(markdownToPlainText('> quoted')).toBe('quoted');
-  });
-
-  it('strips unordered list markers', () => {
-    expect(markdownToPlainText('- item')).toBe('item');
-    expect(markdownToPlainText('* item')).toBe('item');
-    expect(markdownToPlainText('+ item')).toBe('item');
-  });
-
-  it('strips ordered list markers', () => {
-    expect(markdownToPlainText('1. first')).toBe('first');
-    expect(markdownToPlainText('10. tenth')).toBe('tenth');
+  it('strips heading, emphasis, code, link, quote, and list markers', () => {
+    for (const [md, expected] of [
+      ['# Title', 'Title'],
+      ['### Deep Heading', 'Deep Heading'],
+      ['**bold**', 'bold'],
+      ['__bold__', 'bold'],
+      ['*italic*', 'italic'],
+      ['***both***', 'both'],
+      ['~~deleted~~', 'deleted'],
+      ['use `code` here', 'use code here'],
+      ['[click](https://example.com)', 'click'],
+      ['> quoted', 'quoted'],
+      ['>引用', '引用'],
+      ['> > nested', 'nested'],
+      ['> # Quoted Title', 'Quoted Title'],
+      ['> - Quoted Item', 'Quoted Item'],
+      ['- item', 'item'],
+      ['* item', 'item'],
+      ['+ item', 'item'],
+      ['1. first', 'first'],
+      ['10. tenth', 'tenth'],
+    ]) {
+      expect.soft(markdownToPlainText(md), JSON.stringify(md)).toBe(expected);
+    }
   });
 
   it('handles complex mixed content', () => {

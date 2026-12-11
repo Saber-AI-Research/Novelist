@@ -1,6 +1,8 @@
 import { EditorView, ViewPlugin, type ViewUpdate } from '@codemirror/view';
 import { StateField, StateEffect, Prec } from '@codemirror/state';
 import { rootScale } from './root-scale';
+import { placeNearCaret, visibleBounds } from '$lib/utils/visible-bounds';
+import { TABLE_TEMPLATE } from './formatting';
 
 /**
  * Slash command menu — Notion-style "/" block insertion.
@@ -149,7 +151,7 @@ const slashItems: SlashMenuItem[] = [
   },
   {
     id: 'table', label: 'Table', description: 'Insert a table',
-    icon: svgTable, insert: '| Column 1 | Column 2 | Column 3 |\n| --- | --- | --- |\n| {cursor} |  |  |', keywords: ['table', '表格'],
+    icon: svgTable, insert: TABLE_TEMPLATE, keywords: ['table', '表格'],
   },
   {
     id: 'math', label: 'Math Block', description: 'LaTeX math expression',
@@ -249,7 +251,12 @@ class SlashMenuWidget {
     this.filteredItems = getItems();
     this.createDOM();
     this.schedulePosition();
+    // The on-screen keyboard resizes and pans only the visual viewport.
+    window.visualViewport?.addEventListener('resize', this.reposition);
+    window.visualViewport?.addEventListener('scroll', this.reposition);
   }
+
+  private reposition = () => this.schedulePosition();
 
   private schedulePosition() {
     // Defer to after CM6's measure phase; the newly-inserted "/" may not yet
@@ -323,10 +330,9 @@ class SlashMenuWidget {
         e.preventDefault();
         this.apply(item);
       });
-      el.addEventListener('mouseenter', () => {
-        this.selectedIndex = i;
-        this.render();
-      });
+      // Restyle in place: rebuilding the items under a tap makes iOS treat the
+      // synthesized hover as the gesture and drop the press that follows.
+      el.addEventListener('mouseenter', () => this.select(i));
 
       this.dom!.appendChild(el);
     });
@@ -336,54 +342,38 @@ class SlashMenuWidget {
     if (selected) selected.scrollIntoView({ block: 'nearest' });
   }
 
-  position() {
-    this.schedulePosition();
+  private select(index: number) {
+    this.selectedIndex = index;
+    this.dom?.querySelectorAll('.cm-slash-menu-item').forEach((el, i) => {
+      el.classList.toggle('cm-slash-menu-item-selected', i === index);
+      el.setAttribute('aria-selected', String(i === index));
+    });
   }
 
   private applyPosition(coords: { left: number; top: number; bottom: number; right: number }) {
     if (!this.dom) return;
 
     // Everything below is in scaled viewport coordinates (coords, rects,
-    // window size); the menu is position: fixed inside the zoomed root, so
+    // visible bounds); the menu is position: fixed inside the zoomed root, so
     // the final left/top are divided by the root scale.
     const scale = rootScale();
-    // Measure the hidden menu (layout runs on-demand for getBoundingClientRect).
-    // Fallback to CSS caps (max-height 320 / width 280) when happy-dom / pre-
-    // layout paths return zero-sized rects.
+    // Measure at natural height (layout runs on-demand for
+    // getBoundingClientRect). Fallback to CSS caps (max-height 320 / width 280)
+    // when happy-dom / pre-layout paths return zero-sized rects.
+    const scrollTop = this.dom.scrollTop;
+    this.dom.style.maxHeight = '';
     const rect = this.dom.getBoundingClientRect();
-    const menuH = rect.height || 320 * scale;
-    const menuW = rect.width || 280 * scale;
-    const gap = 6 * scale;
-    const margin = 8 * scale;
-
-    const spaceBelow = window.innerHeight - coords.bottom - margin;
-    const spaceAbove = coords.top - margin;
-
-    // Prefer below (menu top aligned with cursor bottom). Flip above (menu
-    // bottom aligned with cursor top) when the cursor sits in the lower
-    // half and there isn't enough room below. If neither side fits we keep
-    // the side with more room and clamp into the viewport.
-    let top: number;
-    if (spaceBelow >= menuH + gap) {
-      top = coords.bottom + gap;
-    } else if (spaceAbove >= menuH + gap) {
-      top = coords.top - menuH - gap;
-    } else if (spaceAbove > spaceBelow) {
-      top = Math.max(margin, coords.top - menuH - gap);
-    } else {
-      top = coords.bottom + gap;
-    }
-    top = Math.max(margin, Math.min(top, window.innerHeight - menuH - margin));
-
-    // Horizontal: anchor to cursor left, clamp into viewport.
-    let left = coords.left;
-    if (left + menuW > window.innerWidth - margin) {
-      left = window.innerWidth - menuW - margin;
-    }
-    left = Math.max(margin, left);
+    const { left, top, maxHeight } = placeNearCaret(
+      coords,
+      { width: rect.width || 280 * scale, height: rect.height || 320 * scale },
+      visibleBounds(scale),
+      6 * scale,
+    );
 
     this.dom.style.top = `${top / scale}px`;
     this.dom.style.left = `${left / scale}px`;
+    if (maxHeight !== null) this.dom.style.maxHeight = `${maxHeight / scale}px`;
+    this.dom.scrollTop = scrollTop;
     this.dom.style.visibility = 'visible';
   }
 
@@ -454,6 +444,8 @@ class SlashMenuWidget {
   }
 
   destroy() {
+    window.visualViewport?.removeEventListener('resize', this.reposition);
+    window.visualViewport?.removeEventListener('scroll', this.reposition);
     if (this.dom) {
       this.dom.remove();
       this.dom = null;

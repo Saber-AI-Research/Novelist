@@ -453,7 +453,7 @@
   .submit-button {
     border-color: var(--novelist-accent);
     background: var(--novelist-accent);
-    color: #fff;
+    color: var(--novelist-on-accent);
   }
   button:disabled {
     opacity: 0.5;
@@ -602,6 +602,9 @@
     bottom: auto;
     height: var(--novelist-vv-height, 100dvh);
   }
+  :global(html[data-layout='tablet']) .backdrop {
+    padding: var(--novelist-dialog-inset);
+  }
   :global(html[data-layout='tablet']) .dialog {
     max-height: 100%;
   }
@@ -615,7 +618,7 @@
     height: 100%;
     max-height: none;
     box-sizing: border-box;
-    padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+    padding: var(--novelist-safe-top, 0px) env(safe-area-inset-right) 0 env(safe-area-inset-left);
     border: 0;
     border-radius: 0;
     box-shadow: none;

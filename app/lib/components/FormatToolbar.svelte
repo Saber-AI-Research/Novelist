@@ -13,6 +13,9 @@
   import Strikethrough from '@lucide/svelte/icons/strikethrough';
   import Code from '@lucide/svelte/icons/code';
   import Link from '@lucide/svelte/icons/link';
+  import Search from '@lucide/svelte/icons/search';
+  import MessageSquareText from '@lucide/svelte/icons/message-square-text';
+  import Table from '@lucide/svelte/icons/table';
   import KeyboardOff from '@lucide/svelte/icons/keyboard-off';
   import { commandRegistry } from '$lib/stores/commands.svelte';
   import { platform } from '$lib/stores/platform.svelte';
@@ -34,13 +37,22 @@
   }
   let { getView, editorFocused }: Props = $props();
 
-  type Item = { id: string; labelKey: string; icon?: Component<{ size?: number }>; text?: string };
+  type Item = {
+    id: string;
+    labelKey: string;
+    icon?: Component<{ size?: number }>;
+    text?: string;
+    /** The action moves on to another surface, so the editor must not take focus back. */
+    leavesEditor?: boolean;
+  };
   const ITEMS: Item[] = [
     { id: 'editor-undo', labelKey: 'command.undo', icon: Undo2 },
     { id: 'editor-redo', labelKey: 'command.redo', icon: Redo2 },
     { id: 'editor-heading', labelKey: 'command.toggleHeading', icon: Heading },
     { id: 'editor-bold', labelKey: 'command.bold', icon: Bold },
     { id: 'editor-italic', labelKey: 'command.italic', icon: Italic },
+    { id: 'find-in-document', labelKey: 'command.findInDocument', icon: Search, leavesEditor: true },
+    { id: 'ai-talk-ask-selection', labelKey: 'command.aiTalkAskSelection', icon: MessageSquareText, leavesEditor: true },
     { id: 'editor-block-quote', labelKey: 'command.blockQuote', icon: Quote },
     { id: 'editor-block-unordered-list', labelKey: 'command.blockUnorderedList', icon: List },
     { id: 'editor-block-ordered-list', labelKey: 'command.blockOrderedList', icon: ListOrdered },
@@ -49,19 +61,35 @@
     { id: 'editor-strikethrough', labelKey: 'command.strikethrough', icon: Strikethrough },
     { id: 'editor-code-inline', labelKey: 'command.inlineCode', icon: Code },
     { id: 'editor-link', labelKey: 'command.insertLink', icon: Link },
+    { id: 'editor-insert-table', labelKey: 'command.insertTable', icon: Table },
   ];
 
   function keepEditorFocus(event: Event) {
     event.preventDefault();
   }
 
-  function run(id: string) {
+  function run({ id, leavesEditor }: Item) {
     const view = getView();
     const hadFocus = !!view?.hasFocus;
     commandRegistry.execute(id);
+    if (leavesEditor) {
+      // The AI panel covers the editor on phones; don't leave its keyboard up.
+      if (id === 'ai-talk-ask-selection') view?.contentDOM.blur();
+      return;
+    }
     // Some WebViews still move focus on tap; give it back so typing (and
     // dictation) continues at the same caret.
     if (view && hadFocus && !view.hasFocus) view.focus();
+  }
+
+  /**
+   * A table cell is its own editable island inside the editor, so blurring the
+   * editor's content element would leave the keyboard up.
+   */
+  function hideKeyboard() {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active !== document.body) active.blur();
+    getView()?.contentDOM.blur();
   }
 
   /** ARIA toolbar keyboard model: arrows/Home/End move between buttons. */
@@ -100,7 +128,7 @@
         data-testid="format-{item.id}"
         aria-label={t(item.labelKey)}
         title={t(item.labelKey)}
-        onclick={() => run(item.id)}
+        onclick={() => run(item)}
       >
         {#if item.icon}
           <item.icon size={18} />
@@ -117,7 +145,7 @@
       data-testid="format-hide-keyboard"
       aria-label={t('mobile.hideKeyboard')}
       title={t('mobile.hideKeyboard')}
-      onclick={() => getView()?.contentDOM.blur()}
+      onclick={hideKeyboard}
     >
       <KeyboardOff size={18} />
     </button>
@@ -129,7 +157,7 @@
     flex-shrink: 0;
     display: flex;
     align-items: stretch;
-    min-height: 44px;
+    min-height: var(--novelist-touch-target);
     padding: 0 env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px);
     background: var(--novelist-bg-secondary);
     border-top: 1px solid var(--novelist-border-subtle, var(--novelist-border));
@@ -150,9 +178,9 @@
     display: none;
   }
   .format-btn {
-    flex: 0 0 44px;
-    width: 44px;
-    height: 44px;
+    flex: 0 0 var(--novelist-touch-target);
+    width: var(--novelist-touch-target);
+    height: var(--novelist-touch-target);
     display: inline-flex;
     align-items: center;
     justify-content: center;

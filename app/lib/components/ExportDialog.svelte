@@ -346,7 +346,7 @@
           </div>
           <button
             class="share-action-btn px-4 py-2 text-sm rounded cursor-pointer"
-            style="background: var(--novelist-accent); color: #fff; opacity: {shareBusy ? '0.5' : '1'};"
+            style="background: var(--novelist-accent); color: var(--novelist-on-accent); opacity: {shareBusy ? '0.5' : '1'};"
             data-testid="export-share-document"
             disabled={shareBusy}
             onclick={shareDocument}
@@ -363,7 +363,7 @@
           </p>
           <button
             class="share-action-btn px-4 py-2 text-sm rounded cursor-pointer"
-            style="background: var(--novelist-accent); color: #fff; opacity: {shareBusy ? '0.5' : '1'};"
+            style="background: var(--novelist-accent); color: var(--novelist-on-accent); opacity: {shareBusy ? '0.5' : '1'};"
             data-testid="export-share-project-zip"
             disabled={shareBusy}
             onclick={shareProjectZip}
@@ -512,7 +512,7 @@
         class="px-4 py-2 text-sm rounded cursor-pointer hover:opacity-80"
         style="
           background: var(--novelist-accent);
-          color: #fff;
+          color: var(--novelist-on-accent);
   opacity: {!pandocAvailable || busy ? '0.5' : '1'};
   cursor: {!pandocAvailable || busy ? 'not-allowed' : 'pointer'};
         "
@@ -548,9 +548,11 @@
     top: var(--novelist-vv-top, 0px);
     bottom: auto;
     height: var(--novelist-vv-height, 100dvh);
+    padding: var(--novelist-dialog-inset);
   }
   :global(html[data-mobile='true']) .export-card {
-    max-height: calc(100% - 32px);
+    max-height: 100%;
+    margin: 0;
     overflow-y: auto;
   }
   :global(html[data-mobile='true']) .export-card button {
@@ -558,6 +560,7 @@
   }
   :global(html[data-layout='phone']) .export-overlay {
     align-items: flex-end;
+    padding: var(--novelist-safe-top, 0px) 0 0;
   }
   :global(html[data-layout='phone']) .export-card {
     max-width: none;

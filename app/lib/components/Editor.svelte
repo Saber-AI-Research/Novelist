@@ -1,12 +1,24 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import { EditorView } from '@codemirror/view';
+  import { EditorView, lineNumbers, highlightActiveLine } from '@codemirror/view';
   import type { Extension, EditorState } from '@codemirror/state';
-  import { createEditorExtensions, createEditorState, highlightMatchCompartment, reconfigureEditorState } from '$lib/editor/setup';
+  import {
+    createEditorExtensions,
+    createEditorState,
+    highlightMatchCompartment,
+    lineNumbersCompartment,
+    proseFocusCompartment,
+    typewriterCompartment,
+    reconfigureEditorState,
+  } from '$lib/editor/setup';
+  import { typewriterPlugin, lineFocusPlugin, createProseFocusExtension } from '$lib/editor/zen';
+  import { bookMetaStore } from '$lib/stores/book-meta.svelte';
   import { highlightSelectionMatches } from '@codemirror/search';
-  import { tabsStore, registerEditorView, unregisterEditorView, saveEditorState, getSavedEditorState, getEditorView } from '$lib/stores/tabs.svelte';
-  import { Transaction } from '@codemirror/state';
-  import { remoteChangeAnnotation } from '$lib/editor/annotations';
+  import { tabsStore, registerEditorView, unregisterEditorView, saveEditorState, getSavedEditorState, getSavedEditorScrollSnapshot, getEditorView } from '$lib/stores/tabs.svelte';
+  import { focusOpenedEditor } from '$lib/editor/focus-after-open';
+  import { EditorSelection, Transaction, type StateEffect } from '@codemirror/state';
+  import { agentEditAnnotation, remoteChangeAnnotation } from '$lib/editor/annotations';
+  import { FILE_SIZE_LARGE, FILE_SIZE_READONLY, LARGE_DOC_LINES } from '$lib/editor/size-tiers';
   import { projectStore } from '$lib/stores/project.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { platform } from '$lib/stores/platform.svelte';
@@ -15,8 +27,9 @@
   import { save as saveDialog, ask, message } from '@tauri-apps/plugin-dialog';
   import { isScratchFile } from '$lib/utils/scratch';
   import { invoke } from '@tauri-apps/api/core';
-  import { t } from '$lib/i18n';
+  import { i18n, t } from '$lib/i18n';
   import { countDocWords, countWordDelta } from '$lib/utils/doc-wordcount';
+  import { countWords } from '$lib/utils/wordcount';
   import { extractHeadings, type HeadingItem } from '$lib/editor/outline';
 import {
   setWysiwygImageDocumentDir,
@@ -27,7 +40,10 @@ import {
   import { isImeComposing } from '$lib/editor/ime-guard';
   import { pathBasename, pathDirname, pathJoin, pathStartsWithChild } from '$lib/utils/path';
   import { registerRenameFlushProvider } from '$lib/services/rename-coordinator';
+  import { registerProjectSwitchFlushProvider } from '$lib/services/project-switch-coordinator';
   import { writeDraftNoteStrict } from '$lib/services/draft-notes';
+  import { splitDocument } from '$lib/services/document-split';
+  import { buildRecoveryDiff, type RecoveryDiffHunk } from '$lib/utils/recovery-diff';
 
   interface Props {
     paneId?: string;
@@ -37,10 +53,7 @@ import {
     headings?: HeadingItem[];
   }
 
-  // --- Three-tier thresholds ---
-  const FILE_SIZE_LARGE = 1024 * 1024;          // 1MB — disable WYSIWYG
-  const FILE_SIZE_READONLY = 3.5 * 1024 * 1024; // 3.5MB — read-only mode
-  const LARGE_DOC_LINES = 5000;
+  // --- Three-tier thresholds (shared with the agent bridge) ---
 
   let {
     paneId,
@@ -53,9 +66,13 @@ import {
   let effectivePaneId = $derived(paneId ?? tabsStore.activePaneId);
   let editorContainer: HTMLDivElement;
   let view: EditorView | null = null;
+  let autoFocusFrame: number | undefined;
   let currentTabId: string | null = null;
+  let currentTabFilePath: string | null = null;
   let currentTabVersion: number = -1;
   let currentZenMode: boolean = false;
+  let positionPersistTimer: ReturnType<typeof setTimeout> | null = null;
+  let cleanupScrollListener: (() => void) | null = null;
   let isReadOnly = $state(false);
   let readOnlyFileSize = $state(0);
   let statsTimer: ReturnType<typeof setTimeout> | null = null;
@@ -64,12 +81,39 @@ import {
   // second Save As picker or error dialog. Writes of one file are serialized
   // by `tabsStore.saveTab`.
   let isSaving = false;
+  let splitting = $state(false);
+  let splitResult = $state<{ path: string; error: boolean; message: string } | null>(null);
 
   // Recovery banner state (replaces modal dialog for better UX)
   let recoveryAvailable = $state(false);
   let recoveryContent = $state<string | null>(null);
+  let recoveryBaseContent = $state('');
+  let recoveryDiffOpen = $state(false);
   let recoveryFilePath = $state<string | null>(null);
   let recoveryFileName = $state('');
+  let recoveryDiff = $derived(
+    recoveryAvailable && recoveryDiffOpen && recoveryContent !== null
+      ? buildRecoveryDiff(recoveryBaseContent, recoveryContent)
+      : null,
+  );
+  let recoveryCurrentWords = $derived(recoveryAvailable ? wordCount : 0);
+  let recoveryDraftWords = $derived(
+    recoveryAvailable && recoveryContent !== null ? countWords(recoveryContent) : 0,
+  );
+  let recoveryWordsDelta = $derived(recoveryDraftWords - recoveryCurrentWords);
+
+  function formatRecoveryCount(value: number): string {
+    return new Intl.NumberFormat(i18n.locale).format(value);
+  }
+
+  function formatRecoveryHunkLocation(hunk: RecoveryDiffHunk): string {
+    const start = hunk.oldCount > 0 ? hunk.oldStart : hunk.newStart;
+    const count = hunk.oldCount > 0 ? hunk.oldCount : Math.max(1, hunk.newCount);
+    const end = start + count - 1;
+    return end > start
+      ? t('recovery.hunkRange', { start, end })
+      : t('recovery.hunkSingleLine', { line: start });
+  }
 
   // Session tracking for writing stats. We only count *gross additions* across
   // a session: each time the debounced word-count sample increases vs. the
@@ -129,9 +173,10 @@ import {
     if (readResult.status !== 'ok' || !readResult.data) return;
 
     const draftContent = readResult.data;
-    // Only offer recovery if content differs from what's on disk
+    // Only offer recovery if content differs from what's on disk (and still on the same tab)
     const tab = getActiveTab();
-    if (!tab || draftContent === tab.content) {
+    if (!tab || tab.filePath !== filePath) return;
+    if (draftContent === tab.content) {
       // Draft matches disk — clean it up silently
       await clearRecoveryDraft(filePath);
       return;
@@ -140,8 +185,17 @@ import {
     // Show recovery banner instead of modal dialog
     recoveryAvailable = true;
     recoveryContent = draftContent;
+    recoveryBaseContent = view ? view.state.doc.toString() : tab.content;
+    recoveryDiffOpen = false;
     recoveryFilePath = filePath;
     recoveryFileName = pathBasename(filePath) || filePath;
+  }
+
+  function toggleRecoveryDiff() {
+    if (!recoveryDiffOpen && view) {
+      recoveryBaseContent = view.state.doc.toString();
+    }
+    recoveryDiffOpen = !recoveryDiffOpen;
   }
 
   /** User chose to recover the draft from the banner. */
@@ -168,6 +222,8 @@ import {
   function dismissRecoveryBanner() {
     recoveryAvailable = false;
     recoveryContent = null;
+    recoveryBaseContent = '';
+    recoveryDiffOpen = false;
     recoveryFilePath = null;
     recoveryFileName = '';
   }
@@ -194,6 +250,23 @@ import {
   }
 
   export { scrollToPosition, jumpToAbsoluteLine, saveCurrentFile };
+
+  function persistCurrentViewPosition() {
+    if (positionPersistTimer) {
+      clearTimeout(positionPersistTimer);
+      positionPersistTimer = null;
+    }
+    if (!view || !currentTabId) return;
+    tabsStore.captureViewPosition(currentTabId, currentTabFilePath ?? undefined);
+  }
+
+  function schedulePersistPosition() {
+    if (positionPersistTimer) clearTimeout(positionPersistTimer);
+    positionPersistTimer = setTimeout(() => {
+      positionPersistTimer = null;
+      persistCurrentViewPosition();
+    }, 200);
+  }
 
   function updateCursorInfo(v: EditorView) {
     const pos = v.state.selection.main.head;
@@ -270,11 +343,14 @@ import {
     const statsRoot = projectStore.dirPath ?? getActiveTab()?.filePath ?? null;
     if (!statsRoot) return;
     if (wordsAdded === 0 && minutes < 2) return;
+    if (wordsAdded > 0) bookMetaStore.addSessionWords(wordsAdded);
     invoke('record_writing_stats', {
       projectDir: statsRoot,
       wordDelta: wordsAdded,
       minutes,
-    }).catch(e => console.warn('[Stats] Failed to record:', e));
+    })
+      .then(() => { void bookMetaStore.refreshTodayWords(); })
+      .catch(e => console.warn('[Stats] Failed to record:', e));
   }
 
   function buildExtensions(fileSize: number, lineCount: number, filePath: string): Extension[] {
@@ -290,6 +366,9 @@ import {
       readOnly,
       indentStyle: uiStore.editorSettings.indentStyle,
       highlightMatches: uiStore.editorSettings.highlightMatches,
+      showLineNumbers: uiStore.editorSettings.showLineNumbers,
+      focusMode: uiStore.editorSettings.focusMode,
+      typewriterMode: uiStore.editorSettings.typewriterMode,
       imageDocumentDir: pathDirname(filePath),
     });
   }
@@ -301,7 +380,15 @@ import {
         queueMicrotask(loadTab);
       }
       if (update.docChanged) {
-        liveWordCount += countWordDelta(update.startState.doc, update.state.doc, update.changes);
+        const delta = countWordDelta(update.startState.doc, update.state.doc, update.changes);
+        liveWordCount += delta;
+        // Agent edits (live bridge) are not the author's writing: move the
+        // session baseline past them so daily statistics skip them.
+        const isAgent = update.transactions.some(tr => tr.annotation(agentEditAnnotation));
+        if (isAgent) {
+          lastKnownWordCount += delta;
+          if (sessionStartTime !== null) sessionLastSampled += delta;
+        }
         const t = getActiveTab();
         if (t) {
           tabsStore.markDirty(t.id);
@@ -319,6 +406,7 @@ import {
                   annotations: [
                     remoteChangeAnnotation.of(true),
                     Transaction.addToHistory.of(false),
+                    ...(isAgent ? [agentEditAnnotation.of(true)] : []),
                   ],
                 });
                 tabsStore.markDirty(other.id);
@@ -329,7 +417,7 @@ import {
         scheduleStatsUpdate(update.state);
         // Start session tracking on first keystroke. Pre-edit word count is
         // the baseline for the additions accumulator.
-        if (sessionStartTime === null) {
+        if (sessionStartTime === null && !isAgent) {
           sessionStartTime = Date.now();
           sessionLastSampled = lastKnownWordCount;
           sessionWordsAdded = 0;
@@ -337,6 +425,11 @@ import {
       }
       if (update.selectionSet || update.docChanged || update.geometryChanged) {
         updateCursorInfo(update.view);
+        if (update.selectionSet || update.docChanged) {
+          const active = getActiveTab();
+          if (active) active.cursorPosition = update.state.selection.main.head;
+          schedulePersistPosition();
+        }
       }
     });
   }
@@ -345,6 +438,11 @@ import {
     if (isSaving) return;
     const tab = getActiveTab();
     if (!tab || !view) return;
+
+    if (tab.externalConflict) {
+      if (!tabsStore.isTabImeComposing(tab.id)) window.dispatchEvent(new CustomEvent('novelist-review-external-conflicts'));
+      return;
+    }
 
     // Cmd+S on a clean tab: nothing to write, but the user may have just
     // typed an H1 then triggered autosave (or come back to a placeholder
@@ -372,6 +470,7 @@ import {
       const result = await tabsStore.saveTab(tab.id);
       if (result.status === 'saved') {
         clearRecoveryDraft(savedPath);
+        if (recoveryFilePath === savedPath) dismissRecoveryBanner();
         flushWritingStats();
       } else if (result.status === 'error') {
         const errStr = result.error;
@@ -468,66 +567,30 @@ import {
 
   /** Split a large read-only file into chapters based on H1 headings */
   async function splitIntoChunks() {
-    if (!view || !projectStore.dirPath) return;
-    const doc = view.state.doc;
-    const chunks: { name: string; content: string }[] = [];
-    let currentChunk = '';
-    let chunkIndex = 0;
-    let chunkName = 'part-001';
-
-    for (let i = 1; i <= doc.lines; i++) {
-      const lineText = doc.line(i).text;
-      if (lineText.startsWith('# ') && currentChunk.length > 0) {
-        chunks.push({ name: chunkName, content: currentChunk });
-        chunkIndex++;
-        chunkName = `part-${String(chunkIndex + 1).padStart(3, '0')}`;
-        currentChunk = lineText + '\n';
-      } else {
-        currentChunk += lineText + '\n';
-      }
-    }
-    if (currentChunk.length > 0) {
-      chunks.push({ name: chunkName, content: currentChunk });
-    }
-
-    if (chunks.length <= 1) {
-      // No H1 headings found — split by line count
-      const LINES_PER_CHUNK = 5000;
-      chunks.length = 0;
-      let idx = 0;
-      for (let start = 1; start <= doc.lines; start += LINES_PER_CHUNK) {
-        const end = Math.min(start + LINES_PER_CHUNK - 1, doc.lines);
-        let content = '';
-        for (let i = start; i <= end; i++) {
-          content += doc.line(i).text + '\n';
-        }
-        idx++;
-        chunks.push({ name: `part-${String(idx).padStart(3, '0')}`, content });
-      }
-    }
-
-    // Create chunks directory and write files
     const tab = getActiveTab();
-    const baseName = tab?.fileName?.replace(/\.md$/, '') ?? 'split';
-    const mkdirResult = await commands.createDirectory(projectStore.dirPath, `${baseName}-chunks`);
-    if (mkdirResult.status !== 'ok') {
-      console.error('Failed to create chunks directory:', mkdirResult.error);
-      return;
+    if (!view || !tab || splitting) return;
+    const projectDir = projectStore.dirPath;
+    const parent = projectDir || pathDirname(tab.filePath);
+    if (!parent) return;
+    const doc = view.state.doc;
+    const sourcePath = tab.filePath;
+    splitting = true;
+    splitResult = null;
+    try {
+      const result = await splitDocument(parent, tab.fileName, doc);
+      const directory = result.directory ? pathBasename(result.directory) : '';
+      const successKey = result.files.length === 1 ? 'editor.splitResultOne' : 'editor.splitResult';
+      const partialKey = result.files.length === 1 ? 'editor.splitPartialOne' : 'editor.splitPartial';
+      const text = result.error
+        ? t(result.files.length ? partialKey : 'editor.splitFailed', { count: result.files.length, directory, error: result.error })
+        : t(successKey, { count: result.files.length, directory });
+      splitResult = { path: sourcePath, error: !!result.error, message: text };
+      if (projectDir && projectStore.dirPath === projectDir) {
+        await projectStore.refreshFolder(projectDir);
+      }
+    } finally {
+      splitting = false;
     }
-    const chunksDir = mkdirResult.data;
-
-    for (const chunk of chunks) {
-      await commands.createFile(chunksDir, `${chunk.name}.md`);
-      await commands.writeFile(pathJoin(chunksDir, `${chunk.name}.md`), chunk.content);
-    }
-
-    // Refresh file tree
-    const filesResult = await commands.listDirectory(projectStore.dirPath, null);
-    if (filesResult.status === 'ok') {
-      projectStore.updateFiles(filesResult.data);
-    }
-
-    alert(t('editor.splitResult', { count: chunks.length, name: baseName }));
   }
 
 
@@ -535,8 +598,19 @@ import {
   // --- Tab lifecycle ---
 
   function cleanupCurrentView(discardState = false) {
+    if (autoFocusFrame !== undefined) cancelAnimationFrame(autoFocusFrame);
+    autoFocusFrame = undefined;
+    if (positionPersistTimer) {
+      clearTimeout(positionPersistTimer);
+      positionPersistTimer = null;
+    }
+    cleanupScrollListener?.();
+    cleanupScrollListener = null;
     flushWritingStats();
     if (view && currentTabId) {
+      if (!discardState) {
+        tabsStore.captureViewPosition(currentTabId, currentTabFilePath ?? undefined);
+      }
       // A closed tab keeps no state: storing it would only leak.
       if (!discardState && tabsStore.findTab(currentTabId)) saveEditorState(currentTabId, view.state);
       if (!discardState && !isReadOnly) {
@@ -562,6 +636,7 @@ import {
     if (!tab) {
       cleanupCurrentView();
       currentTabId = null;
+      currentTabFilePath = null;
       currentTabVersion = -1;
       return;
     }
@@ -581,6 +656,7 @@ import {
     const discardStaleView = tab.id === currentTabId && tab.version !== currentTabVersion;
     cleanupCurrentView(discardStaleView);
     currentTabId = tab.id;
+    currentTabFilePath = tab.filePath;
     currentTabVersion = tab.version;
     currentZenMode = uiStore.zenMode;
     // The same file may be live in another pane with edits this tab missed.
@@ -612,28 +688,73 @@ import {
 
     const savedState = getSavedEditorState(tab.id);
     if (savedState) {
-      // Restore saved state (preserves undo history) with current extensions
+      // Restore saved state (preserves undo history + selection) and viewport scroll snapshot
+      const scrollTo =
+        getSavedEditorScrollSnapshot(tab.id) ??
+        tabsStore.getRememberedFilePosition(tab.filePath)?.scrollSnapshot;
       view = new EditorView({
         state: reconfigureEditorState(savedState, extensions),
         parent: editorContainer,
+        ...(scrollTo ? { scrollTo } : {}),
       });
     } else {
-      const state = createEditorState(tab.content, extensions);
-      view = new EditorView({ state, parent: editorContainer });
+      const rememberedMem = tab.justCreated
+        ? undefined
+        : tabsStore.getRememberedFilePosition(tab.filePath);
+      const remembered = rememberedMem ?? (
+        tab.justCreated ? null : projectStore.getFilePosition(tab.filePath)
+      );
+      const docLen = tab.content.length;
+      const initialSelection = remembered
+        ? EditorSelection.single(
+            Math.max(0, Math.min(docLen, remembered.anchor)),
+            Math.max(0, Math.min(docLen, remembered.head)),
+          )
+        : undefined;
+      let scrollTo: StateEffect<unknown> | undefined;
+      if (remembered) {
+        if (rememberedMem?.scrollSnapshot && rememberedMem.docLength === docLen) {
+          scrollTo = rememberedMem.scrollSnapshot;
+        } else if (remembered.scrollTop > 0) {
+          const topPos = Math.max(0, Math.min(docLen, remembered.topPos));
+          scrollTo = EditorView.scrollIntoView(topPos, { y: 'start', yMargin: 0 });
+        } else if (remembered.head > 0) {
+          const headPos = Math.max(0, Math.min(docLen, remembered.head));
+          scrollTo = EditorView.scrollIntoView(headPos, { y: 'nearest' });
+        }
+      }
+      const state = createEditorState(tab.content, extensions, initialSelection);
+      view = new EditorView({
+        state,
+        parent: editorContainer,
+        ...(scrollTo ? { scrollTo } : {}),
+      });
     }
     setWysiwygImageDocumentDir(view, pathDirname(tab.filePath));
     registerEditorView(tab.id, view);
+    const scroller = view.scrollDOM;
+    const onScrollerScroll = () => {
+      const active = getActiveTab();
+      if (active) active.scrollPosition = Math.max(0, Math.round(scroller.scrollTop));
+      schedulePersistPosition();
+    };
+    scroller.addEventListener('scroll', onScrollerScroll, { passive: true });
+    cleanupScrollListener = () => scroller.removeEventListener('scroll', onScrollerScroll);
     // Auto-focus the editor so the user can type immediately — unless they
     // already moved on to a text field. The view mounts after an async read
     // and a lazy chunk load, so it can land after e.g. a sidebar double-click
     // has opened the inline rename input; taking focus would blur (commit)
     // that rename and send the next keystrokes into the document instead.
-    requestAnimationFrame(() => {
-      const active = document.activeElement;
-      const typingElsewhere = active instanceof HTMLElement
-        && (active.isContentEditable || active.matches('input, textarea, select'))
-        && !view?.dom.contains(active);
-      if (!typingElsewhere) view?.focus();
+    const openedView = view;
+    autoFocusFrame = requestAnimationFrame(() => {
+      autoFocusFrame = undefined;
+      if (view === openedView) {
+        const prevTop = openedView.scrollDOM.scrollTop;
+        const prevLeft = openedView.scrollDOM.scrollLeft;
+        focusOpenedEditor(openedView);
+        if (openedView.scrollDOM.scrollTop !== prevTop) openedView.scrollDOM.scrollTop = prevTop;
+        if (openedView.scrollDOM.scrollLeft !== prevLeft) openedView.scrollDOM.scrollLeft = prevLeft;
+      }
     });
 
     (window as any).__novelist_view = view;
@@ -675,8 +796,96 @@ import {
     }
   });
 
+  // Dynamically toggle gutter line numbers & active line highlight
+  $effect(() => {
+    const enabled = uiStore.editorSettings.showLineNumbers;
+    if (view && !isReadOnly) {
+      if (isImeComposing(view)) return;
+      const isLarge = view.state.doc.length >= FILE_SIZE_LARGE;
+      view.dispatch({
+        effects: lineNumbersCompartment.reconfigure(
+          enabled ? (isLarge ? lineNumbers() : [lineNumbers(), highlightActiveLine()]) : [],
+        ),
+      });
+    }
+  });
+
+  // Dynamically reconfigure prose focus highlighting without reloading the tab
+  $effect(() => {
+    const mode = uiStore.editorSettings.focusMode;
+    const zen = uiStore.zenMode;
+    if (view && !isReadOnly && view.state.doc.length < FILE_SIZE_LARGE) {
+      if (isImeComposing(view)) return;
+      view.dispatch({
+        effects: proseFocusCompartment.reconfigure(
+          zen ? lineFocusPlugin : createProseFocusExtension(mode),
+        ),
+      });
+    }
+  });
+
+  // Dynamically reconfigure typewriter scroll centering
+  $effect(() => {
+    const enabled = uiStore.editorSettings.typewriterMode;
+    const zen = uiStore.zenMode;
+    if (view && !isReadOnly && view.state.doc.length < FILE_SIZE_LARGE) {
+      if (isImeComposing(view)) return;
+      view.dispatch({
+        effects: typewriterCompartment.reconfigure(
+          zen || enabled ? typewriterPlugin : [],
+        ),
+      });
+    }
+  });
+
+  // Transient HUD pill when the user toggles Focus / Typewriter aids
+  let aidHudText = $state<string | null>(null);
+  let aidHudTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastHudFocus = uiStore.editorSettings.focusMode;
+  let lastHudTypewriter = uiStore.editorSettings.typewriterMode;
+  let lastHudGuide = uiStore.editorSettings.typewriterGuide;
+
+  function showAidHud(message: string) {
+    if (paneId && paneId !== tabsStore.activePaneId) return;
+    aidHudText = message;
+    if (aidHudTimer) clearTimeout(aidHudTimer);
+    aidHudTimer = setTimeout(() => {
+      aidHudText = null;
+      aidHudTimer = null;
+    }, 1400);
+  }
+
+  $effect(() => {
+    const focusMode = uiStore.editorSettings.focusMode;
+    if (focusMode !== lastHudFocus) {
+      lastHudFocus = focusMode;
+      showAidHud(t(`surface.focus.${focusMode}`));
+    }
+  });
+
+  $effect(() => {
+    const typewriterMode = uiStore.editorSettings.typewriterMode;
+    if (typewriterMode !== lastHudTypewriter) {
+      lastHudTypewriter = typewriterMode;
+      showAidHud(t(typewriterMode ? 'surface.typewriter.on' : 'surface.typewriter.off'));
+    }
+  });
+
+  $effect(() => {
+    const guide = uiStore.editorSettings.typewriterGuide;
+    if (guide !== lastHudGuide) {
+      lastHudGuide = guide;
+      if (uiStore.editorSettings.typewriterMode) {
+        showAidHud(t(guide ? 'surface.typewriter.guideOn' : 'surface.typewriter.guideOff'));
+      }
+    }
+  });
+
   onMount(() => {
     const unregisterRenameFlush = registerRenameFlushProvider(flushRecoveryForRename);
+    const unregisterProjectSwitchFlush = registerProjectSwitchFlushProvider(async () => {
+      persistCurrentViewPosition();
+    });
     // Initialize slash command i18n labels
     const slashLabels = new Map([
       ['heading1', { label: t('slash.heading1'), description: t('slash.heading1.desc') }],
@@ -710,8 +919,10 @@ import {
 
     return () => {
       unregisterRenameFlush();
+      unregisterProjectSwitchFlush();
       clearInterval(recoveryDraftIntervalId);
       if (statsTimer) clearTimeout(statsTimer);
+      if (aidHudTimer) clearTimeout(aidHudTimer);
       cleanupCurrentView();
     };
   });
@@ -719,31 +930,482 @@ import {
 
 <div class="flex flex-col h-full w-full">
   {#if recoveryAvailable}
-    <div data-testid="recovery-banner" class="shrink-0 flex items-center gap-2 px-3 py-1.5 text-xs" style="background: color-mix(in srgb, var(--novelist-warning, #e8a838) 15%, var(--novelist-bg)); color: var(--novelist-warning, #e8a838); border-bottom: 1px solid var(--novelist-border);">
-      <span>{t('recovery.bannerMessage', { fileName: recoveryFileName })}</span>
-      <button
-        data-testid="recovery-accept"
-        class="px-2 py-0.5 rounded text-xs cursor-pointer"
-        style="background: var(--novelist-warning, #e8a838); color: #fff;"
-        onclick={acceptRecovery}
-      >{t('recovery.recover')}</button>
-      <button
-        data-testid="recovery-discard"
-        class="px-2 py-0.5 rounded text-xs cursor-pointer"
-        style="background: transparent; color: var(--novelist-text-secondary); border: 1px solid var(--novelist-border);"
-        onclick={discardRecovery}
-      >{t('recovery.discard')}</button>
+    <div
+      data-testid="recovery-banner"
+      class="recovery-banner shrink-0"
+      role="region"
+      aria-label={t('recovery.bannerMessage', { fileName: recoveryFileName })}
+    >
+      <div class="recovery-banner-row">
+        <div class="recovery-banner-copy">
+          <div class="recovery-banner-title-row">
+            <span class="recovery-dot" aria-hidden="true"></span>
+            <span class="recovery-banner-title">{t('recovery.bannerMessage', { fileName: recoveryFileName })}</span>
+          </div>
+          <p class="recovery-banner-hint">
+            {t('recovery.bannerHint', {
+              currentWords: formatRecoveryCount(recoveryCurrentWords),
+              draftWords: formatRecoveryCount(recoveryDraftWords),
+            })}
+          </p>
+        </div>
+        <div class="recovery-banner-actions">
+          <button
+            type="button"
+            data-testid="recovery-toggle-diff"
+            class="novelist-btn novelist-btn-ghost novelist-btn-sm recovery-toggle-btn"
+            aria-expanded={recoveryDiffOpen}
+            onclick={toggleRecoveryDiff}
+          >
+            <span>{t(recoveryDiffOpen ? 'recovery.hideDiff' : 'recovery.viewDiff')}</span>
+            <svg
+              class="recovery-chevron"
+              class:is-open={recoveryDiffOpen}
+              width="12"
+              height="12"
+              viewBox="0 0 12 12"
+              fill="none"
+              aria-hidden="true"
+            >
+              <path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            data-testid="recovery-discard"
+            class="novelist-btn novelist-btn-sm recovery-choice-btn is-current"
+            title={t('recovery.keepCurrentHint')}
+            onclick={discardRecovery}
+          >
+            <span class="recovery-version-dot is-current" aria-hidden="true"></span>
+            <span>{t('recovery.keepCurrent')}</span>
+          </button>
+          <button
+            type="button"
+            data-testid="recovery-accept"
+            class="novelist-btn novelist-btn-sm recovery-choice-btn is-draft"
+            title={t('recovery.keepDraftHint')}
+            onclick={acceptRecovery}
+          >
+            <span class="recovery-version-dot is-draft" aria-hidden="true"></span>
+            <span>{t('recovery.keepDraft')}</span>
+          </button>
+        </div>
+      </div>
+      {#if recoveryDiffOpen && recoveryDiff}
+        <div data-testid="recovery-diff-panel" class="recovery-diff-panel">
+          <div class="recovery-version-grid">
+            <div data-testid="recovery-card-current" class="recovery-version-card is-current">
+              <div class="recovery-card-head">
+                <span class="recovery-card-badge is-current">{t('recovery.currentLabel')}</span>
+                <span class="recovery-card-tag">{t('recovery.currentTag')}</span>
+                <span class="recovery-card-words">{t('recovery.words', { count: formatRecoveryCount(recoveryCurrentWords) })}</span>
+              </div>
+              <p class="recovery-card-rule">{t('recovery.currentRule')}</p>
+            </div>
+            <div data-testid="recovery-card-draft" class="recovery-version-card is-draft">
+              <div class="recovery-card-head">
+                <span class="recovery-card-badge is-draft">{t('recovery.draftLabel')}</span>
+                <span class="recovery-card-tag">{t('recovery.draftTag')}</span>
+                <span class="recovery-card-words">
+                  {t('recovery.words', { count: formatRecoveryCount(recoveryDraftWords) })}
+                  {#if recoveryWordsDelta > 0}
+                    <span class="recovery-words-delta">({t('recovery.wordsDeltaPlus', { count: formatRecoveryCount(recoveryWordsDelta) })})</span>
+                  {:else if recoveryWordsDelta < 0}
+                    <span class="recovery-words-delta">({t('recovery.wordsDeltaMinus', { count: formatRecoveryCount(Math.abs(recoveryWordsDelta)) })})</span>
+                  {/if}
+                </span>
+              </div>
+              <p class="recovery-card-rule">{t('recovery.draftRule')}</p>
+            </div>
+          </div>
+          <div class="recovery-diff-body">
+            {#if recoveryDiff.hunks.length === 0}
+              <div class="recovery-diff-empty">{t('recovery.diffNoChanges')}</div>
+            {:else}
+              {#each recoveryDiff.hunks as hunk, hunkIdx}
+                <div class="recovery-diff-hunk">
+                  <span>{formatRecoveryHunkLocation(hunk)}</span>
+                  <span>
+                    {recoveryDiff.hunks.length === 1
+                      ? t('recovery.hunkTotalOne')
+                      : t('recovery.hunkCounter', { index: hunkIdx + 1, total: recoveryDiff.hunks.length })}
+                  </span>
+                </div>
+                {#each hunk.rows as row}
+                  <div
+                    class="recovery-diff-row"
+                    class:is-current={row.kind === 'removed'}
+                    class:is-draft={row.kind === 'added'}
+                    class:is-context={row.kind === 'context'}
+                  >
+                    <span class="recovery-diff-ln" aria-hidden="true">
+                      {row.kind === 'added' ? (row.newLine ?? '') : (row.oldLine ?? '')}
+                    </span>
+                    <span class="recovery-diff-origin">
+                      {#if row.kind === 'removed'}
+                        <span class="recovery-row-pill is-current">{t('recovery.currentRowBadge')}</span>
+                      {:else if row.kind === 'added'}
+                        <span class="recovery-row-pill is-draft">{t('recovery.draftRowBadge')}</span>
+                      {/if}
+                    </span>
+                    <span class="recovery-diff-text">
+                      {#if row.spans}
+                        {#each row.spans as part}
+                          <span
+                            class:recovery-span-current={part.kind === 'removed'}
+                            class:recovery-span-draft={part.kind === 'added'}
+                          >{part.text}</span>
+                        {/each}
+                      {:else}
+                        {row.text}
+                      {/if}
+                    </span>
+                  </div>
+                {/each}
+              {/each}
+            {/if}
+          </div>
+        </div>
+      {/if}
     </div>
   {/if}
   {#if isReadOnly}
-    <div data-testid="readonly-banner" class="shrink-0 flex items-center gap-2 px-3 py-1.5 text-xs" style="background: color-mix(in srgb, var(--novelist-accent) 15%, var(--novelist-bg)); color: var(--novelist-accent); border-bottom: 1px solid var(--novelist-border);">
-      <span>{t('editor.readOnly', { size: (readOnlyFileSize / 1024 / 1024).toFixed(1) })}</span>
+    <div data-testid="readonly-banner" class="shrink-0 flex flex-wrap items-center gap-2 px-3 py-1.5 text-xs" style="background: color-mix(in srgb, var(--novelist-accent) 15%, var(--novelist-bg)); color: var(--novelist-text); border-bottom: 1px solid var(--novelist-border);">
+      <span class="flex-1 min-w-0">{t('editor.readOnly', { size: (readOnlyFileSize / 1024 / 1024).toFixed(1) })}</span>
       <button
-        class="px-2 py-0.5 rounded text-xs cursor-pointer"
-        style="background: var(--novelist-accent); color: #fff;"
+        type="button"
+        class="split-chunks-button px-2 py-0.5 rounded text-xs cursor-pointer"
+        style="background: var(--novelist-accent); color: var(--novelist-on-accent);"
+        disabled={splitting}
+        aria-busy={splitting}
         onclick={splitIntoChunks}
-      >{t('editor.splitChunks')}</button>
+      >{t(splitting ? 'editor.splitting' : 'editor.splitChunks')}</button>
+      {#if splitResult && splitResult.path === getActiveTab()?.filePath}
+        <p class="split-result w-full" data-testid="split-result" role={splitResult.error ? 'alert' : 'status'}>{splitResult.message}</p>
+      {/if}
     </div>
   {/if}
-  <div class="flex-1 min-h-0 w-full" data-testid="editor-container" bind:this={editorContainer}></div>
+  <div class="flex-1 min-h-0 w-full relative">
+    {#if uiStore.editorSettings.typewriterMode && uiStore.editorSettings.typewriterGuide && !uiStore.zenMode}
+      <div class="typewriter-guide-line" data-testid="typewriter-guide-line" aria-hidden="true"></div>
+    {/if}
+    {#if aidHudText}
+      <div class="writing-aid-hud" data-testid="writing-aid-hud" role="status" aria-live="polite">
+        <span>{aidHudText}</span>
+      </div>
+    {/if}
+    <div class="manuscript-editor-host h-full w-full" data-testid="editor-container" bind:this={editorContainer}></div>
+  </div>
 </div>
+
+<style>
+  .split-result { overflow-wrap: anywhere; }
+  .split-chunks-button:disabled { opacity: 0.6; cursor: default; }
+  .recovery-banner {
+    --recovery-current: color-mix(in srgb, #3b82b8 56%, var(--novelist-text));
+    --recovery-draft: color-mix(in srgb, #c97a16 60%, var(--novelist-text));
+    background: color-mix(in srgb, var(--recovery-draft) 6%, var(--novelist-sheet-bg, var(--novelist-bg)));
+    color: var(--novelist-text);
+    border-bottom: 1px solid var(--novelist-border);
+  }
+  .recovery-banner-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 16px;
+    padding: 8px 14px;
+    font-size: 12px;
+  }
+  .recovery-banner-copy {
+    flex: 1 1 280px;
+    min-width: 0;
+  }
+  .recovery-banner-title-row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .recovery-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: var(--recovery-draft);
+    flex-shrink: 0;
+  }
+  .recovery-banner-title {
+    font-weight: 600;
+    color: var(--novelist-text);
+    overflow-wrap: anywhere;
+  }
+  .recovery-banner-hint {
+    margin: 2px 0 0 14px;
+    font-size: 11.5px;
+    line-height: 1.45;
+    color: var(--novelist-text-secondary);
+    overflow-wrap: anywhere;
+    font-variant-numeric: tabular-nums;
+  }
+  .recovery-banner-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .recovery-toggle-btn {
+    gap: 5px;
+  }
+  .recovery-toggle-btn:focus-visible {
+    outline: 2px solid var(--novelist-accent);
+    outline-offset: 1px;
+  }
+  .recovery-chevron {
+    transition: transform 160ms ease;
+    flex-shrink: 0;
+  }
+  .recovery-chevron.is-open {
+    transform: rotate(180deg);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .recovery-chevron {
+      transition: none;
+    }
+  }
+  .recovery-choice-btn {
+    gap: 6px;
+    font-weight: 500;
+  }
+  .recovery-choice-btn:focus-visible {
+    outline: 2px solid var(--novelist-accent);
+    outline-offset: 1px;
+  }
+  .recovery-choice-btn.is-current {
+    background: color-mix(in srgb, var(--recovery-current) 8%, var(--novelist-bg));
+    color: var(--novelist-text);
+    border-color: color-mix(in srgb, var(--recovery-current) 34%, var(--novelist-border));
+  }
+  .recovery-choice-btn.is-current:not(:disabled):hover {
+    background: color-mix(in srgb, var(--recovery-current) 16%, var(--novelist-bg));
+    border-color: color-mix(in srgb, var(--recovery-current) 55%, var(--novelist-border));
+  }
+  .recovery-choice-btn.is-draft {
+    background: color-mix(in srgb, var(--recovery-draft) 11%, var(--novelist-bg));
+    color: var(--novelist-text);
+    border-color: color-mix(in srgb, var(--recovery-draft) 40%, var(--novelist-border));
+  }
+  .recovery-choice-btn.is-draft:not(:disabled):hover {
+    background: color-mix(in srgb, var(--recovery-draft) 20%, var(--novelist-bg));
+    border-color: color-mix(in srgb, var(--recovery-draft) 60%, var(--novelist-border));
+  }
+  .recovery-version-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    flex-shrink: 0;
+  }
+  .recovery-version-dot.is-current {
+    background: var(--recovery-current);
+  }
+  .recovery-version-dot.is-draft {
+    background: var(--recovery-draft);
+  }
+  .recovery-diff-panel {
+    border-top: 1px solid var(--novelist-border);
+    background: var(--novelist-sheet-bg, var(--novelist-bg));
+  }
+  .recovery-version-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    gap: 8px;
+    padding: 8px 14px;
+    background: var(--novelist-bg-secondary);
+    border-bottom: 1px solid var(--novelist-border-subtle, var(--novelist-border));
+  }
+  .recovery-version-card {
+    padding: 8px 11px;
+    border-radius: 5px;
+    border: 1px solid var(--novelist-border);
+    background: var(--novelist-bg);
+  }
+  .recovery-version-card.is-current {
+    background: color-mix(in srgb, var(--recovery-current) 4%, var(--novelist-bg));
+    border-color: color-mix(in srgb, var(--recovery-current) 30%, var(--novelist-border));
+  }
+  .recovery-version-card.is-draft {
+    background: color-mix(in srgb, var(--recovery-draft) 5%, var(--novelist-bg));
+    border-color: color-mix(in srgb, var(--recovery-draft) 34%, var(--novelist-border));
+  }
+  .recovery-card-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .recovery-card-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.4;
+  }
+  .recovery-card-badge.is-current {
+    background: color-mix(in srgb, var(--recovery-current) 14%, transparent);
+    color: var(--recovery-current);
+  }
+  .recovery-card-badge.is-draft {
+    background: color-mix(in srgb, var(--recovery-draft) 15%, transparent);
+    color: var(--recovery-draft);
+  }
+  .recovery-card-tag {
+    font-size: 11px;
+    color: var(--novelist-text-secondary);
+  }
+  .recovery-card-words {
+    margin-left: auto;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--novelist-text-secondary);
+    font-variant-numeric: tabular-nums;
+  }
+  .recovery-words-delta {
+    color: var(--recovery-draft);
+    font-weight: 600;
+  }
+  .recovery-card-rule {
+    margin: 4px 0 0;
+    font-size: 11.5px;
+    line-height: 1.45;
+    color: var(--novelist-text-secondary);
+  }
+  .recovery-diff-body {
+    max-height: min(40vh, 300px);
+    overflow-y: auto;
+    font-size: 12px;
+    line-height: 1.65;
+  }
+  .recovery-diff-empty {
+    padding: 14px;
+    color: var(--novelist-text-secondary);
+    text-align: center;
+  }
+  .recovery-diff-hunk {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 14px;
+    background: var(--novelist-bg-secondary);
+    border-top: 1px solid var(--novelist-border-subtle, var(--novelist-border));
+    border-bottom: 1px solid var(--novelist-border-subtle, var(--novelist-border));
+    color: var(--novelist-text-secondary);
+    font-size: 11px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+  }
+  .recovery-diff-hunk:first-child {
+    border-top: none;
+  }
+  .recovery-diff-row {
+    display: grid;
+    grid-template-columns: 34px 62px minmax(0, 1fr);
+    column-gap: 8px;
+    align-items: baseline;
+    padding: 3px 14px 3px 10px;
+    color: var(--novelist-text);
+  }
+  .recovery-diff-row.is-current {
+    background: color-mix(in srgb, var(--recovery-current) 8%, transparent);
+  }
+  .recovery-diff-row.is-draft {
+    background: color-mix(in srgb, var(--recovery-draft) 9%, transparent);
+  }
+  .recovery-diff-ln {
+    text-align: right;
+    color: var(--novelist-text-tertiary);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    user-select: none;
+  }
+  .recovery-diff-origin {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+  }
+  .recovery-row-pill {
+    display: inline-block;
+    width: 100%;
+    text-align: center;
+    padding: 1px 4px;
+    border-radius: 3px;
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1.35;
+    user-select: none;
+    white-space: nowrap;
+  }
+  .recovery-row-pill.is-current {
+    background: color-mix(in srgb, var(--recovery-current) 14%, transparent);
+    color: var(--recovery-current);
+  }
+  .recovery-row-pill.is-draft {
+    background: color-mix(in srgb, var(--recovery-draft) 16%, transparent);
+    color: var(--recovery-draft);
+  }
+  .recovery-diff-text {
+    min-width: 0;
+    font-family: var(--novelist-editor-font);
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .recovery-span-current {
+    background: color-mix(in srgb, var(--recovery-current) 22%, transparent);
+    border-radius: 2px;
+    padding: 0 1px;
+    font-weight: 500;
+  }
+  .recovery-span-draft {
+    background: color-mix(in srgb, var(--recovery-draft) 24%, transparent);
+    border-radius: 2px;
+    padding: 0 1px;
+    font-weight: 500;
+  }
+  .typewriter-guide-line {
+    position: absolute;
+    top: 50%;
+    left: 0;
+    right: 0;
+    border-top: 1px dashed color-mix(in srgb, var(--novelist-text-tertiary) 35%, transparent);
+    pointer-events: none;
+    z-index: 5;
+  }
+  .writing-aid-hud {
+    position: absolute;
+    top: 16px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 12;
+    padding: 5px 14px;
+    border-radius: 999px;
+    background: var(--novelist-sheet-bg, var(--novelist-bg));
+    border: 1px solid var(--novelist-accent);
+    box-shadow: 0 2px 10px rgba(26, 25, 23, 0.08);
+    color: var(--novelist-text);
+    font-size: 12px;
+    font-weight: 500;
+    letter-spacing: 0.01em;
+    pointer-events: none;
+    white-space: nowrap;
+  }
+  @media (pointer: coarse) {
+    .split-chunks-button { min-height: var(--novelist-touch-target); min-width: var(--novelist-touch-target); }
+    .recovery-banner-actions .novelist-btn {
+      min-height: var(--novelist-touch-target);
+      padding: 6px 12px;
+      font-size: 13px;
+    }
+  }
+</style>

@@ -12,6 +12,7 @@
   import { t } from '$lib/i18n';
   import { pathDirname } from '$lib/utils/path';
   import PublishDialog, { type PublishDialogMode } from './PublishDialog.svelte';
+  import { registerBackLayer } from '$lib/services/back-layers';
 
   interface Props {
     paneId: string;
@@ -24,14 +25,19 @@
   let dialogMode = $state<PublishDialogMode | null>(null);
   let dialogSource = $state<EditorPublishDocumentSnapshot | null>(null);
   let channels = $state<ChannelConfig[]>([]);
-  // Styled copy and every non-Medium channel convert through Pandoc, which
-  // does not exist on mobile (no external processes).
+  // Styled copy converts through Pandoc, which cannot run on mobile. Online
+  // publishing falls back to the built-in converter there.
   const pandocAvailable = platform.can('external_processes');
-  let publishableChannels = $derived(
-    pandocAvailable ? channels : channels.filter((c) => c.platform === 'medium'),
-  );
   let buttonEl = $state<HTMLButtonElement | null>(null);
   let openOperation = 0;
+
+  $effect(() => {
+    if (!menuOpen) return;
+    return registerBackLayer(() => {
+      menuOpen = false;
+      buttonEl?.focus({ preventScroll: true });
+    });
+  });
 
   onMount(() => {
     void reloadChannels();
@@ -122,6 +128,9 @@
     dialogSource = null;
     dialogChannel = null;
     activeDoc = null;
+    queueMicrotask(() => {
+      if (document.activeElement === document.body) buttonEl?.focus({ preventScroll: true });
+    });
   }
 </script>
 
@@ -131,6 +140,8 @@
   onclick={toggleMenu}
   title={t('share.button')}
   aria-label={t('share.button')}
+  aria-haspopup="menu"
+  aria-expanded={menuOpen}
   data-testid="share-menu-{paneId}"
 >
   <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
@@ -156,9 +167,9 @@
         {t('share.styledCopy')}
       </button>
     {/if}
-    {#if publishableChannels.length > 0}
+    {#if channels.length > 0}
       <div class="share-divider"></div>
-      {#each publishableChannels as c (c.id)}
+      {#each channels as c (c.id)}
         <button class="share-item" role="menuitem" onclick={() => openPublishDialog(c)}>
           <span class="share-channel-name">{t('share.publishTo')} {c.name}</span>
           <span class="share-channel-platform">{c.platform}</span>
@@ -174,7 +185,7 @@
 {#if dialogMode && (dialogMode === 'styled' || (dialogChannel && activeDoc))}
   <PublishDialog
     initialMode={dialogMode}
-    channels={publishableChannels}
+    channels={channels}
     source={dialogSource}
     channel={dialogChannel}
     doc={activeDoc}
@@ -240,5 +251,16 @@
     padding: 8px 12px;
     font-size: 11px;
     color: var(--novelist-text-secondary);
+  }
+  @media (pointer: coarse) {
+    .share-btn {
+      width: var(--novelist-touch-target);
+      height: var(--novelist-touch-target);
+      padding: 0;
+      border: none;
+      border-radius: var(--novelist-control-radius);
+    }
+    .share-btn svg { width: 20px; height: 20px; }
+    .share-item { min-height: var(--novelist-touch-target); justify-content: center; }
   }
 </style>

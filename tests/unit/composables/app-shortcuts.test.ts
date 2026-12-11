@@ -1,7 +1,8 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createKeydownHandler } from '$lib/composables/app-shortcuts.svelte';
 import { commandRegistry } from '$lib/stores/commands.svelte';
-import { shortcutsStore } from '$lib/stores/shortcuts.svelte';
+import { platformInfo, shortcutsStore } from '$lib/stores/shortcuts.svelte';
+import { uiStore } from '$lib/stores/ui.svelte';
 
 /** Minimal KeyboardEvent stub with a spy-able preventDefault. */
 function keyEvent(opts: {
@@ -193,5 +194,65 @@ describe('createKeydownHandler — no-op paths', () => {
     const e = keyEvent({ key: 'Tab', ctrlKey: true });
     handler(e);
     expect(e.preventDefault).toHaveBeenCalled();
+  });
+});
+
+describe('[regression] macOS Ctrl+digit does not trigger Cmd+digit shortcuts', () => {
+  const originalIsMac = platformInfo.isMac;
+  const originalZoom = uiStore.zoomLevel;
+  let outlineHandler: () => void;
+
+  beforeEach(() => {
+    platformInfo.isMac = true;
+    commandRegistry.commands.splice(0);
+    commandRegistry._resetDedupe();
+    outlineHandler = vi.fn() as unknown as () => void;
+    commandRegistry.register({ id: 'toggle-outline', label: 'Outline', shortcut: 'Cmd+Shift+1', handler: outlineHandler });
+    shortcutsStore.resetAll();
+  });
+
+  afterEach(() => {
+    platformInfo.isMac = originalIsMac;
+    uiStore.setZoom(originalZoom);
+  });
+
+  it('Ctrl+2 does not switch recent project on macOS while Cmd+2 does', () => {
+    const { handler, ctx } = makeHandler();
+    ctx.getRecentProjects.mockReturnValue([
+      { path: '/a', name: 'a', lastOpened: 0 },
+      { path: '/b', name: 'b', lastOpened: 0 },
+    ] as unknown as ReturnType<typeof ctx.getRecentProjects>);
+
+    const ctrlTwo = keyEvent({ key: '2', code: 'Digit2', ctrlKey: true });
+    handler(ctrlTwo);
+    expect(ctx.openProjectFromPath).not.toHaveBeenCalled();
+    expect(ctrlTwo.preventDefault).not.toHaveBeenCalled();
+
+    const cmdTwo = keyEvent({ key: '2', code: 'Digit2', metaKey: true });
+    handler(cmdTwo);
+    expect(ctx.openProjectFromPath).toHaveBeenCalledWith('/b');
+    expect(cmdTwo.preventDefault).toHaveBeenCalled();
+  });
+
+  it('Ctrl+0 does not reset zoom and Ctrl+Shift+1 does not toggle outline on macOS', () => {
+    const { handler } = makeHandler();
+    uiStore.setZoom(1.4);
+
+    const ctrlZero = keyEvent({ key: '0', code: 'Digit0', ctrlKey: true });
+    handler(ctrlZero);
+    expect(uiStore.zoomLevel).toBe(1.4);
+    expect(ctrlZero.preventDefault).not.toHaveBeenCalled();
+
+    const ctrlShiftOne = keyEvent({ key: '1', code: 'Digit1', ctrlKey: true, shiftKey: true });
+    handler(ctrlShiftOne);
+    expect(outlineHandler).not.toHaveBeenCalled();
+    expect(ctrlShiftOne.preventDefault).not.toHaveBeenCalled();
+  });
+
+  it('Ctrl+Tab still cycles pane tabs on macOS', () => {
+    const { handler } = makeHandler();
+    const ctrlTab = keyEvent({ key: 'Tab', ctrlKey: true });
+    handler(ctrlTab);
+    expect(ctrlTab.preventDefault).toHaveBeenCalled();
   });
 });

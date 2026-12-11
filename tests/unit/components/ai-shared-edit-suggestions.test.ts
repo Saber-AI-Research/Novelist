@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   splitEditSuggestions,
+  splitEditSuggestionsForDisplay,
   locateSuggestion,
   EDIT_SUGGESTION_PROTOCOL,
 } from '$lib/components/ai-shared/edit-suggestions';
@@ -10,13 +11,6 @@ function block(body: string): string {
 }
 
 describe('ai-shared edit-suggestions parser', () => {
-  it('returns the original text untouched when there are no blocks', () => {
-    const text = '这本书整体不错，没有发现错别字。';
-    const { body, suggestions } = splitEditSuggestions(text);
-    expect(body).toBe(text);
-    expect(suggestions).toEqual([]);
-  });
-
   it('parses a single block with note and file headers', () => {
     const text = [
       '我发现一处笔误：',
@@ -49,36 +43,34 @@ describe('ai-shared edit-suggestions parser', () => {
     expect(suggestions[1].note).toBe('句号重复');
   });
 
-  it('supports multi-line search/replace bodies', () => {
-    const search = '第一行\n第二行';
-    const replace = '第一行（改）\n第二行（改）';
-    const { suggestions } = splitEditSuggestions(
-      block(`<<<<<<< SEARCH\n${search}\n=======\n${replace}\n>>>>>>> REPLACE\n`),
-    );
-    expect(suggestions[0].search).toBe(search);
-    expect(suggestions[0].replace).toBe(replace);
+  it('keeps multi-line and empty (deletion) replacement bodies verbatim', () => {
+    for (const [label, search, replace] of [
+      ['multi-line', '第一行\n第二行', '第一行（改）\n第二行（改）'],
+      ['deletion', '多余的句子。', ''],
+    ]) {
+      const { suggestions } = splitEditSuggestions(
+        block(`<<<<<<< SEARCH\n${search}\n=======\n${replace}\n>>>>>>> REPLACE\n`),
+      );
+      expect.soft(suggestions, label).toHaveLength(1);
+      expect.soft(suggestions[0]?.search, label).toBe(search);
+      expect.soft(suggestions[0]?.replace, label).toBe(replace);
+    }
   });
 
-  it('allows an empty replacement (deletion)', () => {
-    const { suggestions } = splitEditSuggestions(
-      block('<<<<<<< SEARCH\n多余的句子。\n=======\n\n>>>>>>> REPLACE\n'),
-    );
-    expect(suggestions).toHaveLength(1);
-    expect(suggestions[0].replace).toBe('');
-  });
-
-  it('leaves malformed blocks in the body instead of dropping them', () => {
-    const broken = block('<<<<<<< SEARCH\n只有搜索没有替换\n');
-    const { body, suggestions } = splitEditSuggestions(broken);
-    expect(suggestions).toEqual([]);
-    expect(body).toContain('只有搜索没有替换');
-  });
-
-  it('ignores unterminated blocks while streaming', () => {
-    const partial = '```novelist-edit\n<<<<<<< SEARCH\n流式传输中…';
-    const { body, suggestions } = splitEditSuggestions(partial);
-    expect(suggestions).toEqual([]);
-    expect(body).toContain('流式传输中…');
+  it('extracts nothing and keeps the text when there is no complete block', () => {
+    const text = '这本书整体不错，没有发现错别字。';
+    // no blocks: the original text is returned untouched
+    expect.soft(splitEditSuggestions(text)).toEqual({ body: text, suggestions: [] });
+    for (const [label, input, kept] of [
+      // malformed blocks stay in the body instead of being dropped
+      ['malformed', block('<<<<<<< SEARCH\n只有搜索没有替换\n'), '只有搜索没有替换'],
+      // unterminated blocks are ignored while streaming
+      ['unterminated', '```novelist-edit\n<<<<<<< SEARCH\n流式传输中…', '流式传输中…'],
+    ]) {
+      const { body, suggestions } = splitEditSuggestions(input);
+      expect.soft(suggestions, label).toEqual([]);
+      expect.soft(body, label).toContain(kept);
+    }
   });
 });
 
@@ -98,6 +90,38 @@ describe('ai-shared edit-suggestions locator', () => {
 
   it('returns null when the document no longer contains the text', () => {
     expect(locateSuggestion('已经被改掉的文本。', suggestion)).toBeNull();
+  });
+
+  it('matches CRLF documents cleanly when the suggestion uses LF newlines', () => {
+    const crlfDoc = '第一行\r\n第二行\r\n第三行';
+    const range = locateSuggestion(crlfDoc, {
+      id: 'edit-crlf',
+      search: '第一行\n第二行',
+      replace: '甲\n乙',
+    });
+    expect(range).toEqual({ from: 0, to: 8 });
+    expect(crlfDoc.slice(range!.from, range!.to)).toBe('第一行\r\n第二行');
+  });
+});
+
+describe('ai-shared edit-suggestions streaming display filter', () => {
+  it('conceals an unclosed trailing novelist-edit fence during streaming', () => {
+    const partial = '修改如下：\n\n```novelist-edit\nnote: 润色\n<<<<<<< SEARCH\n旧句子';
+    const res = splitEditSuggestionsForDisplay(partial, true);
+    expect(res.body).toBe('修改如下：');
+    expect(res.suggestions).toEqual([]);
+    expect(res.pendingSuggestion).toBe(true);
+  });
+
+  it('keeps completed suggestions while hiding only a trailing unclosed block', () => {
+    const partial = [
+      block('<<<<<<< SEARCH\n甲\n=======\n乙\n>>>>>>> REPLACE\n'),
+      '```novelist-edit\n<<<<<<< SEARCH\n丙',
+    ].join('\n');
+    const res = splitEditSuggestionsForDisplay(partial, true);
+    expect(res.suggestions).toHaveLength(1);
+    expect(res.suggestions[0].replace).toBe('乙');
+    expect(res.pendingSuggestion).toBe(true);
   });
 });
 

@@ -1,12 +1,13 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { EditorView, keymap, lineNumbers, drawSelection, placeholder } from '@codemirror/view';
+  import { EditorView, keymap, drawSelection, placeholder } from '@codemirror/view';
   import { EditorState } from '@codemirror/state';
   import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
   import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
   import { syntaxHighlighting, defaultHighlightStyle } from '@codemirror/language';
   import { commands } from '$lib/ipc/commands';
   import { projectStore } from '$lib/stores/project.svelte';
+  import { platform } from '$lib/stores/platform.svelte';
   import { t } from '$lib/i18n';
   import { registerRenameFlushProvider } from '$lib/services/rename-coordinator';
   import { registerProjectSwitchFlushProvider } from '$lib/services/project-switch-coordinator';
@@ -33,22 +34,24 @@
   const draftTheme = EditorView.theme({
     '&': {
       height: '100%',
-      fontSize: '13px',
-      backgroundColor: 'var(--novelist-editor-bg)',
+      // iOS zooms the page when a focused field is under 16px.
+      fontSize: platform.isMobile ? '16px' : '13.5px',
+      backgroundColor: 'var(--novelist-bg)',
       color: 'var(--novelist-text)',
     },
     '.cm-content': {
       fontFamily: 'var(--novelist-editor-font)',
-      lineHeight: '1.6',
-      padding: '12px',
+      lineHeight: '1.65',
+      padding: '10px 12px',
+      maxWidth: 'none',
       caretColor: 'var(--novelist-accent)',
     },
-    '.cm-scroller': { overflow: 'auto' },
-    '.cm-gutters': {
-      backgroundColor: 'transparent',
-      color: 'var(--novelist-text-tertiary, var(--novelist-text-secondary))',
-      border: 'none',
-      fontSize: '11px',
+    '.cm-line': {
+      padding: '0',
+    },
+    '.cm-scroller': {
+      overflow: 'auto',
+      padding: '0',
     },
     '.cm-placeholder': {
       color: 'var(--novelist-text-tertiary, var(--novelist-text-secondary))',
@@ -58,7 +61,6 @@
 
   function createDraftExtensions() {
     return [
-      lineNumbers(),
       history(),
       drawSelection(),
       markdown({ base: markdownLanguage }),
@@ -184,5 +186,5 @@
       {filePath.split('/').pop() ?? ''}
     </span>
   </div>
-  <div class="flex-1 min-h-0" bind:this={container}></div>
+  <div class="draft-note-editor flex-1 min-h-0" data-testid="draft-note-editor" bind:this={container}></div>
 </div>

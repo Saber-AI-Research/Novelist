@@ -26,6 +26,8 @@ const SHARE_FILE: &str = "shareFile";
 const GET_CREDENTIAL: &str = "getCredential";
 const SET_CREDENTIAL: &str = "setCredential";
 const DELETE_CREDENTIAL: &str = "deleteCredential";
+#[cfg(target_os = "ios")]
+const SET_INTERFACE_STYLE: &str = "setInterfaceStyle";
 
 pub fn init<R: Runtime, C: DeserializeOwned>(
     app: &AppHandle<R>,
@@ -64,6 +66,12 @@ struct CredentialEntry<'a> {
     service: &'a str,
     account: &'a str,
     secret: &'a str,
+}
+
+#[cfg(target_os = "ios")]
+#[derive(Serialize)]
+struct InterfaceStylePayload {
+    style: &'static str,
 }
 
 #[derive(Deserialize)]
@@ -120,6 +128,21 @@ impl<R: Runtime> MobileSupport<R> {
                 other => Error::Share(other.to_string()),
             })?;
         Ok(response.outcome)
+    }
+
+    /// Matches system-drawn UI (status bar text, keyboard, share sheet, alerts)
+    /// to the app theme. `None` follows the system setting again.
+    #[cfg(target_os = "ios")]
+    pub async fn set_interface_style(&self, dark: Option<bool>) -> Result<()> {
+        let style = match dark {
+            Some(true) => "dark",
+            Some(false) => "light",
+            None => "system",
+        };
+        self.handle
+            .run_mobile_plugin_async::<()>(SET_INTERFACE_STYLE, InterfaceStylePayload { style })
+            .await
+            .map_err(|_| Error::InvalidArgument("interface style"))
     }
 
     /// Reads a secret; a missing entry is `Ok(None)`.

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import type { ChannelConfig } from '$lib/ipc/commands';
   import type { StyledCopySource } from '$lib/services/styled-copy';
   import { t } from '$lib/i18n';
@@ -6,6 +7,8 @@
   import { IconClose } from './icons';
   import OnlinePublishPanel from './OnlinePublishPanel.svelte';
   import StyledCopyPanel from './StyledCopyPanel.svelte';
+  import { focusTrap } from './focus-trap';
+  import { registerBackLayer } from '$lib/services/back-layers';
 
   export type PublishDialogMode = 'online' | 'styled';
   export interface OnlinePublishDocument {
@@ -48,6 +51,7 @@
   let onlineLoadGeneration = 0;
   /** Styled copy converts through Pandoc, unavailable on mobile. */
   const styledAvailable = platform.can('external_processes');
+  onMount(() => registerBackLayer(requestClose));
 
   function invalidateOnlineLoad(): number {
     loadingOnline = false;
@@ -105,15 +109,13 @@
   }
 </script>
 
-<svelte:window onkeydown={(event) => { if (event.key === 'Escape') requestClose(); }} />
-
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
   class="modal-backdrop"
   onclick={(event) => { if (event.target === event.currentTarget) requestClose(); }}
 >
-  <div class="modal" class:styled-modal={mode === 'styled'} role="dialog" aria-modal="true" aria-label={t('publish.dialogTitle')} tabindex="-1">
+  <div class="modal" class:styled-modal={mode === 'styled'} role="dialog" aria-modal="true" aria-label={t('publish.dialogTitle')} tabindex="-1" use:focusTrap>
     <div class="mode-bar">
       <div class="mode-group" role="radiogroup" aria-label={t('publish.modeLabel')}>
         <label class:active={mode === 'online'}>
@@ -191,7 +193,7 @@
     border-radius: 8px;
     width: 720px;
     max-width: calc(100vw - 32px);
-    max-height: calc(100vh - 32px);
+    max-height: calc(var(--novelist-vv-height, 100vh) - 32px);
     display: flex;
     flex-direction: column;
     overflow: hidden;
@@ -286,5 +288,19 @@
     color: var(--novelist-text-secondary);
     font-size: 12px;
     text-align: center;
+  }
+  :global(html[data-mobile='true']) .modal-backdrop {
+    top: var(--novelist-vv-top, 0px);
+    bottom: auto;
+    height: var(--novelist-vv-height, 100%);
+    padding: var(--novelist-dialog-inset);
+  }
+  :global(html[data-mobile='true']) .modal {
+    max-width: 100%;
+    max-height: 100%;
+  }
+  @media (pointer: coarse) {
+    .close-button { width: var(--novelist-touch-target); height: var(--novelist-touch-target); }
+    .mode-group label { min-height: var(--novelist-touch-target); font-size: 14px; }
   }
 </style>

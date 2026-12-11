@@ -70,6 +70,37 @@ describe('[contract] project workspace state', () => {
     expect(pruned.expandedPaths).toEqual(['保留']);
     expect(pruned.lastOpenPath).toBeNull();
   });
+
+  it('persists, sanitizes, retargets, and prunes per-file editing positions without affecting empty state', () => {
+    const project = '/project';
+    const state = saveProjectWorkspaceState(project, {
+      version: 1,
+      expandedPaths: [],
+      lastOpenPath: '第一卷/第一章.md',
+      filePositions: {
+        '第一卷/第一章.md': { anchor: 120, head: 140, topPos: 80, scrollTop: 320 },
+        '../越界.md': { anchor: 5, head: 5, topPos: 0, scrollTop: 10 },
+      },
+    });
+
+    expect(state.filePositions).toEqual({
+      '第一卷/第一章.md': { anchor: 120, head: 140, topPos: 80, scrollTop: 320 },
+    });
+    expect(loadProjectWorkspaceState(project).filePositions).toEqual(state.filePositions);
+
+    const retargeted = retargetProjectWorkspaceState(
+      project,
+      state,
+      '/project/第一卷',
+      '/project/第二卷',
+    );
+    expect(retargeted.filePositions).toEqual({
+      '第二卷/第一章.md': { anchor: 120, head: 140, topPos: 80, scrollTop: 320 },
+    });
+
+    const pruned = removeProjectWorkspacePath(project, retargeted, '/project/第二卷');
+    expect(pruned.filePositions).toBeUndefined();
+  });
 });
 
 describe('[regression] mobile workspace state survives app-container relocation', () => {
@@ -77,7 +108,7 @@ describe('[regression] mobile workspace state survives app-container relocation'
     localStorage.clear();
     platform.setCapabilities({
       os: 'ios', is_mobile: true, native_menu: false, multi_window: false, pick_directory: false,
-      external_processes: false, self_update: false, cli_shim: false, file_watcher: false,
+      external_processes: false, self_update: false, cli_shim: false, agent_bridge: false, file_watcher: false,
       plugin_install: false, export_formats: [],
     });
   });

@@ -22,23 +22,13 @@ describe('[contract] confirmUnsavedChanges', () => {
   });
 
   it('resolves with the chosen outcome and clears pending', async () => {
-    const p = confirmUnsavedChanges({ fileNames: 'a.md', saveLabel: 'Save' });
-    resolveUnsavedPrompt('save');
-    const result: UnsavedChoice = await p;
-    expect(result).toBe('save');
-    expect(unsavedPromptState.pending).toBeNull();
-  });
-
-  it('resolves with discard', async () => {
-    const p = confirmUnsavedChanges({ fileNames: 'a.md', saveLabel: 'Save' });
-    resolveUnsavedPrompt('discard');
-    expect(await p).toBe('discard');
-  });
-
-  it('resolves with cancel', async () => {
-    const p = confirmUnsavedChanges({ fileNames: 'a.md', saveLabel: 'Save' });
-    resolveUnsavedPrompt('cancel');
-    expect(await p).toBe('cancel');
+    for (const choice of ['save', 'discard', 'cancel'] as const) {
+      const p = confirmUnsavedChanges({ fileNames: 'a.md', saveLabel: 'Save' });
+      resolveUnsavedPrompt(choice);
+      const result: UnsavedChoice = await p;
+      expect.soft(result, choice).toBe(choice);
+      expect.soft(unsavedPromptState.pending, choice).toBeNull();
+    }
   });
 
   it('queues a second call until the first resolves', async () => {

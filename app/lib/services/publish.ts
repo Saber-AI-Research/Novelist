@@ -347,7 +347,7 @@ export async function dispatchPublish(
   } else {
     const htmlResult = await commands.convertMarkdownToHtml(stripLeadingTitleHeading(rewritten));
     if (htmlResult.status !== 'ok') {
-      throw new Error(`Pandoc conversion failed: ${htmlResult.error}`);
+      throw new Error(`HTML conversion failed: ${htmlResult.error}`);
     }
     body = htmlResult.data;
     bodyFormat = 'html';

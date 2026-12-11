@@ -35,7 +35,7 @@ export type SplitMessage = {
  * the structured-edit protocol without user configuration.
  */
 export const EDIT_SUGGESTION_PROTOCOL = [
-  'When you propose concrete changes to the user\'s text (typo fixes, line edits, rewording specific passages), emit each change as a fenced block in exactly this format:',
+  'Only when the user asks you to edit, polish, fix typos in, or rewrite specific passages of the provided document/selection, emit each concrete replacement as a fenced block in exactly this format:',
   '',
   '```novelist-edit',
   'note: <one-line reason, optional>',
@@ -46,7 +46,7 @@ export const EDIT_SUGGESTION_PROTOCOL = [
   '>>>>>>> REPLACE',
   '```',
   '',
-  'Rules: copy SEARCH text exactly (including punctuation) and make it long enough to be unique in the document; one change per block; you may emit several blocks. Outside the blocks, keep your commentary brief. The app renders each block as an accept/reject card and applies accepted ones automatically, so do NOT also restate the corrections as a prose list.',
+  'Rules: copy SEARCH text verbatim (including punctuation) and make it long enough to be unique in the document; one change per block; you may emit several blocks. Outside the blocks, keep commentary brief — the app renders accept/reject cards and applies accepted edits automatically, so do NOT repeat the corrections as a prose list. For general questions, brainstorming, summaries, or open-ended continuation requests without an existing passage to replace, reply in normal Markdown instead of using `novelist-edit` blocks.',
 ].join('\n');
 
 const BLOCK_RE = /```novelist-edit[^\S\n]*\n([\s\S]*?)```/g;
@@ -90,15 +90,66 @@ export function splitEditSuggestions(text: string): SplitMessage {
 }
 
 /**
- * Apply a suggestion to a document by exact substring match.
- * Returns the replacement range, or null when the text isn't found
- * (document changed since the suggestion was generated).
+ * Streaming-aware variant for UI rendering: hides an incomplete trailing
+ * ```novelist-edit fence while the model is still emitting it so raw protocol
+ * markers do not flash in the chat bubble mid-stream.
+ */
+export function splitEditSuggestionsForDisplay(
+  text: string,
+  streaming: boolean,
+): SplitMessage & { pendingSuggestion: boolean } {
+  if (!streaming) {
+    return { ...splitEditSuggestions(text), pendingSuggestion: false };
+  }
+  // Remove all closed fenced blocks first to check whether a trailing unclosed
+  // `novelist-edit` fence remains open at the end of the buffer.
+  const withoutClosed = text.replace(BLOCK_RE, '');
+  const openMatch = /(?:^|\n)```novelist-edit[^\S\n]*(?:\n[\s\S]*)?$/.exec(withoutClosed);
+  if (!openMatch) {
+    return { ...splitEditSuggestions(text), pendingSuggestion: false };
+  }
+  const lastFenceIdx = text.lastIndexOf('```novelist-edit');
+  if (lastFenceIdx < 0) {
+    return { ...splitEditSuggestions(text), pendingSuggestion: false };
+  }
+  const safePrefix = text.slice(0, lastFenceIdx);
+  return { ...splitEditSuggestions(safePrefix), pendingSuggestion: true };
+}
+
+/**
+ * Apply a suggestion to a document by exact substring match (falling back to
+ * CRLF-normalized matching when line endings differ between OS and model).
+ * Returns the replacement range in `doc`, or null when not found.
  */
 export function locateSuggestion(
   doc: string,
   suggestion: EditSuggestion,
 ): { from: number; to: number } | null {
   const idx = doc.indexOf(suggestion.search);
-  if (idx < 0) return null;
-  return { from: idx, to: idx + suggestion.search.length };
+  if (idx >= 0) return { from: idx, to: idx + suggestion.search.length };
+
+  if (doc.includes('\r\n') !== suggestion.search.includes('\r\n')) {
+    const normSearch = suggestion.search.replace(/\r\n/g, '\n');
+    let normDoc = '';
+    const offsetMap: number[] = [];
+    for (let i = 0; i < doc.length; ) {
+      offsetMap.push(i);
+      if (doc[i] === '\r' && doc[i + 1] === '\n') {
+        normDoc += '\n';
+        i += 2;
+      } else {
+        normDoc += doc[i];
+        i += 1;
+      }
+    }
+    offsetMap.push(doc.length);
+    const normIdx = normDoc.indexOf(normSearch);
+    if (normIdx >= 0) {
+      return {
+        from: offsetMap[normIdx],
+        to: offsetMap[normIdx + normSearch.length],
+      };
+    }
+  }
+  return null;
 }

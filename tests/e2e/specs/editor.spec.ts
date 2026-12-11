@@ -32,6 +32,30 @@ test.describe('Editor', () => {
     await expect(app.getByTestId('status-cursor-pos')).toContainText(`Ln ${cursorLine}`);
   });
 
+  test('Command-Shift vertical arrows extend selection to document boundaries on Mac', async ({ app }) => {
+    test.skip(!(await app.evaluate(() => /Mac/.test(navigator.platform))), 'macOS shortcut');
+    const doc = 'aaaa\nbbbb\ncccc\ndddd\neeee';
+    const anchor = 12;
+    await app.evaluate(async ({ doc, anchor }) => {
+      await (window as any).__test_api__.setActiveEditorDocument(doc, { anchor, head: anchor });
+      (window as any).__novelist_view.focus();
+    }, { doc, anchor });
+
+    const selection = () => app.evaluate(() => {
+      const { anchor, head } = (window as any).__novelist_view.state.selection.main;
+      return { anchor, head };
+    });
+
+    await app.keyboard.press('Shift+ArrowUp');
+    await expect.poll(selection).toEqual({ anchor, head: 7 });
+    await app.keyboard.press('Shift+ArrowDown');
+    await expect.poll(selection).toEqual({ anchor, head: anchor });
+    await app.keyboard.press('Meta+Shift+ArrowUp');
+    await expect.poll(selection).toEqual({ anchor, head: 0 });
+    await app.keyboard.press('Meta+Shift+ArrowDown');
+    await expect.poll(selection).toEqual({ anchor, head: doc.length });
+  });
+
   test('typing inserts text at cursor position', async ({ app }) => {
     const cmEditor = app.locator('.cm-editor');
     await cmEditor.click();
@@ -126,7 +150,7 @@ test.describe('Editor', () => {
     const cleanExternal = '# 第一章\n\n外部合成结束版本。\n';
     await mockState.setFileContent(filePath, cleanExternal);
     const readsBeforeChange = await externalReads();
-    await app.clock.pauseAt(await app.evaluate(() => Date.now() + 10));
+    await app.clock.pauseAt(await app.evaluate(() => Date.now() + 250));
     await mockState.emitEvent('file-changed', { path: filePath });
     await app.clock.runFor(pastExternalChangeDebounceMs);
 
@@ -169,7 +193,7 @@ test.describe('Editor', () => {
     const dirtyExternal = '# 第一章\n\n外部冲突内容。\n';
     await mockState.setFileContent(filePath, dirtyExternal);
     const readsBeforeConflict = await externalReads();
-    await app.clock.pauseAt(await app.evaluate(() => Date.now() + 10));
+    await app.clock.pauseAt(await app.evaluate(() => Date.now() + 250));
     await mockState.emitEvent('file-changed', { path: filePath });
     await app.clock.runFor(pastExternalChangeDebounceMs);
 
@@ -216,5 +240,155 @@ test.describe('Editor', () => {
     await expect.poll(async () => (await mockState.getWrittenFiles())[filePath]).toBe(editorText);
     await expect(app.locator('.dirty-dot')).toHaveCount(0);
     expect(await app.evaluate(() => (window as any).__novelist_view.state.doc.toString())).toBe(editorText);
+  });
+
+  test('blockquotes render upright font while preserving inline italic and exit cleanly on double Enter', async ({ app }) => {
+    const doc = '> 引用正文 *斜体强调*\n\n普通正文';
+    await app.evaluate(async ({ source }) => {
+      await (window as any).__test_api__.setActiveEditorDocument(source, { anchor: source.length, head: source.length });
+      (window as any).__novelist_view.focus();
+    }, { source: doc });
+
+    const quoteLine = app.locator('.cm-novelist-blockquote-line').first();
+    await expect(quoteLine).toBeVisible();
+
+    const styles = await quoteLine.evaluate((el) => {
+      const lineStyle = getComputedStyle(el);
+      const italicSpan = el.querySelector('.cm-novelist-italic');
+      return {
+        lineFontStyle: lineStyle.fontStyle,
+        inlineItalicFontStyle: italicSpan ? getComputedStyle(italicSpan).fontStyle : null,
+      };
+    });
+    expect(styles.lineFontStyle).toBe('normal');
+    expect(styles.inlineItalicFontStyle).toBe('italic');
+
+    await app.evaluate(async () => {
+      await (window as any).__test_api__.setActiveEditorDocument('', { anchor: 0, head: 0 });
+      (window as any).__novelist_view.focus();
+    });
+    await app.keyboard.type('> 引用内容');
+    await app.keyboard.press('Enter');
+    await app.keyboard.press('Enter');
+    await app.keyboard.type('普通段落');
+
+    await expect.poll(() => app.evaluate(() => (window as any).__novelist_view.state.doc.toString()))
+      .toBe('> 引用内容\n\n普通段落');
+    const lastLineIsQuote = await app.evaluate(() => {
+      const lines = document.querySelectorAll('.cm-content .cm-line');
+      return lines[lines.length - 1]?.classList.contains('cm-novelist-blockquote-line') ?? false;
+    });
+    expect(lastLineIsQuote).toBe(false);
+  });
+
+  test('pasting multi-paragraph text inside a > blockquote keeps every paragraph quoted', async ({ app }) => {
+    await app.evaluate(async () => {
+      await (window as any).__test_api__.setActiveEditorDocument('> ', { anchor: 2, head: 2 });
+      (window as any).__novelist_view.focus();
+    });
+
+    await app.evaluate((payload) => {
+      const view = (window as any).__novelist_view;
+      const ev = new Event('paste', { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, 'clipboardData', {
+        value: {
+          types: ['text/plain'],
+          items: [],
+          getData: (type: string) => (type === 'text/plain' ? payload : ''),
+        },
+      });
+      view.contentDOM.dispatchEvent(ev);
+    }, '第一段内容\n\n第二段内容\n\n第三段内容');
+
+    await expect.poll(() => app.evaluate(() => (window as any).__novelist_view.state.doc.toString()))
+      .toBe('> 第一段内容\n>\n> 第二段内容\n>\n> 第三段内容');
+
+    const allLinesQuoted = await app.evaluate(() => {
+      const lines = Array.from(document.querySelectorAll('.cm-content .cm-line'));
+      return lines.length === 5 && lines.every(line => line.classList.contains('cm-novelist-blockquote-line'));
+    });
+    expect(allLinesQuoted).toBe(true);
+  });
+
+  test('switching to another file or closing and reopening restores cursor and scroll position', async ({ app }) => {
+    const longLines = Array.from({ length: 150 }, (_, i) => `第 ${i + 1} 段正文，用于验证长文档切换后恢复滚动与光标位置。`);
+    const longDoc = `# Chapter 1\n\n${longLines.join('\n\n')}\n`;
+    const targetOffset = longDoc.indexOf('第 120 段正文') + '第 120 段正文'.length;
+
+    await app.evaluate(async ({ doc, offset }) => {
+      await (window as any).__test_api__.setActiveEditorDocument(doc, { anchor: offset, head: offset });
+      const view = (window as any).__novelist_view;
+      view.focus();
+    }, { doc: longDoc, offset: targetOffset });
+
+    await app.keyboard.type('【已编辑】');
+    await expect.poll(() => app.getByTestId('status-cursor-pos').textContent()).toContain('Ln 241');
+    // Scroll editor so the target line is well down the document, and wait for scrollTop > 300
+    await app.evaluate(() => {
+      const view = (window as any).__novelist_view;
+      const head = view.state.selection.main.head;
+      view.dispatch({ effects: view.constructor.scrollIntoView(head, { y: 'center' }) });
+    });
+    await expect.poll(() => app.evaluate(() => (window as any).__novelist_view.scrollDOM.scrollTop)).toBeGreaterThan(300);
+
+    // Save to mock disk so closing & reopening reads the same 150-line file
+    await app.evaluate(() => (window as any).__novelist_save());
+    await expect(app.locator('.dirty-dot')).toHaveCount(0);
+
+    const saved = await app.evaluate(() => {
+      const view = (window as any).__novelist_view;
+      const head = view.state.selection.main.head as number;
+      const coords = view.coordsAtPos(head);
+      const scrollerRect = view.scrollDOM.getBoundingClientRect();
+      return {
+        head,
+        scrollTop: view.scrollDOM.scrollTop as number,
+        caretViewportOffset: coords ? coords.top - scrollerRect.top : -1,
+      };
+    });
+    expect(saved.caretViewportOffset).toBeGreaterThan(50);
+
+    // 1. Switch to Chapter 3 via sidebar, then switch back to Chapter 1
+    await app.getByTestId('sidebar-file-Chapter 3.md').click();
+    await expect(app.locator('.cm-content')).toContainText('第三章');
+
+    await app.getByTestId('sidebar-file-Chapter 1.md').click();
+    await expect(app.locator('.cm-content')).toContainText('第 120 段正文【已编辑】');
+
+    await expect.poll(() => app.evaluate(() => (window as any).__novelist_view.state.selection.main.head))
+      .toBe(saved.head);
+    await expect(app.getByTestId('status-cursor-pos')).toContainText('Ln 241');
+    await expect.poll(() => app.evaluate(() => (window as any).__novelist_view.scrollDOM.scrollTop as number))
+      .toBeGreaterThan(300);
+    await expect.poll(async () => {
+      return app.evaluate((expectedOffset) => {
+        const view = (window as any).__novelist_view;
+        const coords = view.coordsAtPos(view.state.selection.main.head);
+        if (!coords) return Infinity;
+        const offset = coords.top - view.scrollDOM.getBoundingClientRect().top;
+        return Math.abs(offset - expectedOffset);
+      }, saved.caretViewportOffset);
+    }).toBeLessThan(40);
+
+    // 2. Close Chapter 1's tab completely, switch to Chapter 3, then reopen Chapter 1 from sidebar
+    await app.getByTestId('tab-close-Chapter 1.md').click();
+    await expect(app.locator('.cm-content')).toContainText('第三章');
+
+    await app.getByTestId('sidebar-file-Chapter 1.md').click();
+    await expect(app.locator('.cm-content')).toContainText('第 120 段正文【已编辑】');
+    await expect.poll(() => app.evaluate(() => (window as any).__novelist_view.state.selection.main.head))
+      .toBe(saved.head);
+    await expect(app.getByTestId('status-cursor-pos')).toContainText('Ln 241');
+    await expect.poll(() => app.evaluate(() => (window as any).__novelist_view.scrollDOM.scrollTop as number))
+      .toBeGreaterThan(300);
+    await expect.poll(async () => {
+      return app.evaluate((expectedOffset) => {
+        const view = (window as any).__novelist_view;
+        const coords = view.coordsAtPos(view.state.selection.main.head);
+        if (!coords) return Infinity;
+        const offset = coords.top - view.scrollDOM.getBoundingClientRect().top;
+        return Math.abs(offset - expectedOffset);
+      }, saved.caretViewportOffset);
+    }).toBeLessThan(40);
   });
 });

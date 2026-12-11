@@ -20,6 +20,10 @@ struct CredentialEntryArgs: Decodable {
   let secret: String
 }
 
+struct InterfaceStyleArgs: Decodable {
+  let style: String
+}
+
 /// Native half of tauri-plugin-mobile-support. Every command is reached only
 /// from the plugin's Rust code (none is in the webview ACL), which has already
 /// validated paths and vault bounds. Commands run on Tauri's serial "ipc"
@@ -29,6 +33,10 @@ class MobileSupportPlugin: Plugin {
 
   /// Main-queue only.
   private var shareInFlight = false
+
+  @objc public override func load(webview: WKWebView) {
+    OpenedDocuments.install()
+  }
 
   @objc public func shareFile(_ invoke: Invoke) {
     guard let args = try? invoke.parseArgs(ShareFileArgs.self),
@@ -72,6 +80,27 @@ class MobileSupportPlugin: Plugin {
       invoke.resolve()
     } catch {
       invoke.reject(Self.vaultFailure)
+    }
+  }
+
+  /// The app theme is independent of the system setting, so UIKit has to be told
+  /// which status bar text, keyboard and sheets go with it. `.unspecified`
+  /// also hands `prefers-color-scheme` in the web view back to the system.
+  @objc public func setInterfaceStyle(_ invoke: Invoke) {
+    let styles: [String: UIUserInterfaceStyle] = [
+      "dark": .dark, "light": .light, "system": .unspecified,
+    ]
+    guard let args = try? invoke.parseArgs(InterfaceStyleArgs.self),
+      let style = styles[args.style]
+    else {
+      invoke.reject("unknown interface style")
+      return
+    }
+    DispatchQueue.main.async {
+      for window in Self.appWindows() {
+        window.overrideUserInterfaceStyle = style
+      }
+      invoke.resolve()
     }
   }
 
@@ -136,12 +165,14 @@ class MobileSupportPlugin: Plugin {
     return top
   }
 
-  private static func keyWindowRootViewController() -> UIViewController? {
+  private static func appWindows() -> [UIWindow] {
     UIApplication.shared.connectedScenes
       .compactMap { $0 as? UIWindowScene }
       .flatMap { $0.windows }
-      .first { $0.isKeyWindow }?
-      .rootViewController
+  }
+
+  private static func keyWindowRootViewController() -> UIViewController? {
+    appWindows().first { $0.isKeyWindow }?.rootViewController
   }
 }
 
@@ -168,6 +199,88 @@ enum StagedExport {
       return nil
     }
     return file
+  }
+}
+
+/// "Open in Novelist". Files from other apps and from iCloud Drive arrive as
+/// security-scoped URLs. The runtime forwards them to Rust as strings, and a
+/// string no longer carries the permission to read the file, so each one is
+/// copied into the app's caches first and the copy is forwarded instead. Rust
+/// (`take_opened_documents`) stages and deletes the copy.
+enum OpenedDocuments {
+  /// Main-thread only.
+  private static var installed = false
+
+  private typealias Handler = @convention(c) (
+    AnyObject, Selector, UIApplication, NSURL, NSDictionary
+  ) -> ObjCBool
+
+  /// Wraps the runtime's own `application(_:open:options:)`; its delegate class
+  /// is created in Rust and offers no other extension point. Without the
+  /// wrapper the original URL goes through unchanged.
+  static func install() {
+    let selector = #selector(UIApplicationDelegate.application(_:open:options:))
+    guard !installed,
+      let delegate = UIApplication.shared.delegate,
+      let delegateClass = object_getClass(delegate),
+      let method = class_getInstanceMethod(delegateClass, selector)
+    else {
+      return
+    }
+    installed = true
+    let original = unsafeBitCast(method_getImplementation(method), to: Handler.self)
+    let replacement:
+      @convention(block) (AnyObject, UIApplication, NSURL, NSDictionary) -> ObjCBool = {
+        target, application, url, options in
+        let source = url as URL
+        guard source.isFileURL, !isInsideContainer(source) else {
+          return original(target, selector, application, url, options)
+        }
+        // Coordinated reads may wait for an iCloud download.
+        DispatchQueue.global(qos: .userInitiated).async {
+          let local = copy(source) ?? source
+          DispatchQueue.main.async {
+            _ = original(target, selector, application, local as NSURL, options)
+          }
+        }
+        return true
+      }
+    method_setImplementation(method, imp_implementationWithBlock(replacement))
+  }
+
+  private static func isInsideContainer(_ url: URL) -> Bool {
+    let home = URL(fileURLWithPath: NSHomeDirectory()).resolvingSymlinksInPath().pathComponents
+    let file = url.resolvingSymlinksInPath().pathComponents
+    return file.count > home.count && Array(file.prefix(home.count)) == home
+  }
+
+  private static func copy(_ source: URL) -> URL? {
+    let scoped = source.startAccessingSecurityScopedResource()
+    defer {
+      if scoped { source.stopAccessingSecurityScopedResource() }
+    }
+    let files = FileManager.default
+    guard let caches = files.urls(for: .cachesDirectory, in: .userDomainMask).first else {
+      return nil
+    }
+    let folder =
+      caches
+      .appendingPathComponent("novelist-opened", isDirectory: true)
+      .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    let target = folder.appendingPathComponent(source.lastPathComponent)
+    var copied = false
+    var coordination: NSError?
+    NSFileCoordinator().coordinate(readingItemAt: source, options: [], error: &coordination) {
+      readable in
+      do {
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        try files.copyItem(at: readable, to: target)
+        copied = true
+      } catch {
+        try? files.removeItem(at: folder)
+      }
+    }
+    return copied ? target : nil
   }
 }
 

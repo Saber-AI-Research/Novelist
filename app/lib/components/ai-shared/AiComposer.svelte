@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Snippet } from 'svelte';
+  import { flushSync, type Snippet } from 'svelte';
   import AiContextBar from './AiContextBar.svelte';
   import AiMentionMenu from './AiMentionMenu.svelte';
   import AiCommandMenu from './AiCommandMenu.svelte';
@@ -7,8 +7,12 @@
   import { attachmentToContextItem } from './attachments';
   import { filterMentionItems, filterSlashCommands } from './menu-items';
   import { getCaretCoordinates } from './caret-coordinates';
+  import { SIDEBAR_PATH_MIME } from '$lib/services/pane-drop';
+  import { platform } from '$lib/stores/platform.svelte';
+  import { t } from '$lib/i18n';
   import { IconClose, IconDocument } from '../icons';
   import ArrowUp from '@lucide/svelte/icons/arrow-up';
+  import AtSign from '@lucide/svelte/icons/at-sign';
   import Square from '@lucide/svelte/icons/square';
 
   type SuggestedSelection = {
@@ -32,6 +36,7 @@
     sendTestId?: string;
     stopTestId?: string;
     onInput: (value: string) => void;
+    onCaretChange?: (pos: number) => void;
     onSend: () => void;
     onStop?: () => void;
     mentionCandidates?: readonly AiContextAttachment[];
@@ -64,6 +69,7 @@
     sendTestId,
     stopTestId,
     onInput,
+    onCaretChange,
     onSend,
     onStop,
     mentionCandidates = [],
@@ -79,6 +85,7 @@
   }: Props = $props();
 
   let focused = $state(false);
+  let dismissedTriggerKey = $state<string | null>(null);
 
   // Grow the textarea with its content (2–10 lines) instead of a fixed
   // 3-row box with a manual resize handle.
@@ -94,8 +101,14 @@
   // ---- Menu keyboard selection (ArrowUp/Down to move, Tab/Enter to pick) ----
   // The composer owns the filtered lists and the active index; the menu
   // components are pure renderers, so mouse and keyboard stay in sync.
-  let commandItems = $derived(commandVisible ? filterSlashCommands(commandQuery) : []);
-  let mentionItems = $derived(mentionVisible ? filterMentionItems(mentionQuery, mentionCandidates) : []);
+  let currentTriggerKey = $derived(
+    commandVisible ? `cmd:${commandQuery}` : mentionVisible ? `mention:${mentionQuery}` : null,
+  );
+  let menuDismissed = $derived(
+    currentTriggerKey !== null && dismissedTriggerKey === currentTriggerKey,
+  );
+  let commandItems = $derived(commandVisible && !menuDismissed ? filterSlashCommands(commandQuery) : []);
+  let mentionItems = $derived(mentionVisible && !menuDismissed ? filterMentionItems(mentionQuery, mentionCandidates) : []);
   let menuLength = $derived(commandItems.length || mentionItems.length);
   let menuIndex = $state(0);
   // Reset the selection whenever the query (and thus the list) changes.
@@ -105,6 +118,9 @@
     void commandVisible;
     void mentionVisible;
     menuIndex = 0;
+    if (currentTriggerKey !== dismissedTriggerKey) {
+      dismissedTriggerKey = null;
+    }
   });
   let activeMenuIndex = $derived(menuLength > 0 ? Math.min(menuIndex, menuLength - 1) : 0);
 
@@ -127,6 +143,28 @@
     caretTop = coords.top;
   });
 
+  function syncCaret() {
+    if (!textareaEl) return;
+    onCaretChange?.(textareaEl.selectionStart ?? value.length);
+  }
+
+  function insertAtSign() {
+    const pos = textareaEl?.selectionStart ?? value.length;
+    const end = textareaEl?.selectionEnd ?? pos;
+    const before = value.slice(0, pos);
+    const after = value.slice(end);
+    const needsSpace = before.length > 0 && !/\s$/.test(before);
+    const insert = `${needsSpace ? ' ' : ''}@`;
+    const nextValue = `${before}${insert}${after}`;
+    const nextPos = before.length + insert.length;
+    dismissedTriggerKey = null;
+    onInput(nextValue);
+    onCaretChange?.(nextPos);
+    flushSync();
+    textareaEl?.focus();
+    textareaEl?.setSelectionRange(nextPos, nextPos);
+  }
+
   function pickActiveMenuItem(): boolean {
     if (commandItems.length > 0) {
       onPickCommand(commandItems[activeMenuIndex].id);
@@ -142,8 +180,14 @@
 
   function keydown(e: KeyboardEvent) {
     // Never steal keys from an active IME composition (CJK input).
-    if (e.isComposing) return;
+    if (e.isComposing || e.keyCode === 229) return;
     if (menuLength > 0) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        dismissedTriggerKey = currentTriggerKey;
+        return;
+      }
       if (e.key === 'ArrowDown') {
         e.preventDefault();
         menuIndex = (activeMenuIndex + 1) % menuLength;
@@ -165,15 +209,23 @@
       e.preventDefault();
       if (busy) onStop?.();
       else if (canSend) onSend();
+      return;
+    }
+    if (!e.shiftKey && !e.altKey && platform.isHardwareEnter(e)) {
+      e.preventDefault();
+      if (!busy && canSend) onSend();
     }
   }
 
   function drop(e: DragEvent) {
-    const raw = e.dataTransfer?.getData('text/plain') || '';
+    const raw =
+      e.dataTransfer?.getData(SIDEBAR_PATH_MIME)
+      || e.dataTransfer?.getData('text/plain')
+      || '';
     const paths = raw.split('\n').map((p) => p.trim()).filter(Boolean);
-    if (paths.length > 0) {
+    if (paths.length > 0 && onDropPaths) {
       e.preventDefault();
-      onDropPaths?.(paths);
+      onDropPaths(paths);
     }
   }
 </script>
@@ -192,7 +244,7 @@
         <IconDocument size={12} />
         <span>{suggestedSelection.attachment.label}</span>
       </button>
-      <button type="button" class="suggestion-close" aria-label="Dismiss selection" onclick={onDismissSelection}>
+      <button type="button" class="suggestion-close" aria-label={t('aiTalk.dismissSelection')} title={t('aiTalk.dismissSelection')} onclick={onDismissSelection}>
         <IconClose size={12} />
       </button>
     </div>
@@ -215,24 +267,40 @@
       rows="2"
       {placeholder}
       value={value}
-      oninput={(e) => onInput(e.currentTarget.value)}
+      oninput={(e) => {
+        onInput(e.currentTarget.value);
+        syncCaret();
+      }}
+      onclick={syncCaret}
+      onkeyup={syncCaret}
+      onselect={syncCaret}
       onkeydown={keydown}
       onfocus={() => (focused = true)}
       onblur={() => (focused = false)}
     ></textarea>
   </div>
   <div class="composer-footer">
-    {#if footer}
-      <div class="footer-start">{@render footer()}</div>
-    {/if}
+    <div class="footer-start">
+      <button
+        type="button"
+        class="composer-icon-btn"
+        data-testid="ai-composer-mention-btn"
+        title={t('aiTalk.addContext')}
+        aria-label={t('aiTalk.addContext')}
+        onclick={insertAtSign}
+      ><AtSign size={13} /></button>
+      {#if footer}
+        {@render footer()}
+      {/if}
+    </div>
     <div class="footer-end">
       {#if busy}
         <button
           class="send-btn stop"
           data-testid={stopTestId}
           type="button"
-          aria-label="Stop"
-          title="Stop"
+          aria-label={t('aiTalk.stop')}
+          title={t('aiTalk.stop')}
           onclick={() => onStop?.()}
         ><Square size={11} fill="currentColor" strokeWidth={0} /></button>
       {:else}
@@ -241,7 +309,7 @@
           data-testid={sendTestId}
           type="button"
           aria-label={sendLabel}
-          title="{sendLabel} (⌘/Ctrl+Enter)"
+          title={sendLabel}
           onclick={onSend}
           disabled={!canSend}
         ><ArrowUp size={15} strokeWidth={2.25} /></button>
@@ -354,6 +422,25 @@
     opacity: 0.25;
     cursor: not-allowed;
   }
+  .composer-icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    flex: 0 0 auto;
+    padding: 0;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--novelist-text-secondary);
+    cursor: pointer;
+    transition: background 80ms, color 80ms;
+  }
+  .composer-icon-btn:hover {
+    color: var(--novelist-text);
+    background: var(--novelist-bg-secondary);
+  }
   .composer-hint {
     padding: 0 4px;
     font-size: 10.5px;
@@ -399,6 +486,10 @@
   }
   @media (pointer: coarse) {
     .send-btn {
+      width: 44px;
+      height: 44px;
+    }
+    .composer-icon-btn {
       width: 44px;
       height: 44px;
     }

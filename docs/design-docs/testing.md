@@ -1,5 +1,11 @@
 # Testing Strategy
 
+Daily development uses `pnpm test` for the editor integration suite and selected
+unit regressions covering writes, synchronization, project isolation, and plugin
+boundaries. Use `pnpm test <file>` for a specific changed feature, `pnpm test:full`
+for all Vitest suites, and `pnpm test:coverage` for the CI coverage gate.
+
+
 Novelist uses distinct layers because a browser with mocked Tauri IPC cannot
 prove the same contracts as the Rust backend or a real WKWebView. Choose the
 narrowest layer that can observe the behavior, then add a higher-layer guard
@@ -7,6 +13,18 @@ when the integration boundary itself is the risk. Avoid hardcoded repository-
 wide test totals; suite size changes frequently.
 
 ## Layers and commands
+
+After changing IPC commands, regenerate `app/lib/ipc/commands.ts` from Rust;
+never edit the binding file manually. For a headless development task that
+does not launch a window or initialize live app data, run from `core/`:
+
+```sh
+cargo test --locked --lib --features codegen export_typescript_bindings -- --ignored
+```
+
+This explicitly selected ignored task writes the binding file using the same
+Specta builder and normalization as app startup. Ordinary test runs do not
+rewrite generated sources.
 
 | Layer | Purpose | Canonical commands |
 |---|---|---|
@@ -145,14 +163,19 @@ whenever possible.
 
 ## Mobile browser projects
 
-`playwright.config.ts` adds `iphone`, `ipad`, `ipad-landscape` and
-`android-phone` projects that run only `tests/e2e/specs/mobile/**`; the
-desktop projects ignore that folder. Each project sets the `mockPlatform`
+`playwright.config.ts` adds `iphone`, `ipad`, `ipad-landscape`,
+`ipad-pro-landscape` (13", 1366 px: as wide as a desktop window but touch),
+`ipad-mini` (744 px) and `android-phone` projects that run only
+`tests/e2e/specs/mobile/**`; the desktop projects ignore that folder.
+`tests/e2e/fixtures/ipad.ts` emulates what Playwright does not: an on-screen
+keyboard that shrinks only the visual viewport (iOS) and Split View, where the
+window narrows but the screen does not. Each project sets the `mockPlatform`
 fixture option (`macos` default, `ios`, `android`), and the Tauri mock
 answers `get_platform_capabilities` with that platform's capability set plus
 the library, staging (`stage_import_file`), export and
 `plugin:mobile-support|share_file` commands. `__TAURI_MOCK_STATE__.sharedFiles`
-and `.stagedImports` expose what a test shared or imported. The app refuses
+and `.stagedImports` expose what a test shared or imported, and `.handOver()`
+plays a document opened from another app. The app refuses
 to mount without capabilities (explicit `platform-init-error` screen), so
 every new boot-time IPC must exist in the mock for all platforms.
 

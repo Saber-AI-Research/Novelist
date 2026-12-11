@@ -13,6 +13,7 @@
  */
 
 import type { SuggestionStatus } from '$lib/components/ai-shared/edit-suggestions';
+import type { TurnAttachmentRecord } from './prompt-assembly';
 
 export type DisplayMessage = {
   role: 'user' | 'assistant' | 'system';
@@ -26,6 +27,10 @@ export type DisplayMessage = {
   reasoningMs?: number;
   /** Accept/reject state of parsed ```novelist-edit suggestions, by id. */
   suggestionStatus?: Record<string, SuggestionStatus>;
+  /** Human-readable transport/API error rendered in its own alert card (never sent to LLM). */
+  error?: string;
+  /** Context attachments sent with this user turn, used for display & retry/edit. */
+  attachments?: TurnAttachmentRecord[];
 };
 
 export type TalkSession = {
@@ -36,10 +41,94 @@ export type TalkSession = {
   messages: DisplayMessage[];
   /** Optional preset id applied to this session (overrides panel default). */
   presetId?: string;
+  /** Last time the user switched to this session; counts as use for auto-close. */
+  lastOpenedAt?: number;
 };
+
+/** How long a chat may sit unused before it is closed automatically. */
+export type AiTalkAutoClose = '1h' | '1d' | '3d' | '7d' | 'never';
+export const AI_TALK_AUTO_CLOSE_OPTIONS: readonly AiTalkAutoClose[] = ['1h', '1d', '3d', '7d', 'never'];
+// Off unless the user opts in: closing a chat deletes its saved file.
+export const DEFAULT_AI_TALK_AUTO_CLOSE: AiTalkAutoClose = 'never';
+
+const HOUR_MS = 60 * 60 * 1000;
+const AUTO_CLOSE_MS: Record<AiTalkAutoClose, number | null> = {
+  '1h': HOUR_MS,
+  '1d': 24 * HOUR_MS,
+  '3d': 3 * 24 * HOUR_MS,
+  '7d': 7 * 24 * HOUR_MS,
+  never: null,
+};
+
+export function autoCloseIdleMs(value: AiTalkAutoClose): number | null {
+  // `null` means never, so test for a known key rather than using `??`.
+  return value in AUTO_CLOSE_MS ? AUTO_CLOSE_MS[value] : AUTO_CLOSE_MS[DEFAULT_AI_TALK_AUTO_CLOSE];
+}
+
+/** Most recent use of a session: a message, rename, preset change, or switch. */
+export function sessionLastUsedAt(session: TalkSession): number {
+  const times = [session.updatedAt, session.lastOpenedAt, session.createdAt]
+    .filter((t): t is number => typeof t === 'number' && Number.isFinite(t));
+  return times.length > 0 ? Math.max(...times) : 0;
+}
+
+/**
+ * Split sessions into those to keep and those idle past `idleMs`. Sessions in
+ * `keep` (the one on screen) are never closed. `idleMs === null` keeps all.
+ */
+export function partitionIdleSessions(
+  sessions: readonly TalkSession[],
+  idleMs: number | null,
+  now: number,
+  keep: ReadonlySet<string> = new Set(),
+): { kept: TalkSession[]; closed: TalkSession[] } {
+  if (idleMs === null) return { kept: [...sessions], closed: [] };
+  const kept: TalkSession[] = [];
+  const closed: TalkSession[] = [];
+  for (const session of sessions) {
+    if (!keep.has(session.id) && now - sessionLastUsedAt(session) > idleMs) closed.push(session);
+    else kept.push(session);
+  }
+  return { kept, closed };
+}
+
+const AUTO_CLOSE_KEY = 'novelist:ai-talk:auto-close:v1';
+
+function loadAutoClose(): AiTalkAutoClose {
+  try {
+    const raw = localStorage.getItem(AUTO_CLOSE_KEY);
+    return AI_TALK_AUTO_CLOSE_OPTIONS.includes(raw as AiTalkAutoClose)
+      ? (raw as AiTalkAutoClose)
+      : DEFAULT_AI_TALK_AUTO_CLOSE;
+  } catch {
+    return DEFAULT_AI_TALK_AUTO_CLOSE;
+  }
+}
+
+/** Device-local preference, kept out of the account-synced AI settings. */
+class AiTalkAutoCloseStore {
+  value = $state<AiTalkAutoClose>(loadAutoClose());
+
+  set(value: AiTalkAutoClose) {
+    if (!AI_TALK_AUTO_CLOSE_OPTIONS.includes(value)) return;
+    this.value = value;
+    try {
+      localStorage.setItem(AUTO_CLOSE_KEY, value);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  get idleMs(): number | null {
+    return autoCloseIdleMs(this.value);
+  }
+}
+
+export const aiTalkAutoClose = new AiTalkAutoCloseStore();
 
 const SESSIONS_KEY = 'novelist:ai-talk:sessions:v1';
 const ACTIVE_KEY = 'novelist:ai-talk:active-session:v1';
+const PROJECT_ACTIVE_KEY = 'novelist:ai-talk:project-active:v1';
 const LEGACY_HISTORY_KEY = 'novelist:ai-talk:history:v1';
 const MAX_SESSIONS = 50;
 const MAX_TITLE_LENGTH = 40;
@@ -117,6 +206,17 @@ function persistActive(id: string | null) {
   }
 }
 
+/** Active chats belong to a project, including while another project is open. */
+function projectActiveIds(): Record<string, string> {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(PROJECT_ACTIVE_KEY) ?? '{}');
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+    return Object.fromEntries(Object.entries(value).filter(([, id]) => typeof id === 'string'));
+  } catch {
+    return {};
+  }
+}
+
 class AiTalkSessionStore {
   sessions = $state<TalkSession[]>(loadSessions());
   activeId = $state<string | null>(null);
@@ -131,6 +231,22 @@ class AiTalkSessionStore {
   #attached = 0;
   /** A "new chat" request that arrived before the panel finished loading. */
   #pendingNewSession = false;
+
+  activeIdForProject(projectDir: string, fallback: string | null = null): string | null {
+    return projectActiveIds()[projectDir] ?? fallback;
+  }
+
+  #rememberActive() {
+    if (this.#owner == null) return;
+    const remembered = projectActiveIds();
+    if (this.activeId) remembered[this.#owner] = this.activeId;
+    else delete remembered[this.#owner];
+    try {
+      localStorage.setItem(PROJECT_ACTIVE_KEY, JSON.stringify(remembered));
+    } catch {
+      /* Keep the current session usable when storage is full. */
+    }
+  }
 
   constructor() {
     const stored = localStorage.getItem(ACTIVE_KEY);
@@ -160,6 +276,7 @@ class AiTalkSessionStore {
     };
     this.sessions = [session, ...this.sessions].slice(0, MAX_SESSIONS);
     this.activeId = session.id;
+    this.#rememberActive();
     persist(this.sessions);
     persistActive(this.activeId);
     return session.id;
@@ -168,8 +285,34 @@ class AiTalkSessionStore {
   setActive(id: string) {
     if (this.sessions.some((s) => s.id === id)) {
       this.activeId = id;
+      this.#rememberActive();
       persistActive(id);
     }
+  }
+
+  /** Record that the user opened `id`, so it is not closed as idle. */
+  touch(id: string, now = Date.now()) {
+    if (!this.sessions.some((s) => s.id === id)) return;
+    this.sessions = this.sessions.map((s) => (s.id === id ? { ...s, lastOpenedAt: now } : s));
+    persist(this.sessions);
+  }
+
+  /**
+   * Close sessions unused for longer than `idleMs`, except the active one.
+   * Returns the closed ids so the caller can remove their files.
+   */
+  closeIdle(idleMs: number | null, now = Date.now()): string[] {
+    const keep = new Set(this.activeId ? [this.activeId] : []);
+    const { kept, closed } = partitionIdleSessions(this.sessions, idleMs, now, keep);
+    if (closed.length === 0) return [];
+    this.sessions = kept;
+    if (!this.active) {
+      this.activeId = this.sessions[0]?.id ?? null;
+      persistActive(this.activeId);
+    }
+    persist(this.sessions);
+    this.#rememberActive();
+    return closed.map((s) => s.id);
   }
 
   rename(id: string, title: string) {
@@ -180,6 +323,23 @@ class AiTalkSessionStore {
     persist(this.sessions);
   }
 
+  /** Restore a recently deleted session (used by the undo toast). */
+  restoreSession(session: TalkSession) {
+    if (this.sessions.some((s) => s.id === session.id)) return;
+    // Drop an auto-created blank placeholder if it was the only tab left.
+    const rest =
+      this.sessions.length === 1
+      && this.sessions[0].messages.length === 0
+      && this.sessions[0].title === 'New chat'
+        ? []
+        : this.sessions;
+    this.sessions = [session, ...rest].slice(0, MAX_SESSIONS);
+    this.activeId = session.id;
+    this.#rememberActive();
+    persist(this.sessions);
+    persistActive(this.activeId);
+  }
+
   delete(id: string) {
     const existed = this.sessions.some((s) => s.id === id);
     if (!existed) return;
@@ -188,11 +348,12 @@ class AiTalkSessionStore {
       this.activeId = this.sessions[0]?.id ?? null;
       persistActive(this.activeId);
     }
+    this.#rememberActive();
     persist(this.sessions);
   }
 
   /** Replace messages in a session. Auto-derives title if still default. */
-  updateMessages(id: string, messages: DisplayMessage[]) {
+  updateMessages(id: string, messages: DisplayMessage[], opts?: { persist?: boolean }) {
     this.sessions = this.sessions.map((s) => {
       if (s.id !== id) return s;
       const title = s.title === 'New chat' || s.title === 'Untitled'
@@ -200,6 +361,11 @@ class AiTalkSessionStore {
         : s.title;
       return { ...s, messages, title, updatedAt: Date.now() };
     });
+    if (opts?.persist !== false) persist(this.sessions);
+  }
+
+  /** Flush current sessions to localStorage (used after throttled streaming updates). */
+  flushPersist() {
     persist(this.sessions);
   }
 
@@ -254,6 +420,7 @@ class AiTalkSessionStore {
    * of its own; another project's chats are never carried over.
    */
   releaseScope(): TalkSession[] {
+    this.#rememberActive();
     const carryOver = this.#owner === null ? this.sessions.filter((s) => s.messages.length > 0) : [];
     this.#owner = undefined;
     this.sessions = [];
@@ -266,11 +433,16 @@ class AiTalkSessionStore {
   enterScope(projectDir: string | null, sessions: TalkSession[], preferredActiveId: string | null) {
     this.#owner = projectDir;
     this.sessions = sessions.slice(0, MAX_SESSIONS);
-    this.activeId = preferredActiveId && this.sessions.some((s) => s.id === preferredActiveId)
+    // The caller's choice wins (it is already resolved against the project's
+    // remembered chat); otherwise the remembered chat, otherwise the newest.
+    const has = (id: string | null): id is string => !!id && this.sessions.some((s) => s.id === id);
+    const remembered = projectDir ? this.activeIdForProject(projectDir) : null;
+    this.activeId = has(preferredActiveId)
       ? preferredActiveId
-      : this.sessions[0]?.id ?? null;
+      : has(remembered) ? remembered : this.sessions[0]?.id ?? null;
     persist(this.sessions);
     persistActive(this.activeId);
+    this.#rememberActive();
     if (this.#pendingNewSession) {
       this.#pendingNewSession = false;
       this.create();

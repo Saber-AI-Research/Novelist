@@ -148,7 +148,9 @@ test.describe('Sidebar', () => {
     await expect(chapter1).toHaveAttribute('aria-selected', 'true');
     await expect(chapter2).toHaveAttribute('aria-selected', 'true');
     await expect(chapter3).toHaveAttribute('aria-selected', 'true');
-    await expect(chapter3).toBeFocused();
+    // WebKit reports a focused element as "inactive" while another worker's
+    // window holds system focus; the tree's own focus is what matters here.
+    await expect.poll(() => chapter3.evaluate(el => el === document.activeElement)).toBe(true);
 
     await app.evaluate(() => {
       window.confirm = (message) => {
@@ -238,7 +240,8 @@ test.describe('Sidebar', () => {
   test('file rows show a CJK-aware word count, toggle it off, and mark unsaved files', async ({ app }) => {
     const row = app.getByTestId('sidebar-file-Chapter 1.md');
     // Mock get_writing_stats counts like core count_words_cjk: 16 words.
-    await expect(row.getByTestId('sidebar-row-meta')).toHaveText(/^16 words · /);
+    await expect(row.getByTestId('sidebar-row-meta')).toHaveText('16');
+    await expect(row.getByTestId('sidebar-row-meta')).toHaveAttribute('title', /^16 words · /);
     await expect(row.locator('.tree-name')).toHaveText('Chapter 1');
 
     await row.click();
@@ -252,5 +255,37 @@ test.describe('Sidebar', () => {
     await expect(row.getByTestId('sidebar-row-meta')).toHaveCount(0);
     const stored = await app.evaluate(() => localStorage.getItem('novelist:sidebar:show-file-meta'));
     expect(stored).toBe('false');
+  });
+
+  test('reorders sibling files via drag-and-drop and context menu into synced custom order', async ({ app, mockState }) => {
+    const readFileOrder = () =>
+      app.locator('[data-testid="sidebar-files"] .tree-file .tree-name').allTextContents();
+
+    await expect.poll(readFileOrder).toEqual(['Chapter 1', 'Chapter 2', 'Chapter 3', 'board.kanban']);
+
+    // Drag Chapter 3 above Chapter 1 (upper half of Chapter 1 row).
+    const ch1 = app.getByTestId('sidebar-file-Chapter 1.md');
+    const ch3 = app.getByTestId('sidebar-file-Chapter 3.md');
+    const box = await ch1.boundingBox();
+    expect(box).not.toBeNull();
+    await ch3.dragTo(ch1, { targetPosition: { x: 24, y: 2 } });
+
+    await expect.poll(readFileOrder).toEqual(['Chapter 3', 'Chapter 1', 'Chapter 2', 'board.kanban']);
+
+    // Context-menu Move Down (also used on mobile/touch) moves Chapter 3 between Chapter 1 and Chapter 2.
+    await ch3.click({ button: 'right' });
+    await app.getByTestId('context-menu-move-down').click();
+    await expect.poll(readFileOrder).toEqual(['Chapter 1', 'Chapter 3', 'Chapter 2', 'board.kanban']);
+
+    // Verify sort menu switched to Custom order and persisted via write_directory_view.
+    await app.getByTestId('sidebar-sort-button').click();
+    await expect(app.getByTestId('sidebar-sort-custom')).toHaveAttribute('aria-checked', 'true');
+    const calls = await mockState.getInvokeCalls();
+    const viewWrites = calls.filter(call => call.command === 'write_directory_view');
+    expect(viewWrites.length).toBeGreaterThanOrEqual(2);
+    expect(viewWrites.at(-1)?.args).toMatchObject({
+      sortMode: 'custom',
+      customOrder: ['Chapter 1.md', 'Chapter 3.md', 'Chapter 2.md', 'board.kanban'],
+    });
   });
 });

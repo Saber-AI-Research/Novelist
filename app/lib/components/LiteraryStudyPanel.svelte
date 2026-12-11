@@ -339,7 +339,7 @@
     cursor: pointer;
   }
   .primary-command {
-    color: white;
+    color: var(--novelist-on-accent);
     background: var(--novelist-accent);
     border: 1px solid var(--novelist-accent);
   }
@@ -467,5 +467,23 @@
   }
   @keyframes spin {
     to { transform: rotate(360deg); }
+  }
+  @media (pointer: coarse) {
+    .icon-button {
+      width: var(--novelist-touch-target);
+      height: var(--novelist-touch-target);
+    }
+    .primary-command, .secondary-command, .chapter-list button {
+      min-height: var(--novelist-touch-target);
+    }
+    .chapter-toolbar label {
+      height: var(--novelist-touch-target);
+    }
+    .primary-command, .secondary-command, .chapter-copy strong {
+      font-size: 0.82rem;
+    }
+    p, .progress-label span, .stats span, .chapter-toolbar > span, .chapter-index, .chapter-copy small {
+      font-size: 0.72rem;
+    }
   }
 </style>

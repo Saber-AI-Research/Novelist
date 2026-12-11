@@ -30,6 +30,16 @@ from defaults; malformed existing data is not overwritten. Project writes use
 capture/restore. Started filesystem workers retain their guards if the caller
 is cancelled. Read-only helpers remain lock-free to avoid reentrant locking.
 
+Image-host and Publish credentials live in the file on desktop (owner-only mode).
+On mobile the file is part of the device backup, so
+`core/src/services/settings_credentials.rs` moves each credential to its own
+keychain/keystore entry and leaves the field blank. `read_global_settings()`
+returns the file as it is; code that uses a credential calls
+`read_global_settings_with_credentials()`, which fails when the vault does,
+so a locked vault never looks like a cleared credential. Setters for those two
+sections go through `replace_credential_section()`. A new provider must be added
+to the exhaustive match in `credentials()`.
+
 Frontend snapshot-setting responses use the same generation/scope checks as
 other sections; a late project A response cannot overwrite project B's state.
 
@@ -160,6 +170,38 @@ new chapters alongside the active literary-study chapter. The resolved path is
 then probed with `listDirectory`; if it has been deleted, creation falls back to
 the project root. Explicit folder/blank-area context-menu actions retain their
 explicit target directory.
+
+## Projects folder and project browsing
+
+`GlobalSettings.projects_folder` (global only, never per project) remembers
+one parent folder such as `~/Documents/Writing`. `get_projects_folder` /
+`set_projects_folder` read and validate it (absolute, existing directory);
+`list_folder_projects` scans it via `services/projects_folder.rs`: one
+`read_dir` level, at most 2000 entries (`truncated` beyond), no symlinks or
+hidden folders, `is_project` = has `.novelist/`, name from
+`.novelist/project.toml` else the folder name, and `modified_at` = newest of
+the folder and up to 128 direct children (atomic saves rename inside the
+containing folder, so chapter edits one level down are visible).
+
+The Welcome screen's **All Projects** tab (`WelcomeProjectBrowser.svelte`)
+merges that scan with the recent list (`utils/project-browser.ts`), filters by
+name (NFKC, case-insensitive, every term), sorts by recently opened / name
+(the sidebar's `compareDisplayNames`) / last modified, and pages 12 rows at a
+time (`ListPagination.svelte`; PageUp/PageDown on the list). Filter or sort
+changes reset to page 1; the chosen tab and sort are per-viewer
+`localStorage` conveniences. Rows open through the normal open-project path.
+
+Settings → Sync → *Projects on WebDAV* (`CloudProjectList.svelte`,
+`utils/sync-project-rows.ts`) shows one row per project with a sync state:
+**synced** (remote with a local linked copy, or linked but never uploaded),
+**local only** (a Novelist project in the projects folder, or the mobile
+library, that does not sync with this account — never linked automatically)
+and **remote only** (download). `list_cloud_projects(offset)` returns pages of
+200 remote projects plus `total`, `offset`, `local_parent` and, on the first
+page, `local_projects`; the panel offers *Load more* when `truncated`, and
+filters/sorting apply to what has been loaded. `modified_at` combines the
+remote folder's `getlastmodified` (when the server reports it) with the local
+copy's folder time.
 
 ## Sidebar right-click menus
 

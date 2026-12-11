@@ -12,6 +12,8 @@ import { invoke } from '@tauri-apps/api/core';
 import { open as shellOpen } from '@tauri-apps/plugin-shell';
 import { imeComposingField } from './ime-guard';
 import { rootScale } from './root-scale';
+import { longPress } from '$lib/actions/long-press';
+import { clampPopup } from '$lib/actions/clamp-to-viewport';
 import { fileManagerLabel } from '$lib/utils/platform-labels';
 import { platform } from '$lib/stores/platform.svelte';
 import { readLocalImageDataUri } from '$lib/services/image-host';
@@ -218,13 +220,21 @@ class ImageWidget extends WidgetType {
     const documentDir = this.documentDir;
     const isLocalImg = !imgSrc.startsWith('http://') && !imgSrc.startsWith('https://') && !imgSrc.startsWith('data:');
 
-    wrapper.addEventListener('contextmenu', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
+    const openMenu = (clientX: number, clientY: number) => {
+      if (!wrapper.isConnected) return;
       document.querySelectorAll('.cm-image-context-menu').forEach(el => el.remove());
       const pos = view.posAtDOM(wrapper);
       const line = view.state.doc.lineAt(pos);
-      new ImageContextMenu(view, imgSrc, imgAlt, line.from, line.to, e.clientX, e.clientY, isLocalImg, documentDir);
+      new ImageContextMenu(view, imgSrc, imgAlt, line.from, line.to, clientX, clientY, isLocalImg, documentDir);
+    };
+    // iOS raises no `contextmenu` for a long-press; Android does, and
+    // `longPress` claims (prevents) it so the menu opens once.
+    longPress(wrapper, { onLongPress: (e) => openMenu(e.clientX, e.clientY) });
+    wrapper.addEventListener('contextmenu', (e) => {
+      if (e.defaultPrevented) return;
+      e.preventDefault();
+      e.stopPropagation();
+      openMenu(e.clientX, e.clientY);
     });
 
     return wrapper;
@@ -346,9 +356,10 @@ class ImageContextMenu {
       const el = document.createElement('div');
       el.className = 'cm-image-context-menu-item' + (item.danger ? ' cm-image-context-menu-item-danger' : '');
       el.textContent = item.label;
-      // pointerdown covers mouse, pen and touch (Android opens this menu on
-      // long-press); cancelling it keeps the editor focus and selection.
-      el.addEventListener('pointerdown', (e) => {
+      // Cancelling the press keeps the editor focus and selection. Act on
+      // `click`: WebKit grants clipboard access to a finished tap only.
+      el.addEventListener('mousedown', (e) => e.preventDefault());
+      el.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
         item.action();
@@ -363,18 +374,11 @@ class ImageContextMenu {
     this.dom.style.top = `${clientY / scale}px`;
     document.body.appendChild(this.dom);
 
-    requestAnimationFrame(() => {
-      if (!this.dom) return;
-      const rect = this.dom.getBoundingClientRect();
-      if (rect.bottom > window.innerHeight) {
-        this.dom.style.top = `${(clientY - rect.height) / scale}px`;
-      }
-      if (rect.right > window.innerWidth) {
-        this.dom.style.left = `${(clientX - rect.width) / scale}px`;
-      }
-    });
+    clampPopup(this.dom);
 
-    const onClickOutside = (e: MouseEvent) => {
+    // A new press, not `mousedown`: lifting the finger of the long-press that
+    // opened the menu may still synthesize mouse events on the image.
+    const onPressOutside = (e: PointerEvent) => {
       if (this.dom && !this.dom.contains(e.target as Node)) {
         this.destroy();
       }
@@ -383,11 +387,12 @@ class ImageContextMenu {
       if (e.key === 'Escape') this.destroy();
     };
     setTimeout(() => {
-      document.addEventListener('mousedown', onClickOutside);
+      if (!this.dom) return;
+      document.addEventListener('pointerdown', onPressOutside, true);
       document.addEventListener('keydown', onEscape);
     }, 0);
     this.cleanup = () => {
-      document.removeEventListener('mousedown', onClickOutside);
+      document.removeEventListener('pointerdown', onPressOutside, true);
       document.removeEventListener('keydown', onEscape);
     };
   }
@@ -724,6 +729,7 @@ function addLineDecos(state: EditorState, deco: Decoration, from: number, to: nu
 function buildDecorations(view: EditorView): DecorationSet {
   const { state } = view;
   const decos: Range<Decoration>[] = [];
+  const blockquoteLines = new Set<number>();
   const activeLines = activeLineRanges(state);
 
   for (const { from, to } of view.visibleRanges) {
@@ -870,41 +876,41 @@ function buildDecorations(view: EditorView): DecorationSet {
 
         // --- Blockquote ---
         if (node.name === 'Blockquote') {
-          const bqNode = node.node;
-
-          // Line decorations only for the visible part of a long quote
-          addLineDecos(state, Decoration.line({ class: 'cm-novelist-blockquote-line' }),
-            Math.max(node.from, from), Math.min(node.to, to), decos);
-
-          // Find and hide QuoteMark children (including nested)
-          // Use a recursive tree cursor walk to find all QuoteMarks
-          const cursor = bqNode.cursor();
-          const hideQuoteMark = (c: typeof cursor) => {
-            if (c.from < c.to) {
-              decos.push(Decoration.mark({ class: markerClass }).range(c.from, c.to));
-              // Hide trailing space after > (single sliceString, max 1 char)
-              const after = c.to;
-              if (after < node.to && state.doc.sliceString(after, after + 1) === ' ') {
-                decos.push(Decoration.mark({ class: markerClass }).range(after, after + 1));
-              }
+          // Line decorations only for the visible part of a long quote,
+          // deduplicated across nested blockquotes.
+          const visFrom = Math.max(node.from, from);
+          const visTo = Math.min(node.to, to);
+          for (let pos = visFrom; pos <= visTo;) {
+            const line = state.doc.lineAt(pos);
+            if (!blockquoteLines.has(line.number)) {
+              blockquoteLines.add(line.number);
+              decos.push(Decoration.line({ class: 'cm-novelist-blockquote-line' }).range(line.from));
             }
-          };
-          if (cursor.firstChild()) {
-            do {
-              if (cursor.name === 'QuoteMark') hideQuoteMark(cursor);
-              // One level of nesting for nested blockquotes
-              if (cursor.firstChild()) {
-                do {
-                  if (cursor.name === 'QuoteMark') hideQuoteMark(cursor);
-                } while (cursor.nextSibling());
-                cursor.parent();
-              }
-            } while (cursor.nextSibling());
+            pos = line.to + 1;
           }
 
-          // Don't return false — let the tree walker descend to handle
-          // inline formatting inside blockquotes
+          // Descend into children so QuoteMark at any nesting depth, lists,
+          // headings, and inline formatting inside blockquotes are handled.
           return;
+        }
+
+        if (node.name === 'QuoteMark') {
+          if (node.from < node.to) {
+            if (cursorInside) {
+              decos.push(
+                Decoration.mark({ class: 'cm-novelist-marker-visible' }).range(node.from, node.to),
+              );
+            } else {
+              const line = state.doc.lineAt(node.from);
+              const isNested = state.doc.sliceString(line.from, node.from).includes('>');
+              decos.push(
+                Decoration.mark({
+                  class: isNested ? 'cm-novelist-quote-nested' : 'cm-novelist-hidden',
+                }).range(node.from, node.to),
+              );
+            }
+          }
+          return false;
         }
 
         // --- FencedCode ---
