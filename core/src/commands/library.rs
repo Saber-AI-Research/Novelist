@@ -1282,7 +1282,7 @@ mod tests {
         let layout = layout(&tmp, "A");
         let project = layout.library_root().join("长夜");
         write(&project, "卷一/第一章.md", "正文".as_bytes());
-        let chapter = project.join("卷一/第一章.md");
+        let chapter = project.join("卷一").join("第一章.md");
         // The system reports the resolved spelling (`/private/var/…`).
         let reported = std::fs::canonicalize(&chapter).unwrap();
 
