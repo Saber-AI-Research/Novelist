@@ -30,7 +30,7 @@ export type AppEventContext = {
   onOpenProjectInThisWindow: (dirPath: string) => Promise<void> | void;
 };
 
-const TEXT_EXTENSIONS = ['.md', '.markdown', '.txt', '.canvas', '.kanban', '.json', '.jsonl', '.csv', '.novtrans'];
+const TEXT_EXTENSIONS = ['.md', '.markdown', '.txt', '.canvas', '.kanban', '.json', '.jsonl', '.csv', '.novtrans', '.litstudy'];
 const EXTERNAL_CHANGE_DEBOUNCE_MS = 1_050;
 
 type ExternalChangePayload =
@@ -576,6 +576,7 @@ export function wireAppEvents(ctx: AppEventContext): () => void {
     window.clearInterval(externalPollInterval);
     document.removeEventListener('visibilitychange', handleForeground);
     window.removeEventListener('novelist-composition-end', drainImeDeferredChanges);
+    window.removeEventListener('novelist-sync-completed', handleSyncCompleted);
     pendingExternalChanges.clear();
     imeDeferredChanges.clear();
     externalChangeGenerations.clear();

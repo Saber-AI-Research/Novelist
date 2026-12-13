@@ -18,6 +18,7 @@ export function extractHeadings(state: EditorState): HeadingItem[] {
 
   tree.iterate({
     enter(node) {
+      if (node.name === 'Blockquote') return false;
       const match = node.name.match(/^ATXHeading(\d)$/);
       if (match) {
         const level = parseInt(match[1]);

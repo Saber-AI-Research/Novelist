@@ -3,6 +3,7 @@
   import { Transformer } from 'markmap-lib';
   import { Markmap } from 'markmap-view';
   import { t } from '$lib/i18n';
+  import { isPrimaryModifier } from '$lib/stores/shortcuts.svelte';
   import { applyFoldLevel, type MindmapNode } from '$lib/utils/mindmap';
   import { IconMap, IconClose } from './icons';
 
@@ -104,10 +105,11 @@
 
   function onKey(e: KeyboardEvent) {
     if (e.key === 'Escape') { onClose(); return; }
-    if ((e.metaKey || e.ctrlKey) && e.key === '0') { e.preventDefault(); fit(); return; }
-    if ((e.metaKey || e.ctrlKey) && e.key === '1') { e.preventDefault(); setLevel(1); return; }
-    if ((e.metaKey || e.ctrlKey) && e.key === '2') { e.preventDefault(); setLevel(2); return; }
-    if ((e.metaKey || e.ctrlKey) && e.key === '3') { e.preventDefault(); setLevel(3); return; }
+    const mod = isPrimaryModifier(e) && !e.altKey && !e.shiftKey;
+    if (mod && e.key === '0') { e.preventDefault(); fit(); return; }
+    if (mod && e.key === '1') { e.preventDefault(); setLevel(1); return; }
+    if (mod && e.key === '2') { e.preventDefault(); setLevel(2); return; }
+    if (mod && e.key === '3') { e.preventDefault(); setLevel(3); return; }
   }
 
   const levels: Array<{ n: number | null; label: string; title: string }> = $derived([

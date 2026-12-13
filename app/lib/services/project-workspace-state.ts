@@ -3,11 +3,20 @@ import { platform } from '$lib/stores/platform.svelte';
 
 const STORAGE_PREFIX = 'novelist:project-workspace:v1:';
 const MAX_EXPANDED_PATHS = 512;
+const MAX_FILE_POSITIONS = 200;
+
+export interface PersistedFilePosition {
+  anchor: number;
+  head: number;
+  topPos: number;
+  scrollTop: number;
+}
 
 export interface ProjectWorkspaceState {
   version: 1;
   expandedPaths: string[];
   lastOpenPath: string | null;
+  filePositions?: Record<string, PersistedFilePosition>;
 }
 
 function emptyState(): ProjectWorkspaceState {
@@ -62,6 +71,30 @@ export function resolveProjectWorkspacePath(projectDir: string, relativePath: st
     : null;
 }
 
+function clampNonNegInt(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.max(0, Math.floor(value))
+    : 0;
+}
+
+function sanitizeFilePositions(raw: unknown): Record<string, PersistedFilePosition> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const deduped = new Map<string, PersistedFilePosition>();
+  for (const [rawKey, rawVal] of Object.entries(raw)) {
+    const key = normalizeRelativePath(rawKey);
+    if (!key || !rawVal || typeof rawVal !== 'object' || Array.isArray(rawVal)) continue;
+    const rec = rawVal as Record<string, unknown>;
+    deduped.delete(key);
+    deduped.set(key, {
+      anchor: clampNonNegInt(rec.anchor),
+      head: clampNonNegInt(rec.head),
+      topPos: clampNonNegInt(rec.topPos),
+      scrollTop: clampNonNegInt(rec.scrollTop),
+    });
+  }
+  return Object.fromEntries([...deduped.entries()].slice(-MAX_FILE_POSITIONS));
+}
+
 export function loadProjectWorkspaceState(projectDir: string): ProjectWorkspaceState {
   try {
     const raw = localStorage.getItem(storageKey(projectDir));
@@ -76,10 +109,12 @@ export function loadProjectWorkspaceState(projectDir: string): ProjectWorkspaceS
     const lastOpenPath = typeof parsed.lastOpenPath === 'string'
       ? normalizeRelativePath(parsed.lastOpenPath)
       : null;
+    const filePositions = sanitizeFilePositions(parsed.filePositions);
     return {
       version: 1,
       expandedPaths: [...new Set(expandedPaths)].slice(0, MAX_EXPANDED_PATHS),
       lastOpenPath,
+      ...(Object.keys(filePositions).length > 0 ? { filePositions } : {}),
     };
   } catch {
     return emptyState();
@@ -90,6 +125,7 @@ export function saveProjectWorkspaceState(
   projectDir: string,
   state: ProjectWorkspaceState,
 ): ProjectWorkspaceState {
+  const filePositions = sanitizeFilePositions(state.filePositions);
   const normalized: ProjectWorkspaceState = {
     version: 1,
     expandedPaths: [...new Set(
@@ -98,6 +134,7 @@ export function saveProjectWorkspaceState(
         .filter((path): path is string => path !== null),
     )].slice(0, MAX_EXPANDED_PATHS),
     lastOpenPath: state.lastOpenPath ? normalizeRelativePath(state.lastOpenPath) : null,
+    ...(Object.keys(filePositions).length > 0 ? { filePositions } : {}),
   };
   try {
     localStorage.setItem(storageKey(projectDir), JSON.stringify(normalized));
@@ -121,10 +158,17 @@ export function retargetProjectWorkspaceState(
     : path.startsWith(`${oldRelative}/`)
       ? `${newRelative}${path.slice(oldRelative.length)}`
       : path;
+  const retargetedPositions: Record<string, PersistedFilePosition> = {};
+  if (state.filePositions) {
+    for (const [key, pos] of Object.entries(state.filePositions)) {
+      retargetedPositions[retarget(key)] = pos;
+    }
+  }
   return saveProjectWorkspaceState(projectDir, {
     version: 1,
     expandedPaths: state.expandedPaths.map(retarget),
     lastOpenPath: state.lastOpenPath ? retarget(state.lastOpenPath) : null,
+    ...(Object.keys(retargetedPositions).length > 0 ? { filePositions: retargetedPositions } : {}),
   });
 }
 
@@ -137,11 +181,18 @@ export function removeProjectWorkspacePath(
   if (!removedRelative) return state;
   const contains = (path: string): boolean => path === removedRelative
     || path.startsWith(`${removedRelative}/`);
+  const remainingPositions: Record<string, PersistedFilePosition> = {};
+  if (state.filePositions) {
+    for (const [key, pos] of Object.entries(state.filePositions)) {
+      if (!contains(key)) remainingPositions[key] = pos;
+    }
+  }
   return saveProjectWorkspaceState(projectDir, {
     version: 1,
     expandedPaths: state.expandedPaths.filter(path => !contains(path)),
     lastOpenPath: state.lastOpenPath && contains(state.lastOpenPath)
       ? null
       : state.lastOpenPath,
+    ...(Object.keys(remainingPositions).length > 0 ? { filePositions: remainingPositions } : {}),
   });
 }

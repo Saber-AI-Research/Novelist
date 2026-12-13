@@ -13,6 +13,7 @@
  */
 
 import type { SuggestionStatus } from '$lib/components/ai-shared/edit-suggestions';
+import type { TurnAttachmentRecord } from './prompt-assembly';
 
 export type DisplayMessage = {
   role: 'user' | 'assistant' | 'system';
@@ -26,6 +27,10 @@ export type DisplayMessage = {
   reasoningMs?: number;
   /** Accept/reject state of parsed ```novelist-edit suggestions, by id. */
   suggestionStatus?: Record<string, SuggestionStatus>;
+  /** Human-readable transport/API error rendered in its own alert card (never sent to LLM). */
+  error?: string;
+  /** Context attachments sent with this user turn, used for display & retry/edit. */
+  attachments?: TurnAttachmentRecord[];
 };
 
 export type TalkSession = {
@@ -318,6 +323,23 @@ class AiTalkSessionStore {
     persist(this.sessions);
   }
 
+  /** Restore a recently deleted session (used by the undo toast). */
+  restoreSession(session: TalkSession) {
+    if (this.sessions.some((s) => s.id === session.id)) return;
+    // Drop an auto-created blank placeholder if it was the only tab left.
+    const rest =
+      this.sessions.length === 1
+      && this.sessions[0].messages.length === 0
+      && this.sessions[0].title === 'New chat'
+        ? []
+        : this.sessions;
+    this.sessions = [session, ...rest].slice(0, MAX_SESSIONS);
+    this.activeId = session.id;
+    this.#rememberActive();
+    persist(this.sessions);
+    persistActive(this.activeId);
+  }
+
   delete(id: string) {
     const existed = this.sessions.some((s) => s.id === id);
     if (!existed) return;
@@ -331,7 +353,7 @@ class AiTalkSessionStore {
   }
 
   /** Replace messages in a session. Auto-derives title if still default. */
-  updateMessages(id: string, messages: DisplayMessage[]) {
+  updateMessages(id: string, messages: DisplayMessage[], opts?: { persist?: boolean }) {
     this.sessions = this.sessions.map((s) => {
       if (s.id !== id) return s;
       const title = s.title === 'New chat' || s.title === 'Untitled'
@@ -339,6 +361,11 @@ class AiTalkSessionStore {
         : s.title;
       return { ...s, messages, title, updatedAt: Date.now() };
     });
+    if (opts?.persist !== false) persist(this.sessions);
+  }
+
+  /** Flush current sessions to localStorage (used after throttled streaming updates). */
+  flushPersist() {
     persist(this.sessions);
   }
 

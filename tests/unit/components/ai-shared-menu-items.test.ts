@@ -69,4 +69,25 @@ describe('ai-shared menu-items — mentions', () => {
     );
     expect(filterMentionItems('chapter', candidates)).toHaveLength(MENTION_MENU_LIMIT);
   });
+
+  it('filters project files when @file: prefix is present', () => {
+    const candidates = [
+      fileCandidate('book/ch1.md', 'ch1.md'),
+      fileCandidate('book/ch2.md', 'ch2.md'),
+      {
+        id: 'folder:/book',
+        kind: 'folder-summary' as const,
+        label: 'book/',
+        path: '/book',
+        source: 'project' as const,
+        mode: 'outline' as const,
+        content: '',
+        estimatedChars: 0,
+        truncated: false,
+      },
+    ];
+    expect(filterMentionItems('file:', candidates).map((m) => m.label)).toEqual(['ch1.md', 'ch2.md']);
+    expect(filterMentionItems('file:ch2', candidates).map((m) => m.label)).toEqual(['ch2.md']);
+    expect(filterMentionItems('folder:', candidates).map((m) => m.label)).toEqual(['book/']);
+  });
 });

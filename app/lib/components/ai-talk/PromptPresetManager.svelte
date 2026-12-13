@@ -27,6 +27,7 @@
 
   let editor = $state<EditorState | null>(null);
   let validationError = $state<string | null>(null);
+  let pendingRemoveId = $state<string | null>(null);
 
   function openNew() {
     editor = { ...BLANK };
@@ -82,11 +83,13 @@
   }
 
   function remove(p: PromptPreset) {
-    const msg = p.builtin
-      ? t('settings.aiTalk.presets.confirmHide', { name: p.name })
-      : t('settings.aiTalk.presets.confirmDelete', { name: p.name });
-    if (!confirm(msg)) return;
+    pendingRemoveId = p.id;
+  }
+
+  function confirmRemove(p: PromptPreset) {
     promptPresets.delete(p.id);
+    if (editor?.id === p.id) cancelEdit();
+    pendingRemoveId = null;
   }
 
   let hiddenBuiltins = $derived(
@@ -135,17 +138,31 @@
             <div class="preview">{p.systemPrompt.slice(0, 140)}{p.systemPrompt.length > 140 ? '…' : ''}</div>
           </div>
           <div class="actions">
-            {#if !p.builtin}
-              <button type="button" class="novelist-btn novelist-btn-ghost novelist-btn-sm" onclick={() => openEdit(p)}>{t('settings.aiTalk.presets.edit')}</button>
+            {#if pendingRemoveId === p.id}
+              <button
+                type="button"
+                class="novelist-btn danger novelist-btn-sm"
+                data-testid="prompt-preset-delete-confirm-{p.id}"
+                onclick={() => confirmRemove(p)}
+              >{p.builtin ? t('settings.aiTalk.presets.hide') : t('settings.aiTalk.presets.delete')}</button>
+              <button
+                type="button"
+                class="novelist-btn novelist-btn-ghost novelist-btn-sm"
+                onclick={() => (pendingRemoveId = null)}
+              >{t('settings.aiTalk.presets.cancel')}</button>
             {:else}
-              <button type="button" class="novelist-btn novelist-btn-ghost novelist-btn-sm" title={t('settings.aiTalk.presets.viewTooltip')} onclick={() => openEdit(p)}>{t('settings.aiTalk.presets.view')}</button>
+              {#if !p.builtin}
+                <button type="button" class="novelist-btn novelist-btn-ghost novelist-btn-sm" onclick={() => openEdit(p)}>{t('settings.aiTalk.presets.edit')}</button>
+              {:else}
+                <button type="button" class="novelist-btn novelist-btn-ghost novelist-btn-sm" title={t('settings.aiTalk.presets.viewTooltip')} onclick={() => openEdit(p)}>{t('settings.aiTalk.presets.view')}</button>
+              {/if}
+              <button
+                type="button"
+                class="novelist-btn novelist-btn-ghost novelist-btn-sm"
+                data-testid="prompt-preset-delete-{p.id}"
+                onclick={() => remove(p)}
+              >{p.builtin ? t('settings.aiTalk.presets.hide') : t('settings.aiTalk.presets.delete')}</button>
             {/if}
-            <button
-              type="button"
-              class="novelist-btn novelist-btn-ghost novelist-btn-sm"
-              data-testid="prompt-preset-delete-{p.id}"
-              onclick={() => remove(p)}
-            >{p.builtin ? t('settings.aiTalk.presets.hide') : t('settings.aiTalk.presets.delete')}</button>
           </div>
         </li>
       {/each}
@@ -369,6 +386,7 @@
     font-size: 11px;
     color: #dc2626;
   }
+  .danger { color: var(--novelist-error, #c43c3c); }
   .editor-actions {
     margin-top: 8px;
     display: flex;

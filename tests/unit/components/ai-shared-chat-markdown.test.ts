@@ -43,4 +43,12 @@ describe('[contract] ai-shared chat markdown renderer', () => {
   it('escapes all five HTML-significant characters', () => {
     expect(escapeHtml(`&<>"'`)).toBe('&amp;&lt;&gt;&quot;&#39;');
   });
+
+  it('renders GFM pipe tables and escapes HTML inside cells', () => {
+    const out = renderChatMarkdown('| 角色 | 状态 |\n| --- | --- |\n| 林晚 | <b>安全</b> |');
+    expect(out).toBe(
+      '<table><thead><tr><th>角色</th><th>状态</th></tr></thead>'
+      + '<tbody><tr><td>林晚</td><td>&lt;b&gt;安全&lt;/b&gt;</td></tr></tbody></table>',
+    );
+  });
 });

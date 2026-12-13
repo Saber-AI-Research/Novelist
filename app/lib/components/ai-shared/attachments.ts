@@ -77,7 +77,9 @@ export function dedupeAttachments(items: readonly AiContextAttachment[]): AiCont
   const seen = new Set<string>();
   const out: AiContextAttachment[] = [];
   for (const item of items) {
-    const key = `${item.kind}:${item.path ?? item.id}`;
+    const key = item.kind === 'selection'
+      ? `selection:${item.id}`
+      : `${item.kind}:${item.path ?? item.id}`;
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(item);

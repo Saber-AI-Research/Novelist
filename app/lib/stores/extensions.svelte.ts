@@ -128,6 +128,11 @@ class ExtensionStore {
     this.activePanelId = pluginId;
   }
 
+  /** Clear the active extension panel without altering built-in right panels. */
+  closePanel() {
+    this.activePanelId = null;
+  }
+
   recordPluginEnabledChange(pluginId: string, enabled: boolean) {
     const runtimeEnabled = [...this.panels, ...this.fileHandlers]
       .some((extension) => extension.pluginId === pluginId);

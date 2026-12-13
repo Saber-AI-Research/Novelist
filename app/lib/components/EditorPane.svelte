@@ -99,7 +99,7 @@
   style={isActive && tabsStore.panes.length > 1 ? 'box-shadow: inset 0 2px 0 0 var(--novelist-accent);' : ''}
   onclick={() => tabsStore.setActivePane(paneId)}
 >
-  <TabBar {paneId} />
+  <TabBar {paneId} paneIndex={index} />
 
   <div class="flex-1 min-h-0 overflow-hidden relative">
     {#if activeTab}

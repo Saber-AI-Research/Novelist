@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { AiContextItem } from './context';
+  import { t } from '$lib/i18n';
   import { IconClose, IconDocument } from '../icons';
 
   type Props = {
@@ -25,18 +26,18 @@
           >
             <IconDocument size={12} />
             <span>{item.label}</span>
-            {#if item.truncated}<em>truncated</em>{/if}
+            {#if item.truncated}<em>{t('aiTalk.truncated')}</em>{/if}
           </button>
           <button
             type="button"
             class="chip-close"
-            aria-label="Remove context"
+            aria-label={t('aiTalk.removeContext')}
             onclick={() => onRemove(item.id)}
           ><IconClose size={11} /></button>
         </div>
       {/each}
     </div>
-    <button type="button" class="clear" onclick={onClear}>Clear context</button>
+    <button type="button" class="clear" onclick={onClear}>{t('aiTalk.clearContext')}</button>
     {#if expandedId}
       {@const item = items.find((x) => x.id === expandedId)}
       {#if item}

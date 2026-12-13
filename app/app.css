@@ -19,28 +19,36 @@
 }
 
 :root {
-  --novelist-bg: #fcfcfa;
-  --novelist-bg-secondary: #f4f3ef;
-  --novelist-bg-tertiary: #eae8e3;
-  --novelist-text: #2c2c2c;
-  --novelist-text-secondary: #626861;
-  --novelist-text-tertiary: #646a63;
+  --novelist-bg: #faf8f4;
+  --novelist-sheet-bg: #faf8f4;
+  --novelist-desk-bg: #f2efe8;
+  --novelist-bg-secondary: #ebe7dd;
+  --novelist-bg-tertiary: #e1dcd0;
+  --novelist-text: #1f1d1a;
+  --novelist-text-secondary: #5a554c;
+  --novelist-text-tertiary: #6c665c;
   --novelist-error: #9f303a;
   --novelist-success: #365c40;
   --novelist-on-accent: #fff;
-  --novelist-accent: #466b86;
+  --novelist-accent: #9e553e;
   --novelist-accent-soft: color-mix(in srgb, var(--novelist-accent) 10%, transparent);
-  --novelist-border: #e8e6e1;
-  --novelist-border-subtle: #f0eeea;
+  --novelist-border: #dcd7cb;
+  --novelist-border-subtle: #e5e0d5;
+  --novelist-sheet-border: color-mix(in srgb, var(--novelist-border) 85%, transparent);
+  --novelist-sheet-shadow: 0 1px 3px rgba(26, 25, 23, 0.04), 0 12px 32px -14px rgba(26, 25, 23, 0.08);
   --novelist-editor-bg: var(--novelist-bg);
+  --novelist-editor-chrome-bg: var(--novelist-desk-bg);
   --novelist-editor-font: "LXGW WenKai Screen", "LXGW WenKai", "Noto Serif SC", Georgia, serif;
   --novelist-editor-font-size: 16px;
-  --novelist-editor-line-height: 1.85;
-  --novelist-editor-max-width: 740px;
-  --novelist-heading-color: #1a1a1a;
-  --novelist-link-color: #466b86;
-  --novelist-code-bg: #f0eeea;
-  --novelist-blockquote-border: #d0cec8;
+  --novelist-editor-line-height: 1.8;
+  --novelist-editor-max-width: 720px;
+  --novelist-editor-text-align: left;
+  --novelist-editor-text-indent: 0px;
+  --novelist-heading-color: #171513;
+  --novelist-bold-color: var(--novelist-heading-color);
+  --novelist-link-color: #8f4933;
+  --novelist-code-bg: #efece4;
+  --novelist-blockquote-border: #cfc9bc;
   --novelist-sidebar-bg: var(--novelist-bg-secondary);
   --novelist-sidebar-text: var(--novelist-text);
   --novelist-sidebar-hover: color-mix(in srgb, var(--novelist-accent) 8%, var(--novelist-bg-secondary));
@@ -61,6 +69,11 @@
   --novelist-context-menu-viewport-inset: 16px;
   --novelist-context-menu-item-height: 28px;
   --novelist-context-submenu-width: 208px;
+}
+
+html[data-page-mode='flat'],
+html[data-layout='phone'] {
+  --novelist-editor-chrome-bg: var(--novelist-editor-bg);
 }
 
 html[data-os='android'] {
@@ -387,6 +400,56 @@ html[data-mobile='true'][data-layout='phone'] .cm-editor .cm-gutters {
   height: 24px;
   padding: 0;
   font-size: 14px;
+}
+
+/* --- Ishmael-inspired Writing Surface: elevated sheet + prose alignment --- */
+html[data-page-mode='page']:not([data-layout='phone']) .manuscript-editor-host .cm-editor {
+  background-color: var(--novelist-desk-bg);
+}
+html[data-page-mode='page']:not([data-layout='phone']) .manuscript-editor-host .cm-editor .cm-scroller {
+  padding: clamp(12px, 2vw, 22px) clamp(12px, 2.5vw, 28px) 52px;
+  box-sizing: border-box;
+}
+html[data-page-mode='page']:not([data-layout='phone']) .manuscript-editor-host .cm-editor .cm-content {
+  background-color: var(--novelist-sheet-bg);
+  border: 1px solid var(--novelist-sheet-border);
+  border-radius: 2px;
+  box-shadow: var(--novelist-sheet-shadow);
+  box-sizing: border-box;
+  max-width: min(100%, calc(var(--novelist-editor-max-width) + 6.5rem));
+  min-height: calc(100% - 8px);
+  padding: 3.25rem clamp(1.5rem, 4.5vw, 3.25rem) 5rem;
+}
+
+/* Keep Zen Mode fullscreen overlay unaffected by page-sheet frame */
+.zen-overlay .manuscript-editor-host .cm-editor,
+.zen-overlay .cm-editor {
+  background-color: transparent !important;
+}
+.zen-overlay .manuscript-editor-host .cm-editor .cm-scroller,
+.zen-overlay .cm-editor .cm-scroller {
+  padding: 0 !important;
+}
+.zen-overlay .manuscript-editor-host .cm-editor .cm-content,
+.zen-overlay .cm-editor .cm-content {
+  background-color: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  max-width: var(--novelist-editor-max-width) !important;
+}
+
+/* Prose alignment & first-line indentation (never shifts .cm-line box left coordinate) */
+.manuscript-editor-host .cm-content .cm-line:not(.cm-novelist-codeblock-line):not(.cm-novelist-frontmatter) {
+  text-align: var(--novelist-editor-text-align, left);
+}
+html[data-paragraph-style='indented'] .manuscript-editor-host .cm-content .cm-line:not(.cm-novelist-blockquote-line):not(.cm-novelist-codeblock-line):not(.cm-novelist-frontmatter):not(.cm-novelist-hr-widget):not(.cm-novelist-math-block-line):not(:has(.cm-novelist-h1, .cm-novelist-h2, .cm-novelist-h3, .cm-novelist-h4, .cm-novelist-h5, .cm-novelist-h6, .cm-novelist-checkbox-widget, .cm-novelist-table-widget, .cm-novelist-image-widget, .cm-novelist-mermaid-widget, .cm-novelist-math-display)) {
+  text-indent: var(--novelist-editor-text-indent, 2em);
+}
+.manuscript-editor-host .cm-novelist-table-widget,
+.manuscript-editor-host .cm-novelist-image-widget,
+.manuscript-editor-host .cm-novelist-mermaid-widget,
+.manuscript-editor-host .cm-novelist-checkbox-widget {
+  text-indent: 0;
 }
 
 /* A shared, visible focus treatment across the app shell and native panels. */

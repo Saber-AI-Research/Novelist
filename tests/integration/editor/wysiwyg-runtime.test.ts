@@ -362,5 +362,58 @@ describe('[regression] WYSIWYG source visibility and IME lifecycle', () => {
     expect(Array.from(view.dom.querySelectorAll('table.cm-novelist-rendered-table td'), cell => cell.textContent))
       .toEqual(['中', 'en']);
   });
+
+  it('reveals QuoteMark only on active lines inside a multi-line blockquote', () => {
+    const doc = '> 第一行\n> 第二行\n\nelsewhere';
+    view = makeView(doc);
+    view.dispatch({ selection: { anchor: doc.indexOf('第一行') + 1 } });
+
+    const lines = view.contentDOM.querySelectorAll('.cm-line');
+    expect(lines[0].querySelectorAll('.cm-novelist-marker-visible')).toHaveLength(1);
+    expect(lines[0].querySelectorAll('.cm-novelist-hidden')).toHaveLength(0);
+    expect(lines[1].querySelectorAll('.cm-novelist-marker-visible')).toHaveLength(0);
+    expect(lines[1].querySelectorAll('.cm-novelist-hidden')).toHaveLength(1);
+  });
+
+  it('deduplicates blockquote lines and styles nested QuoteMarks across 3 levels and inner lists', () => {
+    const doc = '> 外层\n> > 二层\n> > > 三层\n> - 一级\n>   - 二级\n\noutside';
+    view = makeView(doc);
+    view.dispatch({ selection: { anchor: doc.length } });
+
+    const lines = Array.from(view.contentDOM.querySelectorAll('.cm-line'));
+    for (let i = 0; i < 5; i += 1) {
+      expect(lines[i].classList.contains('cm-novelist-blockquote-line')).toBe(true);
+    }
+    expect(lines[5].classList.contains('cm-novelist-blockquote-line')).toBe(false);
+    expect(lines[6].classList.contains('cm-novelist-blockquote-line')).toBe(false);
+
+    // Line 3 (`> > > 三层`): outer QuoteMark hidden, inner two QuoteMarks styled as nested bars
+    expect(lines[2].querySelectorAll('.cm-novelist-hidden')).toHaveLength(1);
+    expect(lines[2].querySelectorAll('.cm-novelist-quote-nested')).toHaveLength(2);
+    // Line 5 (`>   - 二级` inside nested list): QuoteMark still hidden cleanly
+    expect(lines[4].querySelectorAll('.cm-novelist-hidden')).toHaveLength(1);
+  });
+
+  it('keeps CJK IME composition immediately after > in its original editable text node', () => {
+    vi.useFakeTimers();
+    view = makeView('> \n\nbody', [imeGuardPlugin]);
+    view.dispatch({ selection: { anchor: 2 } });
+    const textNode = view.domAtPos(2).node;
+    expect(textNode.nodeType).toBe(Node.TEXT_NODE);
+    expect(textNode.textContent).toBe(' ');
+
+    view.contentDOM.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+    view.dispatch({ changes: { from: 2, insert: 'z' }, selection: { anchor: 3 }, userEvent: 'input.type.compose' });
+    expect(view.domAtPos(3).node).toBe(textNode);
+    view.dispatch({ changes: { from: 2, to: 3, insert: '中' }, selection: { anchor: 3 }, userEvent: 'input.type.compose' });
+    expect(view.domAtPos(3).node).toBe(textNode);
+    expect(textNode.textContent).toBe(' 中');
+    expect(view.state.doc.toString()).toBe('> 中\n\nbody');
+
+    view.contentDOM.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '中' }));
+    vi.advanceTimersByTime(20);
+    expect(isImeComposing(view)).toBe(false);
+    expect(view.contentDOM.querySelector('.cm-line')!.textContent).toBe('> 中');
+  });
 });
 

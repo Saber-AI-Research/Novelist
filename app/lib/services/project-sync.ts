@@ -40,7 +40,41 @@ export async function resolveProjectSyncConflict(dir: string, path: string, reso
     if (projectStore.dirPath !== dir) throw new Error(t('sync.action.incomplete'));
     const result = await commands.resolveSyncConflict(dir, path, resolution);
     if (result.status === 'error') throw new Error(result.error);
-    if (projectStore.dirPath === dir) projectSync.lastStatus = null;
+    if (
+      resolution === 'keep_remote'
+      && typeof commands.readFile === 'function'
+      && typeof tabsStore.findAllByPath === 'function'
+      && typeof tabsStore.reloadContent === 'function'
+    ) {
+      const fullPath = `${dir.replace(/[/\\]+$/, '')}/${path}`;
+      const openTabs = tabsStore.findAllByPath(fullPath);
+      if (openTabs.length > 0) {
+        const disk = await commands.readFile(fullPath);
+        if (disk.status === 'ok') {
+          for (const tab of openTabs) tabsStore.reloadContent(tab.id, disk.data);
+        }
+      }
+    }
+    if (projectStore.dirPath === dir) {
+      const prev = projectSync.projectDir === dir ? projectSync.lastStatus : null;
+      if (prev) {
+        const prefix = `Sync ${path}:`;
+        const conflicts = prev.conflicts.filter(item => item !== path);
+        const errors = prev.errors.filter(error => !error.startsWith(prefix));
+        projectSync.lastStatus = (conflicts.length || errors.length || prev.adoptable_project_id)
+          ? { ...prev, conflicts, errors }
+          : null;
+      } else {
+        projectSync.lastStatus = null;
+      }
+      if (!projectSync.lastStatus) {
+        if (projectSync.backgroundErrorFor === dir) {
+          projectSync.backgroundErrorFor = null;
+          projectSync.backgroundError = '';
+        }
+        if (projectSync.outcome === 'error') projectSync.outcome = 'idle';
+      }
+    }
     // Reconcile a downloaded winner even if the subsequent re-sync fails.
     window.dispatchEvent(new CustomEvent('novelist-sync-completed'));
     return result.data;

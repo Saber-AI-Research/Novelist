@@ -311,6 +311,7 @@ export function buildTauriMockScript(config: TauriMockConfig): string {
       // (replace-within-interval, then cap pruning), so E2E can assert on the
       // policy without a real filesystem.
       let snapshotList = [];
+      let draftNotes = {};
       let snapshotMaxCount = 100;
       let snapshotMinIntervalMinutes = 60;
       let snapshotCounter = 0;
@@ -1264,9 +1265,24 @@ export function buildTauriMockScript(config: TauriMockConfig): string {
               preservedChapterCount: 0,
             };
           }
-          case 'read_draft_note': return null;
-          case 'write_draft_note': case 'delete_draft_note': return null;
-          case 'has_draft_note': return false;
+          case 'read_draft_note': {
+            const key = String(args.projectDir ?? '') + '::' + String(args.filePath ?? '');
+            return Object.prototype.hasOwnProperty.call(draftNotes, key) ? draftNotes[key] : null;
+          }
+          case 'write_draft_note': {
+            const key = String(args.projectDir ?? '') + '::' + String(args.filePath ?? '');
+            draftNotes[key] = String(args.content ?? '');
+            return null;
+          }
+          case 'delete_draft_note': {
+            const key = String(args.projectDir ?? '') + '::' + String(args.filePath ?? '');
+            delete draftNotes[key];
+            return null;
+          }
+          case 'has_draft_note': {
+            const key = String(args.projectDir ?? '') + '::' + String(args.filePath ?? '');
+            return Object.prototype.hasOwnProperty.call(draftNotes, key);
+          }
           case 'search_in_project': return [];
           case 'list_snapshots': return snapshotList.map(s => ({ ...s }));
           case 'create_snapshot': return mockCreateSnapshot(args.name);
@@ -1862,6 +1878,7 @@ export function buildTauriMockScript(config: TauriMockConfig): string {
         },
          reset() {
            Object.keys(writtenFiles).forEach(k => delete writtenFiles[k]);
+           Object.keys(draftNotes).forEach(k => delete draftNotes[k]);
            createdFiles.length = 0;
            deletedFiles.length = 0;
            invokeCalls.length = 0;

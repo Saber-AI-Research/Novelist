@@ -38,6 +38,8 @@ vi.mock('$lib/stores/tabs.svelte', () => ({
 import {
   getEditorSnapshot,
   replaceEditorRange,
+  replaceEditorRanges,
+  insertIntoActiveEditor,
   startAiStream,
   cancelAiStream,
   aiStream,
@@ -60,12 +62,21 @@ function fakeView(doc: string, from = 0, to = 0) {
       selection: { main: { from, to } },
     },
     dispatch: vi.fn((spec: any) => {
-      if (spec.changes) {
+      if (Array.isArray(spec.changes)) {
+        let next = doc;
+        for (const c of [...spec.changes].sort((a, b) => b.from - a.from)) {
+          next = next.slice(0, c.from) + c.insert + next.slice(c.to);
+        }
+        doc = next;
+        view.state.doc.toString = () => next;
+      } else if (spec.changes) {
         const { from: f, to: t, insert } = spec.changes;
         const next = doc.slice(0, f) + insert + doc.slice(t);
+        doc = next;
         view.state.doc.toString = () => next;
       }
     }),
+    focus: vi.fn(),
   };
   return view;
 }
@@ -114,6 +125,46 @@ describe('[contract] replaceEditorRange', () => {
     tabsState.activeTab = { id: 't3', filePath: null, content: '', cursorPosition: 0 };
     replaceEditorRange(0, 0, 'x');
     expect.soft(tabsState.updateContent, 'no editor view').not.toHaveBeenCalled();
+  });
+});
+
+describe('[contract] replaceEditorRanges & insertIntoActiveEditor', () => {
+  it('dispatches sorted non-overlapping batch edits in a single transaction', () => {
+    tabsState.activeTab = { id: 't1', filePath: '/p', content: 'alpha beta gamma', cursorPosition: 0 };
+    const view = fakeView('alpha beta gamma');
+    editorViewMap.set('t1', view);
+
+    const applied = replaceEditorRanges([
+      { from: 11, to: 16, insert: 'GAMMA' },
+      { from: 0, to: 5, insert: 'ALPHA' },
+      { from: 3, to: 8, insert: 'OVERLAP' },
+    ]);
+
+    expect(applied).toBe(true);
+    expect(view.dispatch).toHaveBeenCalledTimes(1);
+    expect(view.dispatch).toHaveBeenCalledWith({
+      changes: [
+        { from: 0, to: 5, insert: 'ALPHA' },
+        { from: 11, to: 16, insert: 'GAMMA' },
+      ],
+      scrollIntoView: true,
+    });
+    expect(tabsState.updateContent).toHaveBeenCalledWith('t1', 'ALPHA beta GAMMA');
+  });
+
+  it('inserts text at the active cursor or selection and focuses the editor', () => {
+    tabsState.activeTab = { id: 't1', filePath: '/p', content: '第一段\n', cursorPosition: 4 };
+    const view = fakeView('第一段\n', 4, 4);
+    editorViewMap.set('t1', view);
+
+    expect(insertIntoActiveEditor('第二段')).toBe(true);
+    expect(view.dispatch).toHaveBeenCalledWith({
+      changes: { from: 4, to: 4, insert: '第二段' },
+      selection: { anchor: 7 },
+      scrollIntoView: true,
+    });
+    expect(tabsState.updateContent).toHaveBeenCalledWith('t1', '第一段\n第二段');
+    expect(view.focus).toHaveBeenCalledOnce();
   });
 });
 

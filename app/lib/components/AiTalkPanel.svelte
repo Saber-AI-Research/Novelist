@@ -5,6 +5,7 @@
 
   import { onMount } from 'svelte';
   import type { Component } from 'svelte';
+  import { t } from '$lib/i18n';
 
   let Impl = $state<Component | null>(null);
   let loadError = $state<string | null>(null);
@@ -25,13 +26,13 @@
     <Impl />
   {:else if loadError}
     <div class="state">
-      <p class="state-title">Failed to load AI Talk</p>
+      <p class="state-title">{t('aiTalk.loadFailed')}</p>
       <p class="state-hint">{loadError}</p>
     </div>
   {:else}
     <div class="state">
       <span class="spinner" aria-hidden="true"></span>
-      <p class="state-hint">Loading…</p>
+      <p class="state-hint">{t('aiTalk.loading')}</p>
     </div>
   {/if}
 </div>

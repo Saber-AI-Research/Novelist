@@ -236,7 +236,7 @@ h1, h2, h3, h4, h5, h6 { color: var(--novelist-heading-color); }
 a { color: var(--novelist-link-color); }
 code { background: var(--novelist-code-bg); padding: 2px 5px; border-radius: 3px; font-size: 0.9em; }
 pre { background: var(--novelist-code-bg); padding: 16px; border-radius: 6px; overflow-x: auto; }
-blockquote { border-left: 3px solid var(--novelist-blockquote-border); padding-left: 16px; color: var(--novelist-text-secondary); font-style: italic; }
+blockquote { border-left: 3px solid var(--novelist-blockquote-border); padding-left: 16px; color: var(--novelist-text-secondary); }
 table { border-collapse: collapse; width: 100%; margin: 16px 0; }
 th, td { border: 1px solid var(--novelist-border); padding: 8px 12px; text-align: left; }
 th { background: var(--novelist-bg-secondary); font-weight: 600; }

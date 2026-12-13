@@ -1,7 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import { EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
-import { typewriterPlugin, lineFocusPlugin } from '$lib/editor/zen';
+import {
+  typewriterPlugin,
+  lineFocusPlugin,
+  findParagraphLineRange,
+  findSentenceSpan,
+  createProseFocusExtension,
+} from '$lib/editor/zen';
 
 /**
  * [precision] zen — typewriterPlugin and lineFocusPlugin are CM6
@@ -61,6 +67,99 @@ describe('[precision] lineFocusPlugin', () => {
     } finally {
       view.destroy();
       document.body.innerHTML = '';
+    }
+  });
+});
+
+describe('[precision] prose focus helpers', () => {
+  it('finds blank-line-delimited paragraph line ranges', () => {
+    const doc = EditorState.create({
+      doc: ['First line', 'Second line', '', 'Para two line 1', 'Para two line 2', '   ', 'Last'].join('\n'),
+    }).doc;
+
+    expect(findParagraphLineRange(doc, 1)).toEqual({ startLine: 1, endLine: 2 });
+    expect(findParagraphLineRange(doc, 2)).toEqual({ startLine: 1, endLine: 2 });
+    expect(findParagraphLineRange(doc, 3)).toEqual({ startLine: 3, endLine: 3 });
+    expect(findParagraphLineRange(doc, 4)).toEqual({ startLine: 4, endLine: 5 });
+    expect(findParagraphLineRange(doc, 5)).toEqual({ startLine: 4, endLine: 5 });
+    expect(findParagraphLineRange(doc, 7)).toEqual({ startLine: 7, endLine: 7 });
+  });
+
+  it('treats empty > lines, quoted headings/rules, and quote depth changes as paragraph boundaries', () => {
+    const doc = EditorState.create({
+      doc: [
+        '普通正文',
+        '> 引用第一行',
+        '> 引用第二行',
+        '>',
+        '> # 引用标题',
+        '> 第三段',
+        '> > 二层引用',
+        '> > 二层续行',
+      ].join('\n'),
+    }).doc;
+
+    expect(findParagraphLineRange(doc, 1)).toEqual({ startLine: 1, endLine: 1 });
+    expect(findParagraphLineRange(doc, 2)).toEqual({ startLine: 2, endLine: 3 });
+    expect(findParagraphLineRange(doc, 3)).toEqual({ startLine: 2, endLine: 3 });
+    expect(findParagraphLineRange(doc, 4)).toEqual({ startLine: 4, endLine: 4 });
+    expect(findParagraphLineRange(doc, 5)).toEqual({ startLine: 5, endLine: 5 });
+    expect(findParagraphLineRange(doc, 6)).toEqual({ startLine: 6, endLine: 6 });
+    expect(findParagraphLineRange(doc, 7)).toEqual({ startLine: 7, endLine: 8 });
+    expect(findParagraphLineRange(doc, 8)).toEqual({ startLine: 7, endLine: 8 });
+  });
+
+  it('finds Western and CJK sentence spans including closing punctuation and quotes', () => {
+    const cases = [
+      {
+        name: 'English middle sentence',
+        text: 'First sentence. Second sentence! Third one?',
+        offset: 20,
+        expected: 'Second sentence!',
+      },
+      {
+        name: 'English first sentence with ellipsis',
+        text: 'Wait... Next part.',
+        offset: 2,
+        expected: 'Wait...',
+      },
+      {
+        name: 'Quoted dialogue sentence',
+        text: '"Watch out!" he whispered. Quiet now.',
+        offset: 5,
+        expected: '"Watch out!"',
+      },
+      {
+        name: 'CJK sentences',
+        text: '第一句话写完。第二句在这里！最后一句？',
+        offset: 9,
+        expected: '第二句在这里！',
+      },
+      {
+        name: 'CJK sentence ending with closing quote',
+        text: '他说：「今晚出发。」接着关上了门。',
+        offset: 4,
+        expected: '他说：「今晚出发。」',
+      },
+    ];
+
+    for (const tc of cases) {
+      const span = findSentenceSpan(tc.text, tc.offset);
+      expect(tc.text.slice(span.from, span.to).trim(), tc.name).toBe(tc.expected);
+    }
+  });
+
+  it('installs createProseFocusExtension cleanly across all modes', () => {
+    const modes = ['off', 'paragraph', 'sentence', 'both'] as const;
+    for (const mode of modes) {
+      const view = mountWith('Alpha. Beta.\n\nGamma.', createProseFocusExtension(mode));
+      try {
+        view.dispatch({ selection: { anchor: 8 } });
+        view.dispatch({ changes: { from: 0, insert: 'Zero. ' } });
+      } finally {
+        view.destroy();
+        document.body.innerHTML = '';
+      }
     }
   });
 });

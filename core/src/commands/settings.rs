@@ -365,10 +365,8 @@ pub async fn write_project_settings(
 ) -> Result<(), AppError> {
     let project = tokio::fs::canonicalize(&dir_path).await?;
     let mut new_file = new_file;
-    if cfg!(mobile) {
-        if let Some(new_file) = new_file.as_mut() {
-            store_new_file_dirs_relative(new_file, &[Path::new(&dir_path), &project]);
-        }
+    if let Some(new_file) = new_file.as_mut() {
+        store_new_file_dirs_relative(new_file, &[Path::new(&dir_path), &project]);
     }
     let guard = acquire_settings_guard(project.clone()).await?;
     tokio::spawn(async move {

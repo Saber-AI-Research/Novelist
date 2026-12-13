@@ -4,6 +4,11 @@ import { EditorView, keymap } from '@codemirror/view';
 import { defaultKeymap, history, indentWithTab, undo } from '@codemirror/commands';
 import {
   applyStructuralHierarchy,
+  blockquoteEnterSpec,
+  blockquotePasteSpec,
+  blockquoteShiftEnterSpec,
+  handleBlockquoteEnter,
+  handleBlockquoteShiftEnter,
   selectedQuoteInputHandler,
   structuralHierarchyKeymap,
 } from '$lib/editor/structural-hierarchy';
@@ -64,7 +69,7 @@ function typeThroughInputHandlers(view: EditorView, from: number, to: number, te
   return handled;
 }
 
-function keydown(view: EditorView, key: 'Tab', shiftKey = false): boolean {
+function keydown(view: EditorView, key: 'Tab' | 'Enter', shiftKey = false): boolean {
   const event = new KeyboardEvent('keydown', { key, shiftKey, bubbles: true, cancelable: true });
   return view.contentDOM.dispatchEvent(event);
 }
@@ -542,4 +547,332 @@ describe('[contract] structural hierarchy runtime integration', () => {
       document.body.innerHTML = '';
     }
   });
+
+  it('continues non-empty > quotes on Enter and exits cleanly on an empty > line', () => {
+    const parent = document.createElement('div');
+    document.body.appendChild(parent);
+    const view = new EditorView({
+      parent,
+      state: EditorState.create({
+        doc: '> 引用',
+        selection: EditorSelection.cursor(4),
+        extensions: createEditorExtensions(),
+      }),
+    });
+
+    try {
+      keydown(view, 'Enter');
+      expect(view.state.doc.toString()).toBe('> 引用\n> ');
+      expect(view.state.selection.main.head).toBe(7);
+
+      keydown(view, 'Enter');
+      expect(view.state.doc.toString()).toBe('> 引用\n\n');
+      expect(view.state.selection.main.head).toBe(6);
+
+      view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert: '> 第一段\n>\n> ' },
+        selection: EditorSelection.cursor(9),
+      });
+      keydown(view, 'Enter');
+      expect(view.state.doc.toString()).toBe('> 第一段\n\n');
+      expect(view.state.selection.main.head).toBe(7);
+    } finally {
+      view.destroy();
+      document.body.innerHTML = '';
+    }
+  });
+
+  it('exits standalone empty > and unnests > > step by step on Enter', () => {
+    const parent = document.createElement('div');
+    document.body.appendChild(parent);
+    const view = new EditorView({
+      parent,
+      state: EditorState.create({
+        doc: '> > ',
+        selection: EditorSelection.cursor(4),
+        extensions: createEditorExtensions(),
+      }),
+    });
+
+    try {
+      keydown(view, 'Enter');
+      expect(view.state.doc.toString()).toBe('> ');
+      expect(view.state.selection.main.head).toBe(2);
+
+      keydown(view, 'Enter');
+      expect(view.state.doc.toString()).toBe('');
+      expect(view.state.selection.main.head).toBe(0);
+    } finally {
+      view.destroy();
+      document.body.innerHTML = '';
+    }
+  });
+
+  it('exits an inner list item before exiting the enclosing blockquote on Enter', () => {
+    const parent = document.createElement('div');
+    document.body.appendChild(parent);
+    const view = new EditorView({
+      parent,
+      state: EditorState.create({
+        doc: '> - ',
+        selection: EditorSelection.cursor(4),
+        extensions: createEditorExtensions(),
+      }),
+    });
+
+    try {
+      keydown(view, 'Enter');
+      expect(view.state.doc.toString()).toBe('> ');
+      expect(view.state.selection.main.head).toBe(2);
+
+      keydown(view, 'Enter');
+      expect(view.state.doc.toString()).toBe('');
+      expect(view.state.selection.main.head).toBe(0);
+    } finally {
+      view.destroy();
+      document.body.innerHTML = '';
+    }
+  });
+
+  it('keeps multi-paragraph quotes on Shift-Enter without creating lazy continuations', () => {
+    const parent = document.createElement('div');
+    document.body.appendChild(parent);
+    const view = new EditorView({
+      parent,
+      state: EditorState.create({
+        doc: '> 第一段',
+        selection: EditorSelection.cursor(5),
+        extensions: createEditorExtensions(),
+      }),
+    });
+
+    try {
+      keydown(view, 'Enter', true);
+      expect(view.state.doc.toString()).toBe('> 第一段\n> ');
+      expect(view.state.selection.main.head).toBe(8);
+
+      keydown(view, 'Enter', true);
+      expect(view.state.doc.toString()).toBe('> 第一段\n>\n> ');
+      expect(view.state.selection.main.head).toBe(10);
+    } finally {
+      view.destroy();
+      document.body.innerHTML = '';
+    }
+  });
+
+  it('bypasses blockquote Enter and Shift-Enter during IME composition and while slash menu is open', async () => {
+    const parent = document.createElement('div');
+    document.body.appendChild(parent);
+    const view = new EditorView({
+      parent,
+      state: EditorState.create({
+        doc: '> ',
+        selection: EditorSelection.cursor(2),
+        extensions: createEditorExtensions(),
+      }),
+    });
+
+    try {
+      view.contentDOM.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+      expect(handleBlockquoteEnter(view)).toBe(false);
+      expect(handleBlockquoteShiftEnter(view)).toBe(false);
+      expect(view.state.doc.toString()).toBe('> ');
+
+      view.contentDOM.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+      await waitForImeGuardSettle();
+      expect(handleBlockquoteShiftEnter(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe('>\n> ');
+      expect(handleBlockquoteEnter(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe('');
+
+      // Open slash menu on a new plain line and verify blockquote handlers + Enter yield to slashKeyHandler
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: '' }, selection: EditorSelection.cursor(0) });
+      expect(typeThroughInputHandlers(view, 0, 0, '/')).toBe(true);
+      expect(handleBlockquoteEnter(view)).toBe(false);
+      expect(handleBlockquoteShiftEnter(view)).toBe(false);
+      keydown(view, 'Enter');
+      expect(view.state.doc.toString()).toBe('# ');
+    } finally {
+      view.destroy();
+      document.body.innerHTML = '';
+    }
+  });
+
+  it('ignores blockquote Enter and Shift-Enter inside fenced code blocks', () => {
+    const doc = '```\n> \n```';
+    const parent = document.createElement('div');
+    document.body.appendChild(parent);
+    const view = new EditorView({
+      parent,
+      state: EditorState.create({
+        doc,
+        selection: EditorSelection.cursor(doc.indexOf('> ') + 2),
+        extensions: createEditorExtensions(),
+      }),
+    });
+
+    try {
+      expect(blockquoteEnterSpec(view.state)).toBeNull();
+      expect(blockquoteShiftEnterSpec(view.state)).toBeNull();
+    } finally {
+      view.destroy();
+      document.body.innerHTML = '';
+    }
+  });
+
+  it('keeps multi-paragraph pasted text (including CRLF) inside the blockquote and supports one-step undo', () => {
+    const parent = document.createElement('div');
+    document.body.appendChild(parent);
+    const view = new EditorView({
+      parent,
+      state: EditorState.create({
+        doc: '> ',
+        selection: EditorSelection.cursor(2),
+        extensions: createEditorExtensions(),
+      }),
+    });
+
+    const dispatchPaste = (text: string) => {
+      const ev = new Event('paste', { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, 'clipboardData', {
+        value: {
+          types: ['text/plain'],
+          items: [],
+          getData: (type: string) => (type === 'text/plain' ? text : ''),
+        },
+      });
+      view.contentDOM.dispatchEvent(ev);
+    };
+
+    try {
+      dispatchPaste('第一段第一行\r\n第一段第二行\r\n\r\n第二段\r\n\r\n第三段');
+      expect(view.state.doc.toString()).toBe(
+        '> 第一段第一行\n> 第一段第二行\n>\n> 第二段\n>\n> 第三段',
+      );
+      expect(view.state.selection.main.head).toBe(view.state.doc.length);
+
+      expect(undo(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe('> ');
+      expect(view.state.selection.main.head).toBe(2);
+    } finally {
+      view.destroy();
+      document.body.innerHTML = '';
+    }
+  });
+
+  it('handles pasting after > without space, nested quotes, trailing newlines, and already-quoted blocks', () => {
+    const applyPaste = (doc: string, cursor: number, clipboard: string) => {
+      const state = EditorState.create({
+        doc,
+        selection: EditorSelection.cursor(cursor),
+      });
+      const spec = blockquotePasteSpec(state, clipboard);
+      expect(spec).not.toBeNull();
+      return state.update(spec!).state;
+    };
+
+    // Pasting immediately after `>|` inserts the missing space
+    const afterGt = applyPaste('>', 1, '第一段\n\n第二段');
+    expect(afterGt.doc.toString()).toBe('> 第一段\n>\n> 第二段');
+
+    // Nested depth 2 + trailing newline lands caret on `> > `
+    const nested = applyPaste('> > ', 4, '第一段\n\n第二段\n');
+    expect(nested.doc.toString()).toBe('> > 第一段\n> >\n> > 第二段\n> > ');
+    expect(nested.selection.main.head).toBe(nested.doc.length);
+
+    // Already-quoted clipboard block pasted on empty `> ` does not double-quote
+    const alreadyQuoted = applyPaste('> ', 2, '> 第一段\n>\n> 第二段');
+    expect(alreadyQuoted.doc.toString()).toBe('> 第一段\n>\n> 第二段');
+
+    // Already-quoted mixed depth preserves inner nesting without extra outer `> `
+    const mixedQuoted = applyPaste('> ', 2, '> > 嵌套\n> 外层');
+    expect(mixedQuoted.doc.toString()).toBe('> > 嵌套\n> 外层');
+  });
+
+  it('leaves single-line, outside-quote, col-0, fenced-code, image, and IME pastes to default handling', () => {
+    const singleLine = EditorState.create({ doc: '> ', selection: EditorSelection.cursor(2) });
+    expect(blockquotePasteSpec(singleLine, '单行文本')).toBeNull();
+
+    const outsideQuote = EditorState.create({ doc: '普通正文', selection: EditorSelection.cursor(4) });
+    expect(blockquotePasteSpec(outsideQuote, '一\n\n二')).toBeNull();
+
+    const beforeGt = EditorState.create({ doc: '> 引用', selection: EditorSelection.cursor(0) });
+    expect(blockquotePasteSpec(beforeGt, '一\n\n二')).toBeNull();
+
+    const inFence = EditorState.create({
+      doc: '```\n> \n```',
+      selection: EditorSelection.cursor(6),
+      extensions: createEditorExtensions(),
+    });
+    expect(blockquotePasteSpec(inFence, '一\n\n二')).toBeNull();
+
+    const parent = document.createElement('div');
+    document.body.appendChild(parent);
+    const view = new EditorView({
+      parent,
+      state: EditorState.create({
+        doc: '> ',
+        selection: EditorSelection.cursor(2),
+        extensions: createEditorExtensions(),
+      }),
+    });
+
+    try {
+      // Image clipboard payload must fall through to default/imagePastePlugin without blockquote rewriting
+      const imgEv = new Event('paste', { bubbles: true, cancelable: true });
+      Object.defineProperty(imgEv, 'clipboardData', {
+        value: {
+          types: ['image/png', 'text/plain'],
+          items: [{ type: 'image/png' }],
+          getData: () => '一\n\n二',
+        },
+      });
+      view.contentDOM.dispatchEvent(imgEv);
+      expect(view.state.doc.toString()).toBe('> 一\n\n二');
+
+      // Reset doc, then verify active IME composition bypasses blockquote paste interception
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: '> ' }, selection: EditorSelection.cursor(2) });
+      view.contentDOM.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+      const txtEv = new Event('paste', { bubbles: true, cancelable: true });
+      Object.defineProperty(txtEv, 'clipboardData', {
+        value: { types: ['text/plain'], items: [], getData: () => '一\n\n二' },
+      });
+      view.contentDOM.dispatchEvent(txtEv);
+      expect(view.state.doc.toString()).not.toBe('> 一\n>\n> 二');
+    } finally {
+      view.destroy();
+      document.body.innerHTML = '';
+    }
+  });
+
+  for (const [mode, options] of [
+    ['normal', {}],
+    ['tall', { tallDoc: true }],
+    ['large', { largeFile: true }],
+  ] as const) {
+    it(`wires multi-paragraph blockquote paste in ${mode} editor setup`, () => {
+      const parent = document.createElement('div');
+      document.body.appendChild(parent);
+      const view = new EditorView({
+        parent,
+        state: EditorState.create({
+          doc: '> ',
+          selection: EditorSelection.cursor(2),
+          extensions: createEditorExtensions(options),
+        }),
+      });
+
+      try {
+        const ev = new Event('paste', { bubbles: true, cancelable: true });
+        Object.defineProperty(ev, 'clipboardData', {
+          value: { types: ['text/plain'], items: [], getData: () => '甲\n\n乙' },
+        });
+        view.contentDOM.dispatchEvent(ev);
+        expect(view.state.doc.toString()).toBe('> 甲\n>\n> 乙');
+      } finally {
+        view.destroy();
+        document.body.innerHTML = '';
+      }
+    });
+  }
 });

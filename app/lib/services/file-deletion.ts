@@ -64,6 +64,7 @@ export async function deleteEntries(
     if (result.status === 'ok') {
       deletedPaths.push(target.path);
       projectStore.removeWorkspacePath(target.path);
+      tabsStore.forgetFilePosition?.(target.path);
       const parent = pathDirname(target.path);
       if (parent) refreshParents.add(parent);
     } else {

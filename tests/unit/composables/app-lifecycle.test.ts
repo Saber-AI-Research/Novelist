@@ -1070,4 +1070,41 @@ describe('[regression] useAppLifecycle — unhurried network cadence', () => {
       expect(fullSyncs()).toBe(later + 1);
     } finally { teardown(); }
   });
+
+  it('surfaces editor sync conflicts in projectSync.lastStatus without console.error spam', async () => {
+    projectState.dirPath = '/proj';
+    const { projectSync } = await import('$lib/stores/project-sync.svelte');
+    const opError = vi.fn();
+    window.addEventListener('novelist-operation-error', opError);
+    hoisted.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_sync_config') return { enabled: true };
+      if (cmd === 'sync_editor_files') {
+        return {
+          files_uploaded: 0,
+          files_downloaded: 0,
+          conflicts: ['ch1.md'],
+          errors: ['Sync ch1.md: Conflict: local and remote differ without a common unchanged version'],
+          last_sync: '2026-12-08T10:00:00Z',
+        };
+      }
+      return { files_uploaded: 0, files_downloaded: 0, errors: [], conflicts: [] };
+    });
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const teardown = useAppLifecycle(ctx());
+    try {
+      await flushListeners();
+      window.dispatchEvent(new CustomEvent('novelist-file-saved', { detail: { filePath: '/proj/ch1.md' } }));
+      await vi.advanceTimersByTimeAsync(UPLOAD_DELAY_MS);
+      await vi.waitFor(() => {
+        expect(projectSync.lastStatus?.conflicts).toEqual(['ch1.md']);
+      });
+      expect(projectSync.backgroundErrorFor).toBe('/proj');
+      expect(opError).toHaveBeenCalledOnce();
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      teardown();
+      errorSpy.mockRestore();
+      window.removeEventListener('novelist-operation-error', opError);
+    }
+  });
 });

@@ -192,10 +192,10 @@
   .outline-header {
     display: flex;
     align-items: center;
-    padding: 8px 12px;
-    font-size: 0.7rem;
+    padding: 9px 12px;
+    font-size: 12px;
     font-weight: 600;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.03em;
     color: var(--novelist-text-secondary);
     border-bottom: 1px solid var(--novelist-border);
     flex-shrink: 0;
@@ -212,7 +212,7 @@
   .outline-list {
     list-style: none;
     margin: 0;
-    padding: 4px 0;
+    padding: 6px;
     overflow-y: auto;
     flex: 1;
   }
@@ -231,14 +231,17 @@
   .outline-item {
     display: block;
     width: 100%;
-    padding-top: 4px;
-    padding-bottom: 4px;
+    padding-top: 5px;
+    padding-bottom: 5px;
     padding-right: 12px;
+    border-radius: 5px;
     text-align: left;
     background: none;
     border: none;
     cursor: pointer;
     font-size: 0.82rem;
+    line-height: 1.5;
+    letter-spacing: 0.02em;
     color: var(--novelist-text);
     white-space: nowrap;
     overflow: hidden;

@@ -521,7 +521,13 @@ settles, including incremental-parser-only updates.
 The required separator after `##` stays plain editable text while the line
 is active, contiguous with the first composed character. Inactive headings
 collapse only their required first separator; extra content whitespace is
-preserved. Runtime regressions in `wysiwyg-runtime.test.ts` cover exact CJK
+preserved. Blockquote lines keep upright prose typography (`font-style: normal`),
+reveal `QuoteMark` only on active/selected logical lines, render inactive nested
+`>` markers as inner vertical quote bars without dropping text-node continuity
+after `> `, keep multi-paragraph clipboard pastes inside the active blockquote
+depth (`blockquotePasteSpec` / `blockquotePasteHandler` shared with context-menu
+`paste()`), and exit/unnest empty quote lines on `Enter` while continuing
+multi-paragraph quotes on `Shift+Enter`. Runtime regressions in `wysiwyg-runtime.test.ts` cover exact CJK
 source/caret, text-node continuity, provisional markup, newline mapping and
 overlapping/destroyed composition sessions. Browser `insertText` tests do not
 by themselves prove an operating-system input method's candidate lifecycle.

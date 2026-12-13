@@ -12,10 +12,13 @@
   import { tabsStore } from '$lib/stores/tabs.svelte';
   import { fileMetaStore } from '$lib/stores/file-meta.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
+  import { bookMetaStore } from '$lib/stores/book-meta.svelte';
   import { extensionStore } from '$lib/stores/extensions.svelte';
   import { formatShortcut, shortcutsStore } from '$lib/stores/shortcuts.svelte';
   import { t } from '$lib/i18n';
   import FileTreeNode from '$lib/components/FileTreeNode.svelte';
+  import SidebarBookHeader, { type LibraryProjectRow } from '$lib/components/SidebarBookHeader.svelte';
+  import SidebarWritingSurface from '$lib/components/SidebarWritingSurface.svelte';
   import type { SortMode } from '$lib/utils/file-sort';
   import {
     currentFilenameTemplateRaw,
@@ -79,6 +82,7 @@
     void projectStore.files;
     void projectStore.generation;
     fileMetaStore.scheduleRefresh(projectStore.dirPath);
+    bookMetaStore.loadForProject(projectStore.dirPath);
   });
   $effect(() => fileMetaStore.startClock());
   let dirtyPaths = new Set<string>();
@@ -94,7 +98,10 @@
       }
     }
     dirtyPaths = nowDirty;
-    if (saved) fileMetaStore.scheduleRefresh(projectStore.dirPath);
+    if (saved) {
+      fileMetaStore.scheduleRefresh(projectStore.dirPath);
+      void bookMetaStore.refreshTodayWords(projectStore.dirPath);
+    }
   });
 
   $effect(() => {
@@ -173,10 +180,6 @@
   // desktop recents + "Open Folder…".
   const libraryMode = $derived(!platform.can('pick_directory'));
 
-  interface LibraryProjectRow {
-    path: string;
-    name: string;
-  }
   let libraryProjects = $state<LibraryProjectRow[]>([]);
 
   async function loadLibraryProjects() {
@@ -980,78 +983,26 @@
 />
 
 <aside class="sidebar" data-testid="sidebar" style="--novelist-sidebar-file-font-size: calc({projectStore.sidebarFontSize}px * var(--novelist-touch-text-scale, 1));">
-  <!-- Project header -->
-  <div class="sidebar-header" data-tauri-drag-region>
-    {#if projectStore.isOpen}
-      <span class="sidebar-project-name">{projectStore.name}</span>
-      <div class="sidebar-actions">
-        <div class="sidebar-sort-wrap">
-          <button
-            type="button"
-            class="sidebar-icon-btn"
-            data-testid="sidebar-sort-button"
-            title={t('sidebar.sort.button')}
-            aria-label={t('sidebar.sort.button')}
-            aria-haspopup="menu"
-            aria-expanded={sortMenuOpen}
-            onclick={(e) => { e.stopPropagation(); sortMenuOpen = !sortMenuOpen; }}
-          >
-            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 3v10M4 13l-2-2M4 13l2-2M12 13V3M12 3l-2 2M12 3l2 2"/></svg>
-          </button>
-          {#if sortMenuOpen}
-            <!-- svelte-ignore a11y_click_events_have_key_events -->
-            <!-- svelte-ignore a11y_no_static_element_interactions -->
-            <div
-              class="sidebar-sort-menu"
-              data-testid="sidebar-sort-menu"
-              role="menu"
-              tabindex="-1"
-              onclick={(e) => e.stopPropagation()}
-            >
-              {#each sortOptions as opt (opt.id)}
-                <button
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={projectStore.sortMode === opt.id}
-                  class="sidebar-sort-item"
-                  class:sidebar-sort-item-active={projectStore.sortMode === opt.id}
-                  data-testid="sidebar-sort-{opt.id}"
-                  onclick={() => selectSort(opt.id)}
-                >
-                  <span class="sidebar-sort-check">{projectStore.sortMode === opt.id ? '\u2713' : ''}</span>
-                  <span class="sidebar-sort-label">{t(opt.labelKey)}</span>
-                </button>
-              {/each}
-              <div class="sidebar-sort-separator" role="separator"></div>
-              <button
-                type="button"
-                role="menuitemcheckbox"
-                aria-checked={fileMetaStore.showFileMeta}
-                class="sidebar-sort-item"
-                data-testid="sidebar-toggle-file-meta"
-                onclick={() => fileMetaStore.setShowFileMeta(!fileMetaStore.showFileMeta)}
-              >
-                <span class="sidebar-sort-check">{fileMetaStore.showFileMeta ? '\u2713' : ''}</span>
-                <span class="sidebar-sort-label">{t('sidebar.showFileMeta')}</span>
-              </button>
-            </div>
-          {/if}
-        </div>
-        <button class="sidebar-icon-btn" data-testid="sidebar-new-file" onclick={startCreateFile} title={t('sidebar.newFile', { shortcut: newFileShortcutLabel })}>
-          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M8 3v10M3 8h10"/></svg>
-        </button>
-        <button class="sidebar-icon-btn" data-testid="sidebar-new-folder" onclick={startCreateFolder} title={t('sidebar.newFolder')}>
-          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 5h4l2 2h6v6H2z"/></svg>
-        </button>
-      </div>
-    {:else}
-      {#if libraryMode}
-        <button class="sidebar-open-btn" data-testid="sidebar-new-project" onclick={startNewProject}>{t('welcome.newProject')}</button>
-      {:else}
-        <button class="sidebar-open-btn" data-testid="sidebar-open-folder" onclick={openDirectory}>{t('sidebar.openFolder')}</button>
-      {/if}
-    {/if}
-  </div>
+  <SidebarBookHeader
+    {recentProjects}
+    {libraryProjects}
+    {libraryMode}
+    {switcherOpen}
+    {sortMenuOpen}
+    {sortOptions}
+    {newFileShortcutLabel}
+    {switchProjectShortcutLabel}
+    onToggleSwitcher={toggleSwitcher}
+    onSwitchToProject={switchToProject}
+    onTogglePinProject={togglePinProject}
+    onRemoveProject={removeProject}
+    onStartNewProject={startNewProject}
+    onOpenDirectory={async () => { switcherOpen = false; await openDirectory(); }}
+    onToggleSortMenu={(e) => { e.stopPropagation(); sortMenuOpen = !sortMenuOpen; }}
+    onSelectSort={selectSort}
+    onStartCreateFile={startCreateFile}
+    onStartCreateFolder={startCreateFolder}
+  />
 
   {#if projectStore.isOpen}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -1106,97 +1057,21 @@
           onRenameBlur={confirmRename}
         />
       {/each}
-    </div>
 
-    <!-- Bottom bar: Notion-style project switcher -->
-    <div class="sidebar-bottom" style="position: relative;">
-      <button class="sidebar-switch-btn" data-testid="sidebar-switch-btn" onclick={toggleSwitcher} title={t('sidebar.switchProject', { shortcut: switchProjectShortcutLabel })}>
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M2 4h4l2 2h6v7H2z"/></svg>
-        <span>{projectStore.dirPath ? (pathBasename(projectStore.dirPath) || 'Project') : 'Project'}</span>
-        <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" style="margin-left: auto; opacity: 0.5;"><path d="{switcherOpen ? 'M4 10l4-4 4 4' : 'M4 6l4 4 4-4'}"/></svg>
-      </button>
-
-      {#if switcherOpen}
-        <!-- svelte-ignore a11y_click_events_have_key_events -->
-        <!-- svelte-ignore a11y_no_static_element_interactions -->
-        <div class="project-switcher" data-testid="project-switcher" onclick={(e) => e.stopPropagation()}>
-          <div class="project-switcher-header">
-            <span>{t('sidebar.projects')}</span>
-          </div>
-          {#if libraryMode}
-            {#each libraryProjects as project, i (project.path)}
-              <div
-                class="project-switcher-row"
-                class:project-switcher-row-active={project.path === projectStore.dirPath}
-              >
-                <button
-                  class="project-switcher-item"
-                  data-testid="project-switcher-library-{i}"
-                  onclick={() => switchToProject(project.path)}
-                >
-                  <span class="project-switcher-name">{project.name}</span>
-                  {#if project.path === projectStore.dirPath}
-                    <span class="project-switcher-check">&#x2713;</span>
-                  {/if}
-                </button>
-              </div>
-            {/each}
-          {:else}
-            {#each recentProjects as project, i (project.path)}
-              <div
-                class="project-switcher-row"
-                class:project-switcher-row-active={project.path === projectStore.dirPath}
-              >
-                <button
-                  class="project-switcher-item"
-                  onclick={() => switchToProject(project.path)}
-                >
-                  <span class="project-switcher-num">{i < 9 ? i + 1 : '·'}</span>
-                  <span class="project-switcher-name">{project.name}</span>
-                  {#if project.path === projectStore.dirPath}
-                    <span class="project-switcher-check">&#x2713;</span>
-                  {/if}
-                </button>
-                <button
-                  class="project-switcher-action-btn"
-                  class:active={project.pinned}
-                  data-testid="project-switcher-pin-{i}"
-                  onclick={(e) => togglePinProject(e, project)}
-                  title={project.pinned ? t('welcome.unpinProject') : t('welcome.pinProject')}
-                  aria-label={project.pinned ? t('welcome.unpinProject') : t('welcome.pinProject')}
-                >
-                  <svg width="11" height="11" viewBox="0 0 16 16" fill={project.pinned ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M10 2l4 4-3 1-1 4-4-4 4-1 0-4zM6 10l-3 4"/>
-                  </svg>
-                </button>
-                <button
-                  class="project-switcher-action-btn project-switcher-remove-btn"
-                  onclick={(e) => removeProject(e, project.path)}
-                  title={t('sidebar.removeProject')}
-                  aria-label={t('sidebar.removeProject')}
-                >
-                  <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4l8 8M12 4l-8 8"/></svg>
-                </button>
-              </div>
-            {/each}
-          {/if}
-          <div class="project-switcher-divider"></div>
-          <div class="project-switcher-row">
-            {#if libraryMode}
-              <button class="project-switcher-item" data-testid="project-switcher-new-project" onclick={startNewProject}>
-                <span class="project-switcher-num">+</span>
-                <span class="project-switcher-name">{t('welcome.newProject')}</span>
-              </button>
-            {:else}
-              <button class="project-switcher-item" onclick={() => { switcherOpen = false; openDirectory(); }}>
-                <span class="project-switcher-num">+</span>
-                <span class="project-switcher-name">{t('sidebar.openFolderEllipsis')}</span>
-              </button>
-            {/if}
-          </div>
-        </div>
+      {#if projectStore.dirPath}
+        <button
+          type="button"
+          class="sidebar-add-chapter-btn"
+          data-testid="sidebar-add-chapter"
+          onclick={startCreateFile}
+        >
+          <span aria-hidden="true">+</span>
+          <span>{t('sidebar.addChapter')}</span>
+        </button>
       {/if}
     </div>
+
+    <SidebarWritingSurface />
   {:else}
     <div class="sidebar-empty">
       <p>{t('sidebar.noProject')}</p>
@@ -1351,135 +1226,37 @@
     font-family: var(--novelist-sidebar-font, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
   }
 
-  .sidebar-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 12px 14px 10px;
-    padding-top: 2.25rem;
-    -webkit-app-region: drag;
-    user-select: none;
-  }
-
-  .sidebar-project-name {
-    font-size: 0.9rem;
-    font-weight: 600;
-    color: var(--novelist-text);
-    letter-spacing: 0.01em;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .sidebar-actions {
-    display: flex;
-    align-items: center;
-    gap: 2px;
-    -webkit-app-region: no-drag;
-  }
-
-  .sidebar-sort-wrap {
-    position: relative;
-    display: flex;
-    align-items: center;
-  }
-
-  .sidebar-sort-menu {
-    position: absolute;
-    top: 100%;
-    right: 0;
-    margin-top: 4px;
-    min-width: 180px;
-    padding: 4px;
-    border-radius: 8px;
-    background: var(--novelist-bg);
-    border: 1px solid var(--novelist-border);
-    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
-    z-index: 50;
-  }
-
-  .sidebar-sort-item {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    width: 100%;
-    padding: 6px 10px;
-    border: none;
-    border-radius: 5px;
-    background: transparent;
-    color: var(--novelist-text);
-    font-size: 0.78rem;
-    text-align: left;
-    cursor: pointer;
-    transition: background 80ms;
-  }
-  .sidebar-sort-separator {
-    height: 1px;
-    margin: 4px 8px;
-    background: var(--novelist-border-subtle, var(--novelist-border));
-  }
-  .sidebar-sort-item:hover {
-    background: var(--novelist-sidebar-hover);
-  }
-  .sidebar-sort-item-active {
-    color: var(--novelist-accent);
-  }
-  .sidebar-sort-check {
-    display: inline-flex;
-    justify-content: center;
-    width: 12px;
-    color: var(--novelist-accent);
-    flex-shrink: 0;
-  }
-  .sidebar-sort-label {
-    flex: 1;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .sidebar-icon-btn {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 22px;
-    height: 22px;
-    border: none;
-    border-radius: 4px;
-    background: transparent;
-    color: var(--novelist-text-tertiary, var(--novelist-text-secondary));
-    cursor: pointer;
-    transition: background 100ms, color 100ms;
-  }
-  .sidebar-icon-btn:hover {
-    background: var(--novelist-sidebar-hover);
-    color: var(--novelist-accent);
-  }
-
-  .sidebar-open-btn {
-    width: 100%;
-    padding: 6px 12px;
-    border: 1px solid var(--novelist-border);
-    border-radius: 6px;
-    background: transparent;
-    color: var(--novelist-text-secondary);
-    font-size: 0.78rem;
-    cursor: pointer;
-    transition: border-color 100ms, color 100ms;
-    -webkit-app-region: no-drag;
-  }
-  .sidebar-open-btn:hover {
-    border-color: var(--novelist-accent);
-    color: var(--novelist-text);
-  }
-
   .sidebar-files {
     flex: 1;
+    min-height: 0;
     overflow-y: auto;
-    padding: 6px 6px;
+    padding: 8px 8px 12px;
   }
   .sidebar-files.drag-over-root {
     box-shadow: inset 0 0 0 2px var(--novelist-accent);
+  }
+
+  .sidebar-add-chapter-btn {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    width: 100%;
+    margin-top: 4px;
+    padding: 6px 10px 6px 31px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--novelist-text-tertiary);
+    font-family: var(--novelist-sidebar-font, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+    font-size: 12.5px;
+    letter-spacing: 0.02em;
+    text-align: left;
+    cursor: pointer;
+    transition: color 100ms ease, background 100ms ease;
+  }
+  .sidebar-add-chapter-btn:hover {
+    color: var(--novelist-text-secondary);
+    background: var(--novelist-sidebar-hover);
   }
 
   .sidebar-input-row {
@@ -1510,187 +1287,26 @@
     font-size: 0.78rem;
   }
 
-  /* .context-menu, .context-menu-item, .context-menu-separator styles
-     live in app/app.css so they are available everywhere, including
-     zen mode where the sidebar isn't mounted. */
-
-  /* Bottom project switch bar */
-  .sidebar-bottom {
-    padding: 6px 8px;
-    border-top: 1px solid var(--novelist-border-subtle, var(--novelist-border));
+  .sidebar-open-btn {
+    width: 100%;
+    padding: 6px 12px;
+    border: 1px solid var(--novelist-border);
+    border-radius: 6px;
+    background: transparent;
+    color: var(--novelist-text-secondary);
+    font-size: 0.78rem;
+    cursor: pointer;
+    transition: border-color 100ms, color 100ms;
     -webkit-app-region: no-drag;
   }
-
-  .sidebar-switch-btn {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    width: 100%;
-    padding: 6px 8px;
-    border: none;
-    border-radius: 5px;
-    background: transparent;
-    color: var(--novelist-text-secondary);
-    font-size: 0.72rem;
-    text-align: left;
-    cursor: pointer;
-    transition: background 80ms;
-    white-space: nowrap;
-    overflow: hidden;
-  }
-  .sidebar-switch-btn span {
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .sidebar-switch-btn:hover {
-    background: var(--novelist-sidebar-hover);
+  .sidebar-open-btn:hover {
+    border-color: var(--novelist-accent);
     color: var(--novelist-text);
-  }
-
-  /* Notion-style project switcher popup */
-  .project-switcher {
-    position: absolute;
-    bottom: 100%;
-    left: 8px;
-    right: 8px;
-    margin-bottom: 4px;
-    padding: 4px;
-    border-radius: 8px;
-    background: var(--novelist-bg);
-    border: 1px solid var(--novelist-border);
-    box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.12);
-    z-index: 40;
-    max-height: 360px;
-    overflow-y: auto;
-  }
-
-  .project-switcher-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 6px 10px 4px;
-    font-size: 0.68rem;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: var(--novelist-text-tertiary, var(--novelist-text-secondary));
-  }
-
-  .project-switcher-row {
-    display: flex;
-    align-items: center;
-    position: relative;
-    padding-right: 4px;
-    border-radius: 5px;
-    transition: background 80ms;
-  }
-  .project-switcher-row:hover {
-    background: var(--novelist-sidebar-hover);
-  }
-  .project-switcher-row-active {
-    background: var(--novelist-sidebar-active);
-  }
-
-  .project-switcher-action-btn {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 20px;
-    height: 20px;
-    border: none;
-    border-radius: 4px;
-    background: transparent;
-    color: var(--novelist-text-tertiary, #b0b0b0);
-    cursor: pointer;
-    flex-shrink: 0;
-    margin-left: 1px;
-    opacity: 0;
-    transition: opacity 0.15s, color 0.15s, background 0.15s;
-  }
-  .project-switcher-row:hover .project-switcher-action-btn,
-  .project-switcher-action-btn.active {
-    opacity: 1;
-  }
-  .project-switcher-action-btn:hover {
-    background: color-mix(in srgb, var(--novelist-text) 8%, transparent);
-    color: var(--novelist-text);
-  }
-  .project-switcher-action-btn.active {
-    color: var(--novelist-accent);
-  }
-  .project-switcher-remove-btn:hover {
-    color: #e5484d;
-    background: #e5484d12;
-  }
-
-  .project-switcher-item {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex: 1;
-    min-width: 0;
-    padding: 6px 10px;
-    border: none;
-    border-radius: 5px;
-    background: transparent;
-    color: var(--novelist-text);
-    font-size: 0.78rem;
-    text-align: left;
-    cursor: pointer;
-  }
-
-  .project-switcher-num {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 18px;
-    height: 18px;
-    border-radius: 4px;
-    background: var(--novelist-bg-tertiary);
-    color: var(--novelist-text-secondary);
-    font-size: 0.68rem;
-    font-weight: 600;
-    flex-shrink: 0;
-  }
-
-  .project-switcher-name {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .project-switcher-check {
-    margin-left: auto;
-    color: var(--novelist-accent);
-    font-size: 0.78rem;
-    flex-shrink: 0;
-  }
-
-  .project-switcher-divider {
-    height: 1px;
-    margin: 4px 8px;
-    background: var(--novelist-border-subtle, var(--novelist-border));
-  }
-
-  /* Mobile: no traffic lights. The drawer sits under the touch shell's top
-     toolbar, which already clears the safe area. */
-  :global(html[data-mobile='true']) .sidebar-header {
-    padding-top: 0.5rem;
   }
 
   @media (pointer: coarse) {
-    .sidebar-icon-btn {
-      width: 44px;
-      height: 44px;
-    }
-    .sidebar-sort-item,
-    .sidebar-switch-btn,
-    .project-switcher-item {
+    .sidebar-add-chapter-btn {
       min-height: 44px;
-    }
-    .project-switcher-action-btn {
-      width: 44px;
-      height: 44px;
     }
     .context-menu-item {
       display: flex;
@@ -1700,13 +1316,6 @@
     /* ≥16px keeps iOS from zooming the page when the input gains focus. */
     .sidebar-input {
       font-size: max(16px, var(--novelist-sidebar-file-font-size, 14px));
-    }
-  }
-
-  /* No hover on touch: show the hover-revealed row actions. */
-  @media (hover: none) {
-    .project-switcher-action-btn {
-      opacity: 1;
     }
   }
 </style>

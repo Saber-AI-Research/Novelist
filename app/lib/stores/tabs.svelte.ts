@@ -13,7 +13,7 @@ import {
 import { extractFirstH1 } from '$lib/utils/h1';
 import { projectStore } from '$lib/stores/project.svelte';
 import { t } from '$lib/i18n';
-import { pathBasename, pathDirname, pathStartsWithChild } from '$lib/utils/path';
+import { pathBasename, pathDirname, pathStartsWithChild, pathsEqual } from '$lib/utils/path';
 import { sanitizeFilenameStem } from '$lib/utils/filename';
 import {
   loadManagedName,
@@ -23,7 +23,7 @@ import {
 import { isImeComposing } from '$lib/editor/ime-guard';
 import { mergeEditorText } from '$lib/services/editor-merge';
 import type { EditorView } from '@codemirror/view';
-import { Transaction, type EditorState } from '@codemirror/state';
+import { Transaction, type EditorState, type StateEffect } from '@codemirror/state';
 
 interface TabState {
   id: string;
@@ -150,6 +150,18 @@ const editorViews = new Map<string, EditorView>();
  * Saved CM6 EditorStates per tab, preserving undo history across tab switches.
  */
 const savedEditorStates = new Map<string, EditorState>();
+const savedScrollSnapshots = new Map<string, StateEffect<unknown>>();
+
+export interface RememberedFilePosition {
+  anchor: number;
+  head: number;
+  topPos: number;
+  scrollTop: number;
+  docLength: number;
+  scrollSnapshot?: StateEffect<unknown>;
+}
+
+const savedFilePositions = new Map<string, RememberedFilePosition>();
 
 export function saveEditorState(tabId: string, state: EditorState) {
   savedEditorStates.set(tabId, state);
@@ -161,6 +173,41 @@ export function getSavedEditorState(tabId: string): EditorState | undefined {
 
 export function deleteSavedEditorState(tabId: string) {
   savedEditorStates.delete(tabId);
+  savedScrollSnapshots.delete(tabId);
+}
+
+export function saveEditorScrollSnapshot(tabId: string, snapshot: StateEffect<unknown> | undefined) {
+  if (snapshot) savedScrollSnapshots.set(tabId, snapshot);
+  else savedScrollSnapshots.delete(tabId);
+}
+
+export function getSavedEditorScrollSnapshot(tabId: string): StateEffect<unknown> | undefined {
+  return savedScrollSnapshots.get(tabId);
+}
+
+export function deleteSavedEditorScrollSnapshot(tabId: string) {
+  savedScrollSnapshots.delete(tabId);
+}
+
+function extractViewPosition(view: EditorView | undefined): RememberedFilePosition | null {
+  const sel = view?.state?.selection?.main;
+  const docLen = view?.state?.doc?.length;
+  if (!sel || typeof sel.anchor !== 'number' || typeof sel.head !== 'number' || typeof docLen !== 'number') {
+    return null;
+  }
+  const rawScrollTop = view?.scrollDOM?.scrollTop;
+  const scrollTop = typeof rawScrollTop === 'number' && Number.isFinite(rawScrollTop)
+    ? Math.max(0, Math.round(rawScrollTop))
+    : 0;
+  let topPos = 0;
+  if (scrollTop > 0 && typeof view?.lineBlockAtHeight === 'function') {
+    try { topPos = Math.max(0, view.lineBlockAtHeight(scrollTop).from); } catch {}
+  }
+  let scrollSnapshot: StateEffect<unknown> | undefined;
+  if (typeof view?.scrollSnapshot === 'function') {
+    try { scrollSnapshot = view.scrollSnapshot(); } catch {}
+  }
+  return { anchor: sel.anchor, head: sel.head, topPos, scrollTop, docLength: docLen, scrollSnapshot };
 }
 
 export function registerEditorView(tabId: string, view: EditorView) {
@@ -325,6 +372,7 @@ class TabsStore {
     }
     kept.externalConflict ||= dup.externalConflict;
     savedEditorStates.delete(dup.id);
+    savedScrollSnapshots.delete(dup.id);
     editorViews.delete(dup.id);
     return true;
   }
@@ -370,6 +418,7 @@ class TabsStore {
         }
       }
     }
+    this.migrateRememberedFilePosition(oldPath, newPath);
   }
 
   private async syncWatcherAfterPathChange(oldPath: string, newPath: string): Promise<string[]> {
@@ -461,6 +510,7 @@ class TabsStore {
       if (projectStore.dirPath) await migrateManagedNameCachePath(projectStore.dirPath, oldPath, newPath);
       failures.push(...await this.syncWatcherAfterPathChange(oldPath, newPath));
     }
+    this.migrateRememberedFilePosition(oldRoot, newRoot);
     projectStore.retargetWorkspacePath(oldRoot, newRoot);
     if (options.broadcast) {
       const failed = await runPathSyncOperation(
@@ -616,6 +666,56 @@ class TabsStore {
     }
   }
 
+  rememberFilePosition(filePath: string, pos: RememberedFilePosition): void {
+    if (!filePath) return;
+    savedFilePositions.set(filePath, pos);
+    projectStore.rememberFilePosition?.(filePath, {
+      anchor: pos.anchor,
+      head: pos.head,
+      topPos: pos.topPos,
+      scrollTop: pos.scrollTop,
+    });
+  }
+
+  getRememberedFilePosition(filePath: string): RememberedFilePosition | undefined {
+    return savedFilePositions.get(filePath);
+  }
+
+  captureViewPosition(tabId: string, fallbackFilePath?: string): RememberedFilePosition | null {
+    const tab = this.findTab(tabId);
+    const filePath = tab?.filePath ?? fallbackFilePath;
+    const pos = extractViewPosition(editorViews.get(tabId));
+    if (!pos) return null;
+    if (tab) {
+      tab.cursorPosition = pos.head;
+      tab.scrollPosition = pos.scrollTop;
+      if (pos.scrollSnapshot) savedScrollSnapshots.set(tabId, pos.scrollSnapshot);
+    }
+    if (filePath) this.rememberFilePosition(filePath, pos);
+    return pos;
+  }
+
+  migrateRememberedFilePosition(oldPath: string, newPath: string): void {
+    if (oldPath === newPath) return;
+    for (const [key, val] of [...savedFilePositions.entries()]) {
+      if (pathsEqual(key, oldPath)) {
+        savedFilePositions.delete(key);
+        savedFilePositions.set(newPath, val);
+      } else if (pathStartsWithChild(key, oldPath)) {
+        savedFilePositions.delete(key);
+        savedFilePositions.set(newPath + key.slice(oldPath.length), val);
+      }
+    }
+  }
+
+  forgetFilePosition(removedPath: string): void {
+    for (const key of [...savedFilePositions.keys()]) {
+      if (pathsEqual(key, removedPath) || pathStartsWithChild(key, removedPath)) {
+        savedFilePositions.delete(key);
+      }
+    }
+  }
+
   openTab(filePath: string, content: string, options: OpenTabOptions = {}) {
     const pane = this.activePane;
     const existing = pane.tabs.find(t => t.filePath === filePath);
@@ -647,6 +747,15 @@ class TabsStore {
     const sibling = this.freshestTabForPath(filePath);
     if (sibling) this.syncFromView(sibling.id);
     const text = sibling ? sibling.content : content;
+    const remembered = sibling || options.justCreated
+      ? null
+      : (savedFilePositions.get(filePath) ?? projectStore.getFilePosition?.(filePath) ?? null);
+    const clampedHead = typeof remembered?.head === 'number' && Number.isFinite(remembered.head)
+      ? Math.max(0, Math.min(text.length, Math.floor(remembered.head)))
+      : 0;
+    const scrollPos = typeof remembered?.scrollTop === 'number' && Number.isFinite(remembered.scrollTop)
+      ? Math.max(0, Math.floor(remembered.scrollTop))
+      : 0;
     return {
       id: crypto.randomUUID(),
       filePath,
@@ -654,8 +763,8 @@ class TabsStore {
       content: text,
       baseContent: sibling ? sibling.baseContent : content,
       isDirty: sibling?.isDirty ?? false,
-      scrollPosition: 0,
-      cursorPosition: 0,
+      scrollPosition: sibling ? sibling.scrollPosition : scrollPos,
+      cursorPosition: sibling ? sibling.cursorPosition : clampedHead,
       version: 0,
       externalState: sibling?.externalState ?? 'present',
       externalConflict: sibling?.externalConflict ?? false,
@@ -868,8 +977,11 @@ class TabsStore {
     for (const pane of this.panes) {
       const idx = pane.tabs.findIndex(t => t.id === id);
       if (idx === -1) continue;
+      const target = pane.tabs[idx];
+      this.captureViewPosition(target.id, target.filePath);
       const [tab] = pane.tabs.splice(idx, 1);
       savedEditorStates.delete(id);
+      savedScrollSnapshots.delete(id);
       if (pane.activeTabId === id) {
         pane.activeTabId = pane.tabs.length > 0 ? pane.tabs[Math.min(idx, pane.tabs.length - 1)].id : null;
       }
@@ -949,10 +1061,17 @@ class TabsStore {
         }
       }
       this.markWritten(finalPath, content, previousBases, baseContent);
+      if (finalPath !== filePath && projectStore.dirPath && typeof commands.deleteDraftNote === 'function') {
+        commands.deleteDraftNote(projectStore.dirPath, `${filePath}.~recovery`).catch(() => {});
+      }
       // Every write path (auto-save, Cmd+S, save-all, save-on-close) tells
       // project sync, so saved chapters upload without waiting for a scan.
       if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('novelist-file-saved', { detail: { filePath: finalPath } }));
+        window.dispatchEvent(new CustomEvent('novelist-file-saved', {
+          detail: finalPath !== filePath
+            ? { filePath: finalPath, previousPath: filePath }
+            : { filePath: finalPath },
+        }));
       }
       return { status: 'saved', filePath: finalPath };
     });
@@ -987,6 +1106,7 @@ class TabsStore {
     tab.content = content;
     tab.version += 1;
     savedEditorStates.delete(tab.id);
+    savedScrollSnapshots.delete(tab.id);
   }
 
   /**
@@ -1005,6 +1125,7 @@ class TabsStore {
     tab.content = text;
     tab.isDirty = live.isDirty;
     savedEditorStates.delete(id);
+    savedScrollSnapshots.delete(id);
   }
 
   /** The tab of `filePath` holding the newest text: one with a live editor, else the first. */
@@ -1109,8 +1230,10 @@ class TabsStore {
     for (const pane of this.panes) {
       const tab = pane.tabs.find(t => t.id === id);
       if (tab) {
+        const oldPath = tab.filePath;
         tab.filePath = newPath;
         tab.fileName = pathBasename(newPath) || newPath;
+        this.migrateRememberedFilePosition(oldPath, newPath);
         return;
       }
     }
@@ -1132,6 +1255,7 @@ class TabsStore {
         tab.lastSyncedH1 = extractFirstH1(newContent) ?? '';
         // Clear saved editor state so the tab gets a fresh state with new content
         savedEditorStates.delete(id);
+        savedScrollSnapshots.delete(id);
         return;
       }
     }
@@ -1157,6 +1281,7 @@ class TabsStore {
         for (const tab of tabs) this.reloadContent(tab.id, diskContent);
         return true;
       }
+      if (!/\.(md|markdown|txt)$/i.test(filePath)) return false;
       const tab = this.freshestTabForPath(filePath);
       const view = tab ? editorViews.get(tab.id) : undefined;
       if (!tab || !view || isImeComposing(view)) return false;
@@ -1250,6 +1375,8 @@ class TabsStore {
     this.paneSizes = [1];
     this.paneSeq = 1;
     savedEditorStates.clear();
+    savedScrollSnapshots.clear();
+    savedFilePositions.clear();
     if (!options.preserveWorkspace) projectStore.rememberLastOpenFile(null);
   }
 

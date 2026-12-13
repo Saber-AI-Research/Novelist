@@ -56,4 +56,22 @@ describe('[precision] deleteParagraphSpec', () => {
       extensions: [EditorState.readOnly.of(true)],
     }))).toBeNull();
   });
+
+  it('deletes a full multi-line quoted paragraph even when the cursor is on its > prefix', () => {
+    const doc = '> 第一段第一行\n> 第一段第二行\n>\n> 第二段';
+    const nextAtGt = apply(doc, EditorSelection.single(0));
+    expect(nextAtGt.doc.toString()).toBe('> 第二段');
+
+    const nextAfterGt = apply(doc, EditorSelection.single(1));
+    expect(nextAfterGt.doc.toString()).toBe('> 第二段');
+  });
+
+  it('absorbs the > separator cleanly when deleting the first or last paragraph in a multi-paragraph quote', () => {
+    const doc = '> 第一段\n>\n> 第二段\n\n下文';
+    const afterDeleteFirst = apply(doc, EditorSelection.single(doc.indexOf('第一段') + 1));
+    expect(afterDeleteFirst.doc.toString()).toBe('> 第二段\n\n下文');
+
+    const afterDeleteLastQuoted = apply(doc, EditorSelection.single(doc.indexOf('第二段') + 1));
+    expect(afterDeleteLastQuoted.doc.toString()).toBe('> 第一段\n\n下文');
+  });
 });

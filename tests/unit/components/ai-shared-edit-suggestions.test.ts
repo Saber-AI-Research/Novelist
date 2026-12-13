@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   splitEditSuggestions,
+  splitEditSuggestionsForDisplay,
   locateSuggestion,
   EDIT_SUGGESTION_PROTOCOL,
 } from '$lib/components/ai-shared/edit-suggestions';
@@ -89,6 +90,38 @@ describe('ai-shared edit-suggestions locator', () => {
 
   it('returns null when the document no longer contains the text', () => {
     expect(locateSuggestion('已经被改掉的文本。', suggestion)).toBeNull();
+  });
+
+  it('matches CRLF documents cleanly when the suggestion uses LF newlines', () => {
+    const crlfDoc = '第一行\r\n第二行\r\n第三行';
+    const range = locateSuggestion(crlfDoc, {
+      id: 'edit-crlf',
+      search: '第一行\n第二行',
+      replace: '甲\n乙',
+    });
+    expect(range).toEqual({ from: 0, to: 8 });
+    expect(crlfDoc.slice(range!.from, range!.to)).toBe('第一行\r\n第二行');
+  });
+});
+
+describe('ai-shared edit-suggestions streaming display filter', () => {
+  it('conceals an unclosed trailing novelist-edit fence during streaming', () => {
+    const partial = '修改如下：\n\n```novelist-edit\nnote: 润色\n<<<<<<< SEARCH\n旧句子';
+    const res = splitEditSuggestionsForDisplay(partial, true);
+    expect(res.body).toBe('修改如下：');
+    expect(res.suggestions).toEqual([]);
+    expect(res.pendingSuggestion).toBe(true);
+  });
+
+  it('keeps completed suggestions while hiding only a trailing unclosed block', () => {
+    const partial = [
+      block('<<<<<<< SEARCH\n甲\n=======\n乙\n>>>>>>> REPLACE\n'),
+      '```novelist-edit\n<<<<<<< SEARCH\n丙',
+    ].join('\n');
+    const res = splitEditSuggestionsForDisplay(partial, true);
+    expect(res.suggestions).toHaveLength(1);
+    expect(res.suggestions[0].replace).toBe('乙');
+    expect(res.pendingSuggestion).toBe(true);
   });
 });
 

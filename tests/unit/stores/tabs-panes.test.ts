@@ -1,4 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { EditorSelection, EditorState } from '@codemirror/state';
+import { EditorView } from '@codemirror/view';
 
 /**
  * [contract] tabsStore — split-pane management, tab lifecycle, and the
@@ -540,5 +542,47 @@ describe('[contract] tabsStore.moveTabToPaneAt / reorderTabInPane / createPaneWi
     expect(newId).not.toBeNull();
     expect(tabsStore.getPaneTabs('pane-1').map(t => t.filePath)).toEqual(['/a.md']);
     expect(tabsStore.getPaneTabs(newId!).map(t => t.filePath)).toEqual(['/b.md']);
+  });
+});
+
+describe('[contract] tabsStore per-file position memory', () => {
+  it('captures position on tab close, restores it on reopen, migrates on rename, and clears on closeAll', async () => {
+    const doc = 'line1\nline2\nline3\nline4';
+    tabsStore.openTab('/book/ch1.md', doc);
+    const tab1 = tabsStore.activeTab!;
+    const parent = document.createElement('div');
+    document.body.appendChild(parent);
+    const view = new EditorView({
+      parent,
+      state: EditorState.create({
+        doc,
+        selection: EditorSelection.single(6, 11),
+      }),
+    });
+    Object.defineProperty(view.scrollDOM, 'scrollTop', { value: 240, configurable: true });
+    registerEditorView(tab1.id, view);
+
+    await tabsStore.closeTab(tab1.id);
+    unregisterEditorView(tab1.id);
+    view.destroy();
+    document.body.innerHTML = '';
+
+    expect(tabsStore.getRememberedFilePosition('/book/ch1.md')).toMatchObject({
+      anchor: 6,
+      head: 11,
+      scrollTop: 240,
+      docLength: doc.length,
+    });
+
+    tabsStore.openTab('/book/ch1.md', doc);
+    expect(tabsStore.activeTab?.cursorPosition).toBe(11);
+    expect(tabsStore.activeTab?.scrollPosition).toBe(240);
+
+    tabsStore.updatePath('/book/ch1.md', '/book/ch1-renamed.md');
+    expect(tabsStore.getRememberedFilePosition('/book/ch1.md')).toBeUndefined();
+    expect(tabsStore.getRememberedFilePosition('/book/ch1-renamed.md')?.head).toBe(11);
+
+    tabsStore.closeAll();
+    expect(tabsStore.getRememberedFilePosition('/book/ch1-renamed.md')).toBeUndefined();
   });
 });

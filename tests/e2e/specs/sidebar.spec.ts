@@ -240,7 +240,8 @@ test.describe('Sidebar', () => {
   test('file rows show a CJK-aware word count, toggle it off, and mark unsaved files', async ({ app }) => {
     const row = app.getByTestId('sidebar-file-Chapter 1.md');
     // Mock get_writing_stats counts like core count_words_cjk: 16 words.
-    await expect(row.getByTestId('sidebar-row-meta')).toHaveText(/^16 words · /);
+    await expect(row.getByTestId('sidebar-row-meta')).toHaveText('16');
+    await expect(row.getByTestId('sidebar-row-meta')).toHaveAttribute('title', /^16 words · /);
     await expect(row.locator('.tree-name')).toHaveText('Chapter 1');
 
     await row.click();

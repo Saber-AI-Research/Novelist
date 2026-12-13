@@ -21,7 +21,7 @@ use crate::services::projects_folder;
 use crate::services::sync::{self, SyncConfig, SyncStatus};
 use crate::services::webdav::{self, WebDavAuth};
 use crate::AppError;
-use futures_util::stream::{self, StreamExt};
+use futures_util::stream::{self, StreamExt, TryStreamExt};
 use reqwest::{Client, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -1025,14 +1025,17 @@ fn binding_of(
     profile: Option<&AccountProfile>,
 ) -> Result<CloudProjectBinding, AppError> {
     let same_account = profile.is_some_and(|profile| {
-        profile.endpoint == config.webdav_url
+        profile.endpoint.trim_end_matches('/') == config.webdav_url.trim_end_matches('/')
             && profile.username == config.username
-            && profile.remote_directory == config.remote_directory
+            && profile.remote_directory.trim_matches('/')
+                == config.remote_directory.trim_matches('/')
     });
     Ok(CloudProjectBinding {
         linked: config.cloud_account && same_account,
         other_account: config.cloud_account && !same_account,
-        custom_webdav: !config.cloud_account && !config.webdav_url.is_empty(),
+        custom_webdav: !config.cloud_account
+            && !config.webdav_url.is_empty()
+            && (!config.password.is_empty() || config.enabled),
         enabled: config.enabled,
         interval_minutes: config.interval_minutes,
         last_sync: sync::last_sync(project_dir)?,
@@ -1239,20 +1242,26 @@ async fn remote_project(
     let name = if name.is_some() {
         name
     } else {
-        webdav::get_file_if_exists(
+        let card = match webdav::get_file_if_exists(
             client,
             endpoint,
             &format!("{base}/.novelist/sync-name.json"),
             auth,
             MAX_PROJECT_TOML_BYTES,
         )
-        .await?
-        .and_then(|f| serde_json::from_slice::<serde_json::Value>(&f.bytes).ok())
-        .and_then(|v| {
-            v.get("name")
-                .and_then(|s| s.as_str())
-                .and_then(display_name)
-        })
+        .await
+        {
+            Ok(found) => found,
+            // Malformed or oversized card metadata is cosmetic; keep listing the project.
+            Err(AppError::InvalidInput(_)) => None,
+            Err(error) => return Err(error),
+        };
+        card.and_then(|f| serde_json::from_slice::<serde_json::Value>(&f.bytes).ok())
+            .and_then(|v| {
+                v.get("name")
+                    .and_then(|s| s.as_str())
+                    .and_then(display_name)
+            })
     };
     Ok(Some(name))
 }
@@ -1262,9 +1271,11 @@ fn syncs_with(path: &Path, lease: &AccountLease) -> bool {
     path.to_str()
         .and_then(|path| sync::read_sync_config(path).ok())
         .is_some_and(|config| {
-            config.webdav_url == lease.endpoint()
+            config.cloud_account
+                && config.webdav_url.trim_end_matches('/') == lease.endpoint().trim_end_matches('/')
                 && config.username == lease.auth().username
-                && config.remote_directory == lease.remote_directory()
+                && config.remote_directory.trim_matches('/')
+                    == lease.remote_directory().trim_matches('/')
         })
 }
 
@@ -1389,7 +1400,7 @@ async fn list_with(
         .collect();
     let local = local_copies(local_parent, lease);
     // `None`: the folder has no valid identity card naming its ID.
-    let details: Vec<Result<Option<CloudProject>, AppError>> = stream::iter(ids)
+    let details: Vec<Option<CloudProject>> = stream::iter(ids)
         .map(|(project_id, last_modified)| {
             let (client, local, local_times) = (&client, &local, &local_times);
             async move {
@@ -1412,12 +1423,12 @@ async fn list_with(
             }
         })
         .buffered(DETAIL_CONCURRENCY)
-        .collect()
-        .await;
+        .try_collect()
+        .await?;
     let mut projects = Vec::new();
     let mut skipped = 0;
     for detail in details {
-        match detail? {
+        match detail {
             Some(project) => projects.push(project),
             None => skipped += 1,
         }
@@ -1493,6 +1504,7 @@ pub async fn download_project(project_id: &str, parent: &Path) -> Result<CloudDo
     let staged_dir = path_string(staged.path())?;
     // Resolved now: the staging name stops resolving once it is published.
     let staged_sync = sync::SyncData::of(&staged_dir)?;
+    let started = std::time::Instant::now();
     let filled = async {
         sync::write_project_identity(staged.path(), project_id)?;
         sync::save_sync_config_to_disk(
@@ -1508,6 +1520,7 @@ pub async fn download_project(project_id: &str, parent: &Path) -> Result<CloudDo
         sync::perform_sync_with(&staged_dir, Some(&lease)).await
     }
     .await;
+    let download_elapsed = started.elapsed();
     let status = match filled {
         Ok(_) if lease.revoked() => {
             staged_sync.discard()?;
@@ -1548,7 +1561,14 @@ pub async fn download_project(project_id: &str, parent: &Path) -> Result<CloudDo
                 return Err(error);
             }
         };
-        staged_sync.relocate(&path_string(&project)?)?;
+        let project_str = path_string(&project)?;
+        staged_sync.relocate(&project_str)?;
+        crate::services::sync_log::record(
+            &project_str,
+            crate::services::sync_log::SyncKind::Full,
+            download_elapsed,
+            &Ok(status.clone()),
+        );
         project
     };
     Ok(CloudDownload {

@@ -1,6 +1,9 @@
 <script lang="ts">
-  import { aiTalkSettings, PROVIDER_TEMPLATES } from './settings.svelte';
+  import { aiTalkSettings, EXTRA_PROVIDER_TEMPLATES, PROVIDER_TEMPLATES } from './settings.svelte';
   import { aiTalkAutoClose, AI_TALK_AUTO_CLOSE_OPTIONS, type AiTalkAutoClose } from './sessions.svelte';
+  import { buildChatRequest, formatAiError, requiresApiKey } from './openai';
+  import { aiStream, startAiStream } from './host';
+  import { promptPresets } from './presets.svelte';
   import PromptPresetManager from './PromptPresetManager.svelte';
   import { t } from '$lib/i18n';
   import SettingsSwitch from '$lib/components/SettingsSwitch.svelte';
@@ -10,12 +13,17 @@
   let showAdd = $state(false);
   let pendingDelete = $state<string | null>(null);
   let showKey = $state(false);
+  let testing = $state(false);
+  let testResult = $state<{ ok: boolean; text: string } | null>(null);
+
+  const ALL_TEMPLATES = [...PROVIDER_TEMPLATES, ...EXTRA_PROVIDER_TEMPLATES];
 
   function addProfile(templateId?: string) {
     aiTalkSettings.addProfile(templateId);
     showAdd = false;
     pendingDelete = null;
     showKey = false;
+    testResult = null;
   }
 
   function selectProfile(id: string) {
@@ -23,6 +31,7 @@
     pendingDelete = null;
     showKey = false;
     showAdd = false;
+    testResult = null;
   }
 
   function duplicateProfile() {
@@ -30,6 +39,72 @@
     pendingDelete = null;
     showKey = false;
     showAdd = false;
+    testResult = null;
+  }
+
+  async function testConnection() {
+    if (testing) return;
+    const baseUrl = aiTalkSettings.value.baseUrl.trim();
+    const apiKey = aiTalkSettings.value.apiKey;
+    const model = aiTalkSettings.value.model.trim();
+    if (!baseUrl || !model) {
+      testResult = { ok: false, text: t('settings.aiTalk.testFailed', { reason: 'Base URL and Model are required' }) };
+      return;
+    }
+    if (requiresApiKey(baseUrl) && !apiKey.trim()) {
+      testResult = { ok: false, text: t('settings.aiTalk.testFailed', { reason: t('aiTalk.missingApiKey') }) };
+      return;
+    }
+    testing = true;
+    testResult = null;
+    const started = performance.now();
+    try {
+      const req = buildChatRequest({
+        baseUrl,
+        apiKey,
+        model,
+        temperature: aiTalkSettings.value.temperature,
+        messages: [{ role: 'user', content: 'Hi' }],
+        stream: false,
+        maxTokens: 1,
+      });
+      const streamId = await startAiStream(req);
+      let failed: string | null = null;
+      let sawPayload = false;
+      for await (const ev of aiStream(streamId)) {
+        if (ev.kind === 'error') {
+          failed = formatAiError(ev.message, ev.status);
+          break;
+        }
+        if (ev.kind === 'chunk') {
+          sawPayload = true;
+          try {
+            const parsed = JSON.parse(ev.data) as { error?: { message?: string } | string };
+            if (parsed?.error) {
+              failed = formatAiError(ev.data);
+              break;
+            }
+          } catch {
+            // Non-JSON chunk still arrived; treat HTTP 200 payload as reachable.
+          }
+        }
+      }
+      if (failed) {
+        testResult = { ok: false, text: t('settings.aiTalk.testFailed', { reason: failed }) };
+      } else if (sawPayload) {
+        const ms = Math.max(1, Math.round(performance.now() - started));
+        testResult = { ok: true, text: t('settings.aiTalk.testOk', { ms }) };
+      } else {
+        testResult = { ok: false, text: t('settings.aiTalk.testFailed', { reason: 'Empty response' }) };
+      }
+    } catch (e) {
+      testResult = {
+        ok: false,
+        text: t('settings.aiTalk.testFailed', { reason: formatAiError(e instanceof Error ? e.message : String(e)) }),
+      };
+    } finally {
+      testing = false;
+    }
   }
 
   let activeProfile = $derived(
@@ -57,7 +132,7 @@
   </div>
   {#if showAdd}
     <div class="add-options full" data-testid="ai-talk-profile-templates">
-      {#each PROVIDER_TEMPLATES as template}
+      {#each ALL_TEMPLATES as template}
         <button type="button" class="novelist-btn novelist-btn-ghost"
           data-testid="ai-talk-template-{template.id}" onclick={() => addProfile(template.id)}
         >{template.label}</button>
@@ -75,17 +150,23 @@
         onchange={(e) => aiTalkSettings.renameProfile(activeProfile.id, e.currentTarget.value)}
       />
       <button type="button" class="novelist-btn novelist-btn-ghost"
+        data-testid="ai-talk-test-connection" disabled={testing} onclick={testConnection}
+      >{testing ? t('settings.aiTalk.testing') : t('settings.aiTalk.testConnection')}</button>
+      <button type="button" class="novelist-btn novelist-btn-ghost"
         data-testid="ai-talk-profile-duplicate" onclick={duplicateProfile}
       >{t('settings.aiTalk.profileDuplicate')}</button>
       <button type="button" class="novelist-btn novelist-btn-ghost danger"
         data-testid="ai-talk-profile-delete" onclick={() => pendingDelete = activeProfile.id}
       >{t('settings.aiTalk.profileDelete')}</button>
     </div>
+    {#if testResult}
+      <p class="hint test-status" class:ok={testResult.ok} class:err={!testResult.ok} data-testid="ai-talk-test-result">{testResult.text}</p>
+    {/if}
     {#if pendingDelete === activeProfile.id}
       <div class="delete-confirm full" role="group" aria-label={t('settings.aiTalk.profileDelete')}>
         <p>{t('settings.aiTalk.profileDeleteConfirm', { name: activeProfile.label })}</p>
         <button type="button" class="novelist-btn danger" data-testid="ai-talk-profile-delete-confirm"
-          onclick={() => { aiTalkSettings.deleteProfile(activeProfile.id); pendingDelete = null; showKey = false; }}
+          onclick={() => { aiTalkSettings.deleteProfile(activeProfile.id); pendingDelete = null; showKey = false; testResult = null; }}
         >{t('settings.aiTalk.profileDelete')}</button>
         <button type="button" class="novelist-btn novelist-btn-ghost" onclick={() => pendingDelete = null}
         >{t('aiTalk.cancel')}</button>
@@ -98,7 +179,7 @@
       data-testid="ai-talk-base-url"
       spellcheck="false"
       value={aiTalkSettings.value.baseUrl}
-      oninput={(e) => aiTalkSettings.update({ baseUrl: e.currentTarget.value })}
+      oninput={(e) => { testResult = null; aiTalkSettings.update({ baseUrl: e.currentTarget.value }); }}
     />
   </label>
   <label>
@@ -108,8 +189,8 @@
       type={showKey ? 'text' : 'password'}
       data-testid="ai-talk-api-key"
       value={aiTalkSettings.value.apiKey}
-      oninput={(e) => aiTalkSettings.update({ apiKey: e.currentTarget.value })}
-      placeholder="sk-…"
+      oninput={(e) => { testResult = null; aiTalkSettings.update({ apiKey: e.currentTarget.value }); }}
+      placeholder={requiresApiKey(aiTalkSettings.value.baseUrl) ? 'sk-…' : t('settings.aiTalk.apiKeyOptionalLocal')}
       autocomplete="off"
       spellcheck="false"
     />
@@ -124,7 +205,7 @@
     <input
       type="text"
       value={aiTalkSettings.value.model}
-      oninput={(e) => aiTalkSettings.update({ model: e.currentTarget.value })}
+      oninput={(e) => { testResult = null; aiTalkSettings.update({ model: e.currentTarget.value }); }}
     />
   </label>
   <label>
@@ -180,9 +261,18 @@
   <p class="hint">{t('settings.aiTalk.hint')}</p>
 </div>
 
-<div class="prompt-presets-wrap">
-  <PromptPresetManager />
-</div>
+{#if compact}
+  <details class="prompt-presets-wrap compact-presets">
+    <summary class="presets-summary">{t('settings.aiTalk.managePresetsToggle', { count: promptPresets.all.length })}</summary>
+    <div class="presets-drawer-body">
+      <PromptPresetManager />
+    </div>
+  </details>
+{:else}
+  <div class="prompt-presets-wrap">
+    <PromptPresetManager />
+  </div>
+{/if}
 
 <style>
   .prompt-presets-wrap {
@@ -190,6 +280,18 @@
     padding-top: 12px;
     border-top: 1px solid var(--novelist-border);
   }
+  .presets-summary {
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--novelist-text-secondary);
+    user-select: none;
+  }
+  .presets-drawer-body {
+    margin-top: 10px;
+  }
+  .test-status.ok { color: #2da44e; }
+  .test-status.err { color: var(--novelist-error, #c43c3c); }
   .ai-talk-settings {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));

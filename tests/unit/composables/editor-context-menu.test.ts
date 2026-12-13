@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { Transaction } from '@codemirror/state';
+import { EditorSelection, EditorState, Transaction } from '@codemirror/state';
 import { isolateHistory } from '@codemirror/commands';
 
 /**
@@ -233,6 +233,26 @@ describe('[contract] paste', () => {
     m.state = { x: 0, y: 0, hasSelection: true, from: 0, to: 5 };
     await m.paste();
     expect(m.view!.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('formats multi-paragraph clipboard text inside a > blockquote at the snapshot range', async () => {
+    readText.mockResolvedValue('第一段\n\n第二段');
+    const state = EditorState.create({
+      doc: '> ',
+      selection: EditorSelection.cursor(2),
+    });
+    const dispatch = vi.fn();
+    const realShapeView = { state, dispatch, focus: vi.fn() } as unknown as View;
+    const m = menu(realShapeView);
+    m.state = { x: 0, y: 0, hasSelection: false, from: 2, to: 2 };
+
+    await m.paste();
+
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    const spec = dispatch.mock.calls[0]?.[0];
+    const nextState = state.update(spec).state;
+    expect(nextState.doc.toString()).toBe('> 第一段\n>\n> 第二段');
+    expect(nextState.selection.main.head).toBe(nextState.doc.length);
   });
 });
 

@@ -724,6 +724,7 @@ function addLineDecos(state: EditorState, deco: Decoration, from: number, to: nu
 function buildDecorations(view: EditorView): DecorationSet {
   const { state } = view;
   const decos: Range<Decoration>[] = [];
+  const blockquoteLines = new Set<number>();
   const activeLines = activeLineRanges(state);
 
   for (const { from, to } of view.visibleRanges) {
@@ -870,41 +871,41 @@ function buildDecorations(view: EditorView): DecorationSet {
 
         // --- Blockquote ---
         if (node.name === 'Blockquote') {
-          const bqNode = node.node;
-
-          // Line decorations only for the visible part of a long quote
-          addLineDecos(state, Decoration.line({ class: 'cm-novelist-blockquote-line' }),
-            Math.max(node.from, from), Math.min(node.to, to), decos);
-
-          // Find and hide QuoteMark children (including nested)
-          // Use a recursive tree cursor walk to find all QuoteMarks
-          const cursor = bqNode.cursor();
-          const hideQuoteMark = (c: typeof cursor) => {
-            if (c.from < c.to) {
-              decos.push(Decoration.mark({ class: markerClass }).range(c.from, c.to));
-              // Hide trailing space after > (single sliceString, max 1 char)
-              const after = c.to;
-              if (after < node.to && state.doc.sliceString(after, after + 1) === ' ') {
-                decos.push(Decoration.mark({ class: markerClass }).range(after, after + 1));
-              }
+          // Line decorations only for the visible part of a long quote,
+          // deduplicated across nested blockquotes.
+          const visFrom = Math.max(node.from, from);
+          const visTo = Math.min(node.to, to);
+          for (let pos = visFrom; pos <= visTo;) {
+            const line = state.doc.lineAt(pos);
+            if (!blockquoteLines.has(line.number)) {
+              blockquoteLines.add(line.number);
+              decos.push(Decoration.line({ class: 'cm-novelist-blockquote-line' }).range(line.from));
             }
-          };
-          if (cursor.firstChild()) {
-            do {
-              if (cursor.name === 'QuoteMark') hideQuoteMark(cursor);
-              // One level of nesting for nested blockquotes
-              if (cursor.firstChild()) {
-                do {
-                  if (cursor.name === 'QuoteMark') hideQuoteMark(cursor);
-                } while (cursor.nextSibling());
-                cursor.parent();
-              }
-            } while (cursor.nextSibling());
+            pos = line.to + 1;
           }
 
-          // Don't return false — let the tree walker descend to handle
-          // inline formatting inside blockquotes
+          // Descend into children so QuoteMark at any nesting depth, lists,
+          // headings, and inline formatting inside blockquotes are handled.
           return;
+        }
+
+        if (node.name === 'QuoteMark') {
+          if (node.from < node.to) {
+            if (cursorInside) {
+              decos.push(
+                Decoration.mark({ class: 'cm-novelist-marker-visible' }).range(node.from, node.to),
+              );
+            } else {
+              const line = state.doc.lineAt(node.from);
+              const isNested = state.doc.sliceString(line.from, node.from).includes('>');
+              decos.push(
+                Decoration.mark({
+                  class: isNested ? 'cm-novelist-quote-nested' : 'cm-novelist-hidden',
+                }).range(node.from, node.to),
+              );
+            }
+          }
+          return false;
         }
 
         // --- FencedCode ---
