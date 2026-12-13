@@ -14,6 +14,9 @@ import { uiStore } from '$lib/stores/ui.svelte';
 import { platform } from '$lib/stores/platform.svelte';
 import { handleCliOpen, openProjectInThisWindow } from '$lib/services/cli-open';
 import { routeSingleFileOpen, wireFileRoutingBids } from '$lib/services/file-route';
+import { respondToAgentBridgeRequest } from '$lib/services/agent-bridge';
+import { agentBridgeStore } from '$lib/stores/agent-bridge.svelte';
+import type { AgentBridgeRequest } from '$lib/ipc/commands';
 import { pathBasename, pathDirname, pathStartsWithChild } from '$lib/utils/path';
 
 export type AppEventContext = {
@@ -106,6 +109,8 @@ export function wireAppEvents(ctx: AppEventContext): () => void {
   let unlistenRecentProjectsUpdated: (() => void) | null = null;
 
   let unlistenCliOpen: (() => void) | null = null;
+  let unlistenAgentBridge: (() => void) | null = null;
+  let unlistenAgentBridgeStatus: (() => void) | null = null;
   let disposed = false;
   const pendingExternalChanges = new Map<string, QueuedExternalChange>();
   const imeDeferredChanges = new Map<string, QueuedExternalChange>();
@@ -510,6 +515,19 @@ export function wireAppEvents(ctx: AppEventContext): () => void {
     }
   }, fn => { unlistenFileRenamed = fn; });
 
+  // Agent live bridge (MCP phase 2): requests from `novelist mcp`, sent only
+  // while the author has the bridge turned on.
+  bindEvent<AgentBridgeRequest>('agent-bridge-request', async (event) => {
+    if (notForThisWindow(event.payload.target_label)) return;
+    await respondToAgentBridgeRequest(event.payload);
+  }, fn => { unlistenAgentBridge = fn; });
+  agentBridgeStore.init()
+    .then((fn) => {
+      if (disposed) fn();
+      else unlistenAgentBridgeStatus = fn;
+    })
+    .catch((e) => reportEventError('agent-bridge-status', e));
+
   // Backend background cleanup of recent projects completed — refresh our
   // in-memory list. The event payload is the filtered list.
   bindEvent<RecentProject[]>('recent-projects-updated', (event) => {
@@ -552,6 +570,8 @@ export function wireAppEvents(ctx: AppEventContext): () => void {
     unlistenFileRenamed?.();
     unlistenRecentProjectsUpdated?.();
     unlistenCliOpen?.();
+    unlistenAgentBridge?.();
+    unlistenAgentBridgeStatus?.();
     window.clearInterval(refreshInterval);
     window.clearInterval(externalPollInterval);
     document.removeEventListener('visibilitychange', handleForeground);

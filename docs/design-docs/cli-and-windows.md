@@ -109,6 +109,22 @@ The bundled shim ships under `core/bundled-cli/`:
   single-instance plugin handles dedup.
 - `novelist.cmd` — Windows launcher using `start ""`.
 
+Both shims special-case `novelist mcp`: it runs the binary in the
+foreground (`exec "$BIN" "$@"` / `"%NOVELIST_EXE%" %*`) so the agent's
+stdin/stdout pipes reach the server, and the exit code is passed back.
+Detaching would cut the pipes.
+
+## `novelist mcp` subcommand
+
+`run()` checks `argv[1] == "mcp"` before `handle_early_exit_flags()`,
+`portable::init()`'s normal path, the single-instance plugin and
+`tauri::Builder`. The branch calls `portable::init()` itself, logs to
+stderr only (`NOVELIST_MCP_LOG`, default `warn`), and never forwards to a
+running instance or opens a window. It is compiled only for desktop with
+the `mcp` Cargo feature (on by default). A folder literally named `mcp`
+is opened with `novelist ./mcp`. Behavior and tools:
+[mcp-agent-interface.md](mcp-agent-interface.md).
+
 The in-app installer (`commands::cli_shim::install_cli_shim`) symlinks
 the macOS/Linux shim to `/usr/local/bin/novelist`; on Windows it copies
 to `%LOCALAPPDATA%\Novelist\bin\novelist.cmd` and the dialog instructs
@@ -130,9 +146,12 @@ and let the user decide.
 
 ## Tests
 
-- `core/src/services/cli.rs` — 14 unit tests covering files, folders,
+- `core/src/services/cli.rs` — 16 unit tests covering files, folders,
   flags, relative paths, `--`, `--goto=` form, Windows drive letters,
-  unknown flag forward-compat, and help text shape.
+  unknown flag forward-compat, and help text shape (including the `mcp`
+  command section).
+- `core/tests/mcp_stdio.rs` — runs the real binary as `novelist mcp` and
+  asserts stdout carries only JSON-RPC.
 - `tests/unit/composables/app-events.test.ts` — drains
   `get_pending_open_projects` / `get_pending_open_files`, asserts
   `cli-open` listener registration and teardown bookkeeping, and covers

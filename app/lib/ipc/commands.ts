@@ -300,6 +300,14 @@ export const commands = {
 	submitFileOpenBid: (bidId: number, windowLabel: string, canClaim: boolean, hasProject: boolean) => typedError<null, string>(__TAURI_INVOKE("submit_file_open_bid", { bidId, windowLabel, canClaim, hasProject })),
 	cliShimStatus: () => typedError<CliShimStatus, string>(__TAURI_INVOKE("cli_shim_status")),
 	installCliShim: () => typedError<CliShimStatus, string>(__TAURI_INVOKE("install_cli_shim")),
+	getAgentBridgeStatus: () => typedError<AgentBridgeStatus, string>(__TAURI_INVOKE("get_agent_bridge_status")),
+	setAgentBridgeEnabled: (enabled: boolean) => typedError<AgentBridgeStatus, string>(__TAURI_INVOKE("set_agent_bridge_enabled", { enabled })),
+	disconnectAgentBridgeClients: () => typedError<AgentBridgeStatus, string>(__TAURI_INVOKE("disconnect_agent_bridge_clients")),
+	/**
+	 *  A window's answer to an `agent-bridge-request`. `payload` is JSON text:
+	 *  the result when `ok`, otherwise `{code, message}`.
+	 */
+	agentBridgeRespond: (requestId: number, ok: boolean, payload: string) => typedError<null, string>(__TAURI_INVOKE("agent_bridge_respond", { requestId, ok, payload })),
 	/**
 	 *  Read a Markdown image through a project/document capability. `reference`
 	 *  remains relative to `base_dir`; both are confined under `allowed_root`.
@@ -575,6 +583,28 @@ export const commands = {
 };
 
 /* Types */
+/**  `agent-bridge-request` event payload, sent to one window. */
+export type AgentBridgeRequest = {
+	request_id: number,
+	target_label: string,
+	method: string,
+	/**  JSON text of the method's parameters. */
+	params: string,
+};
+
+export type AgentBridgeStatus = {
+	/**  This build can host the bridge (desktop with the `mcp` feature). */
+	available: boolean,
+	/**  The author's saved choice; off by default. */
+	enabled: boolean,
+	/**  The local endpoint is up. */
+	listening: boolean,
+	/**  Names of the authenticated agents connected now. */
+	clients: string[],
+	/**  Why the endpoint could not start, if it failed. */
+	error: string | null,
+};
+
 export type AiFetchRequest = {
 	/**
 	 *  Full URL. Must be https:// (http:// allowed only for localhost for
@@ -1506,6 +1536,8 @@ export type PlatformCapabilities = {
 	/**  The updater plugin is registered (desktop, not portable). */
 	self_update: boolean,
 	cli_shim: boolean,
+	/**  The live bridge for `novelist mcp` agents can run (desktop, `mcp` feature). */
+	agent_bridge: boolean,
 	/**
 	 *  OS file-system events. Without it, `poll_external_changes` is the only
 	 *  external-change detector; open-file tracking works everywhere.

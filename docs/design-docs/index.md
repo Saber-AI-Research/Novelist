@@ -1,6 +1,6 @@
 # Design Docs Index
 
-Last updated: 2026-11-03
+Last updated: 2026-12-07
 
 This directory holds the durable design record for Novelist. Historical
 implementation plans live in `docs/exec-plans/`; this directory is for the
@@ -18,6 +18,7 @@ decisions that still guide future work.
 | Settings overlay model | [settings.md](settings.md) |
 | CLI entry point and window routing | [cli-and-windows.md](cli-and-windows.md) |
 | Feature boundaries | [feature-boundaries.md](feature-boundaries.md) |
+| MCP server and opt-in editor bridge for external agents (phases 1–2 implemented) | [mcp-agent-interface.md](mcp-agent-interface.md) |
 
 ## Quality And Operations
 

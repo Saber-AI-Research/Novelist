@@ -142,12 +142,13 @@ test.describe('mobile shell', () => {
       await expect(status).toBeVisible();
       await expect(app.getByTestId('status-file-name')).toHaveText(filename);
       await expect.poll(async () => status.evaluate(el => el.scrollHeight <= el.clientHeight + 1)).toBe(true);
-      const row = await status.boundingBox();
-      const bar = await app.getByTestId('mobile-panel-bar').boundingBox();
-      const words = await app.getByTestId('status-word-count').boundingBox();
-      expect(row).not.toBeNull(); expect(bar).not.toBeNull(); expect(words).not.toBeNull();
-      expect(bar!.y).toBeGreaterThanOrEqual(row!.y + row!.height - 1);
-      expect(words!.y + words!.height).toBeLessThanOrEqual(row!.y + row!.height + 1);
+      await expect.poll(() => app.evaluate(() => {
+        const row = document.querySelector('[data-testid="status-bar"]')?.getBoundingClientRect();
+        const bar = document.querySelector('[data-testid="mobile-panel-bar"]')?.getBoundingClientRect();
+        const words = document.querySelector('[data-testid="status-word-count"]')?.getBoundingClientRect();
+        if (!row || !bar || !words) return false;
+        return bar.y >= row.y + row.height - 1 && words.y + words.height <= row.y + row.height + 1;
+      })).toBe(true);
       await app.screenshot({ path: testInfo.outputPath(`footer-${width}.png`) });
     }
   });

@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `novelist mcp`: a local stdio MCP server so your own agents (Claude Code,
+  Codex, Cursor, Claude Desktop) can read, search and edit a project with
+  Novelist's chapter order, CJK word counts and file formats. Access is
+  limited to the named projects and a `read-only` / `write` / `full` mode;
+  every change is journaled and can be undone with `revert_agent_change`, and
+  deletion goes to the system Trash. No port, no network, no sync. See
+  `docs/references/agent-mcp.md`.
+- Settings → Editor → Agents → "Allow agents to use the editor" (desktop, off
+  by default): connected agents can see the open document and selection and
+  edit open documents as one undoable step that Novelist saves, without the
+  external-change dialog. Your unsaved text is kept; agent words are not
+  counted in writing statistics. The status bar shows connected agents and
+  disconnects them on click.
 - Android and iOS native project sources with shared platform-capability IPC,
   desktop-only API isolation, Android API 26 / iOS 16 minimums, and iPhone/iPad
   device-family configuration. Release mobile builds do not enable WebView

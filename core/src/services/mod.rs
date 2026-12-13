@@ -9,6 +9,11 @@ pub mod cloud;
 #[cfg(not(mobile))]
 pub(crate) mod credential_access;
 pub mod file_routing;
+// Sidebar order for `novelist mcp`; the GUI sorts in TypeScript.
+#[cfg(all(desktop, feature = "mcp"))]
+pub mod agent_bridge;
+#[cfg(all(desktop, feature = "mcp"))]
+pub mod file_sort;
 pub mod file_tree_meta;
 pub mod file_watcher;
 pub mod image_host;

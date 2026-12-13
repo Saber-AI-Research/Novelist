@@ -145,6 +145,21 @@ async fn write_projects_with(
         .map_err(|error| AppError::Custom(format!("Recent projects write failed: {error}")))?
 }
 
+/// Recent project paths in list order, for `novelist mcp --all-recent`.
+/// Strictly read-only: unlike [`get_recent_projects`] it never moves a
+/// corrupt list aside or prunes missing entries (that is the GUI's job).
+#[cfg(all(desktop, feature = "mcp"))]
+pub(crate) fn recent_project_paths_readonly() -> Vec<String> {
+    let Ok(bytes) = std::fs::read(recent_projects_path()) else {
+        return Vec::new();
+    };
+    let Ok(mut projects) = serde_json::from_slice::<Vec<RecentProject>>(&bytes) else {
+        return Vec::new();
+    };
+    sort_projects(&mut projects);
+    projects.into_iter().map(|project| project.path).collect()
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn get_recent_projects(app: tauri::AppHandle) -> Result<Vec<RecentProject>, AppError> {

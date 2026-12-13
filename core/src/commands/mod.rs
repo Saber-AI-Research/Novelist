@@ -1,5 +1,6 @@
 pub mod account;
 pub mod account_config;
+pub mod agent_bridge;
 pub mod ai_bridge;
 pub mod ai_files;
 pub mod bench;

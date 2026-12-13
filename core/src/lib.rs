@@ -2,6 +2,8 @@ mod commands;
 mod error;
 #[cfg(target_os = "android")]
 mod logcat;
+#[cfg(all(desktop, feature = "mcp"))]
+mod mcp;
 mod menu;
 mod models;
 mod services;
@@ -31,6 +33,10 @@ use commands::account_config::{
 #[cfg(feature = "sync")]
 use commands::account_config::{
     account_config_remove_restored_webdav, account_config_restore_webdav, account_config_webdav,
+};
+use commands::agent_bridge::{
+    agent_bridge_respond, disconnect_agent_bridge_clients, get_agent_bridge_status,
+    set_agent_bridge_enabled,
 };
 use commands::ai_bridge::{
     ai_fetch_stream_cancel, ai_fetch_stream_start, ai_fetch_stream_start_ready, AiBridgeState,
@@ -460,6 +466,10 @@ macro_rules! app_commands {
             submit_file_open_bid,
             cli_shim_status,
             install_cli_shim,
+            get_agent_bridge_status,
+            set_agent_bridge_enabled,
+            disconnect_agent_bridge_clients,
+            agent_bridge_respond,
             read_image_bytes,
             upload_image_qiniu,
             upload_image_aliyun_oss,
@@ -560,6 +570,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
         // payload type must be registered explicitly or it vanishes from the
         // generated bindings — app-events.svelte.ts imports it.
         .typ::<CliOpenPayload>()
+        .typ::<crate::commands::agent_bridge::AgentBridgeRequest>()
         // PublishError + UnsupportedUpdateReason: no command currently
         // returns these directly (commands funnel through AppError string
         // per repo convention), so specta cannot infer they should be
@@ -622,6 +633,17 @@ pub fn run() {
         "run.begin socket={:?}",
         std::env::var("TAURI_PLAYWRIGHT_SOCKET")
     ));
+    // `novelist mcp`: the headless agent server. Branch before anything that
+    // assumes a GUI process (single-instance forwarding would hand the
+    // request to a running app and exit; startup logging writes to stdout,
+    // which belongs to the JSON-RPC stream).
+    #[cfg(all(desktop, feature = "mcp"))]
+    {
+        let argv: Vec<String> = std::env::args().collect();
+        if crate::mcp::is_invocation(&argv) {
+            std::process::exit(crate::mcp::run_from_argv(&argv));
+        }
+    }
     // Early-exit flags (--version, --help) must work even if the portable
     // data directory is unwritable. Run them before portable::init() so a
     // read-only USB stick doesn't crash CLI introspection. Mobile has no
@@ -917,6 +939,20 @@ pub fn run() {
 
             builder.mount_events(app);
 
+            // Agent live bridge: off unless the author enabled it; then the
+            // local endpoint starts with the app.
+            #[cfg(all(desktop, feature = "mcp"))]
+            {
+                let bridge = crate::services::agent_bridge::AgentBridge::new(
+                    crate::services::portable::novelist_home().to_path_buf(),
+                );
+                bridge.attach(std::sync::Arc::new(
+                    crate::services::agent_bridge::TauriFrontend(app.handle().clone()),
+                ));
+                bridge.start_if_enabled();
+                app.manage(bridge);
+            }
+
             // macOS chrome tweaks — run after the main window exists.
             #[cfg(target_os = "macos")]
             match app.get_webview_window("main") {
@@ -967,6 +1003,13 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {
+            #[cfg(all(desktop, feature = "mcp"))]
+            if matches!(event, tauri::RunEvent::Exit) {
+                if let Some(bridge) = app.try_state::<crate::services::agent_bridge::AgentBridge>()
+                {
+                    bridge.stop();
+                }
+            }
             #[cfg(feature = "e2e-testing")]
             if matches!(event, tauri::RunEvent::Ready) {
                 log_native_e2e_startup("event.ready");

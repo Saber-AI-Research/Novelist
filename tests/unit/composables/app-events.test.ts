@@ -218,6 +218,7 @@ describe('[contract] wireAppEvents — listener setup', () => {
     await wire();
     const names = hoisted.listen.mock.calls.map((c: any) => c[0]).sort();
     expect.soft(names, 'listen() event names').toEqual([
+      'agent-bridge-request',
       'cli-open',
       'directory-changed',
       'file-changed',
@@ -239,8 +240,9 @@ describe('[contract] wireAppEvents — listener setup', () => {
     teardown();
     // One unlisten per: open-file, open-file-deliver, file-open-bid-request
     // (returned by wireFileRoutingBids), cli-open, file-changed,
-    // directory-changed, file-renamed, recent-projects-updated, drag-drop.
-    expect(hoisted.unlisten).toHaveBeenCalledTimes(8);
+    // directory-changed, file-renamed, recent-projects-updated,
+    // agent-bridge-request, drag-drop.
+    expect(hoisted.unlisten).toHaveBeenCalledTimes(9);
     expect(removeSpy).toHaveBeenCalledWith('novelist-goto-line', expect.any(Function));
     removeSpy.mockRestore();
   });

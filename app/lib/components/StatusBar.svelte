@@ -2,6 +2,7 @@
   import { projectStore } from '$lib/stores/project.svelte';
   import { tabsStore } from '$lib/stores/tabs.svelte';
   import { t } from '$lib/i18n';
+  import { agentBridgeStore } from '$lib/stores/agent-bridge.svelte';
 
   interface Props {
     wordCount?: number;
@@ -39,6 +40,16 @@
   {/if}
 
   <span class="ml-auto flex items-center gap-2">
+    {#if agentBridgeStore.connected}
+      <button
+        type="button"
+        class="status-agent"
+        data-testid="status-agent-connected"
+        title={t('status.agentDisconnect')}
+        onclick={() => agentBridgeStore.disconnect()}
+      >{t('status.agentConnected', { names: agentBridgeStore.status.clients.join(', ') })}</button>
+      <span class="opacity-50">·</span>
+    {/if}
     {#if activeFileName}
       <span data-testid="status-file-name">{activeFileName}</span>
       {#if fileSize}
@@ -52,6 +63,17 @@
 </div>
 
 <style>
+  .status-agent {
+    color: var(--novelist-accent);
+    background: none;
+    border: none;
+    padding: 0;
+    font: inherit;
+    cursor: pointer;
+  }
+  .status-agent:hover {
+    text-decoration: underline;
+  }
   :global(html[data-layout='phone']) .status-cursor,
   :global(html[data-layout='phone']) .status-cursor-sep {
     display: none;

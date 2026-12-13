@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { compareByMode, type SortMode } from '$lib/utils/file-sort';
+import sharedCasesRaw from '../../fixtures/file-sort-cases.json?raw';
 
 interface F { name: string; is_dir: boolean; mtime?: number; ctime?: number; relPath?: string; }
 
@@ -99,5 +100,29 @@ describe('compareByMode', () => {
       'custom',
       order
     )).toEqual(['子目录', '总纲.md', '爽点规划.md', '新增笔记.md']);
+  });
+});
+
+// Shared with the Rust port (`core/src/services/file_sort.rs`), which the
+// MCP project overview uses to list documents in sidebar order.
+
+interface SharedCase {
+  label: string;
+  mode: SortMode;
+  customOrder?: string[];
+  entries: Array<{ name: string; is_dir?: boolean; mtime?: number; ctime?: number; relPath?: string }>;
+  expected: string[];
+}
+
+describe('compareByMode shared fixture table', () => {
+  it('matches the Rust implementation case by case', () => {
+    const cases = JSON.parse(sharedCasesRaw) as SharedCase[];
+    expect(cases.length).toBeGreaterThanOrEqual(10);
+    for (const c of cases) {
+      const order = new Map<string, number>();
+      (c.customOrder ?? []).forEach((path, index) => { if (!order.has(path)) order.set(path, index); });
+      const input: F[] = c.entries.map((e) => ({ ...e, is_dir: e.is_dir ?? false }));
+      expect.soft(sortNames(input, c.mode, order), c.label).toEqual(c.expected);
+    }
   });
 });

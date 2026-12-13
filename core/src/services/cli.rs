@@ -194,6 +194,11 @@ Options:\n\
   -g, --goto FILE:LINE[:COL]\n\
                           Open FILE and jump to LINE (and optionally COL)\n\
 \n\
+Commands:\n\
+  mcp [options]           Serve projects to an AI agent over the Model\n\
+                          Context Protocol (stdio). See `{program} mcp --help`.\n\
+                          To open a folder named mcp, use `{program} ./mcp`.\n\
+\n\
 Examples:\n\
   {program} chapter1.md\n\
   {program} ~/novels/my-book\n\
@@ -342,5 +347,24 @@ mod tests {
         assert!(h.contains("0.2.3"));
         assert!(h.contains("--new-window"));
         assert!(h.contains("--goto"));
+    }
+
+    #[test]
+    fn help_text_lists_the_mcp_command() {
+        let h = help_text("novelist", "0.2.3");
+        assert!(h.contains("mcp [options]"));
+        assert!(h.contains("novelist mcp --help"));
+    }
+
+    /// `mcp` is a subcommand only in first position; anywhere else it is an
+    /// ordinary path, and `./mcp` opens a folder of that name.
+    #[cfg(all(desktop, feature = "mcp"))]
+    #[test]
+    fn mcp_is_recognised_only_as_the_first_argument() {
+        assert!(crate::mcp::is_invocation(&argv(&["mcp"])));
+        assert!(crate::mcp::is_invocation(&argv(&["mcp", "--mode", "full"])));
+        assert!(!crate::mcp::is_invocation(&argv(&["chapter.md", "mcp"])));
+        assert!(!crate::mcp::is_invocation(&argv(&["./mcp"])));
+        assert!(!crate::mcp::is_invocation(&argv(&[])));
     }
 }
