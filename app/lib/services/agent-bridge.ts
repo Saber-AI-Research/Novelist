@@ -25,7 +25,7 @@ import { commands, type AgentBridgeRequest } from '$lib/ipc/commands';
 import { agentEditAnnotation } from '$lib/editor/annotations';
 import { isImeComposing } from '$lib/editor/ime-guard';
 import { FILE_SIZE_READONLY } from '$lib/editor/size-tiers';
-import { extensionStore } from '$lib/stores/extensions.svelte';
+import { isStructuredFile } from '$lib/utils/file-types';
 import { projectStore } from '$lib/stores/project.svelte';
 import {
   getEditorView,
@@ -79,12 +79,8 @@ function refText(ref: DocRef): string {
   return typeof ref === 'string' ? ref : ref.toString();
 }
 
-/** CodeMirror text tab (not kanban, canvas or a plugin file editor). */
 function isTextEditorFile(path: string): boolean {
-  const lower = path.toLowerCase();
-  if (lower.endsWith('.kanban') || lower.endsWith('.canvas')) return false;
-  const name = path.split(/[\\/]/).pop() ?? path;
-  return !extensionStore.getFileHandler(name);
+  return !isStructuredFile(path);
 }
 
 /** Mirrors Editor.svelte: files from 3.5 MB open read-only. */

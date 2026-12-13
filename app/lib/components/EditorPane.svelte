@@ -3,13 +3,16 @@
   import ErrorBoundary from '$lib/components/ErrorBoundary.svelte';
   import { tabsStore } from '$lib/stores/tabs.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
-  import { extensionStore } from '$lib/stores/extensions.svelte';
+  import { commandRegistry } from '$lib/stores/commands.svelte';
+  import { projectStore } from '$lib/stores/project.svelte';
+  import { isStructuredFile } from '$lib/utils/file-types';
   import { SIDEBAR_PATH_MIME, handlePaneDrop, type PaneDropEdge } from '$lib/services/pane-drop';
   import { t } from '$lib/i18n';
   import type { HeadingItem } from '$lib/editor/outline';
 
   const loadEditor = () => import('$lib/components/Editor.svelte');
-  const loadPluginFileEditor = () => import('$lib/components/PluginFileEditor.svelte');
+  const loadStudyEditor = () => import('$lib/components/chapters/StudyEditor.svelte');
+  const loadTranslationEditor = () => import('$lib/components/chapters/TranslationEditor.svelte');
   const loadCanvasFileEditor = () => import('$lib/components/CanvasFileEditor.svelte');
   const loadKanbanFileEditor = () => import('$lib/components/KanbanFileEditor.svelte');
 
@@ -51,12 +54,14 @@
   let editorRef = $state<EditorRef>(undefined);
 
   $effect(() => {
-    onmetrics(paneId, { wordCount, cursorLine, cursorCol, headings, editorRef });
+    // A board or chapter must never inherit the previous manuscript's outline or save target.
+    onmetrics(paneId, !activeTab || isStructuredFile(activeTab.filePath)
+      ? { wordCount: 0, cursorLine: 1, cursorCol: 1, headings: [], editorRef: undefined }
+      : { wordCount, cursorLine, cursorCol, headings, editorRef });
   });
 
   const activeTab = $derived(tabsStore.getPaneActiveTab(paneId));
-  const fileName = $derived(activeTab?.fileName ?? '');
-  const lower = $derived(fileName.toLowerCase());
+  const lower = $derived(activeTab?.filePath.toLowerCase() ?? '');
 
   // Edge drop zones (left/center/right) shown while a file or tab is dragging.
   const dragActive = $derived(uiStore.sidebarFileDragActive || uiStore.tabDragActive);
@@ -111,37 +116,43 @@
         {#await loadKanbanFileEditor() then { default: KanbanFileEditor }}
           <ErrorBoundary><KanbanFileEditor {paneId} /></ErrorBoundary>
         {/await}
+      {:else if lower.endsWith('.litstudy')}
+        {#await loadStudyEditor() then { default: StudyEditor }}
+          {#key JSON.stringify([activeTab.id, activeTab.filePath, activeTab.version, projectStore.generation])}
+            <ErrorBoundary><StudyEditor {paneId} tab={activeTab} /></ErrorBoundary>
+          {/key}
+        {/await}
+      {:else if lower.endsWith('.novtrans')}
+        {#await loadTranslationEditor() then { default: TranslationEditor }}
+          {#key JSON.stringify([activeTab.id, activeTab.filePath, activeTab.version, projectStore.generation])}
+            <ErrorBoundary><TranslationEditor {paneId} tab={activeTab} /></ErrorBoundary>
+          {/key}
+        {/await}
       {:else}
-        {@const fileHandler = extensionStore.getFileHandler(fileName)}
-        {#if fileHandler}
-          {#await loadPluginFileEditor() then { default: PluginFileEditor }}
-            <ErrorBoundary><PluginFileEditor extension={fileHandler} {paneId} /></ErrorBoundary>
-          {/await}
-        {:else}
-          {#await loadEditor() then { default: Editor }}
-            <ErrorBoundary>
-              <Editor
-                {paneId}
-                bind:wordCount
-                bind:cursorLine
-                bind:cursorCol
-                bind:headings
-                bind:this={editorRef}
-              />
-            </ErrorBoundary>
-          {/await}
-        {/if}
+        {#await loadEditor() then { default: Editor }}
+          <ErrorBoundary>
+            <Editor
+              {paneId}
+              bind:wordCount
+              bind:cursorLine
+              bind:cursorCol
+              bind:headings
+              bind:this={editorRef}
+            />
+          </ErrorBoundary>
+        {/await}
       {/if}
     {:else}
-      <div class="flex items-center justify-center h-full" style="color: var(--novelist-text-tertiary, var(--novelist-text-secondary));">
-        <div class="text-center">
-          {#if isPrimary}
-            <p style="font-size: 1.3rem; font-weight: 500; margin-bottom: 6px; color: var(--novelist-text-secondary);">{t('app.name')}</p>
-            <p style="font-size: 0.95rem;">{t('app.openFolder')}</p>
-          {:else}
-            <p style="font-size: 0.95rem;">{t('app.openFile')}</p>
-          {/if}
-        </div>
+      <div class="empty-pane">
+        {#if isPrimary}
+          <p class="empty-project">{projectStore.name || t('app.name')}</p>
+          <button type="button" data-testid="empty-new-file" onclick={() => {
+            tabsStore.setActivePane(paneId);
+            commandRegistry.execute('new-file');
+          }}>{t('welcome.newFile')}</button>
+        {:else}
+          <p>{t('app.openFile')}</p>
+        {/if}
       </div>
     {/if}
 
@@ -177,6 +188,35 @@
 </div>
 
 <style>
+  .empty-pane {
+    height: 100%;
+    display: grid;
+    justify-items: center;
+    align-content: center;
+    gap: 1rem;
+    color: var(--novelist-text-secondary);
+    padding: 1.5rem;
+    text-align: center;
+  }
+  .empty-project {
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    font-family: var(--novelist-editor-font);
+    font-size: 1.25rem;
+  }
+  .empty-pane button {
+    padding: 0.55rem 1.2rem;
+    min-height: 44px;
+    border: 1px solid var(--novelist-border);
+    border-radius: 6px;
+    color: var(--novelist-text);
+    background: var(--novelist-bg);
+    cursor: pointer;
+  }
+  .empty-pane button:hover, .empty-pane button:focus-visible {
+    border-color: var(--novelist-accent);
+    color: var(--novelist-accent);
+  }
   .pane-drop-zone {
     position: absolute;
     top: 0;

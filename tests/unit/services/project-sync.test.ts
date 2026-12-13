@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  project: { dirPath: '/project' as string | null },
+  project: { dirPath: '/project' as string | null, generation: 1 },
   tab: { id: 'chapter', externalConflict: false },
-  save: vi.fn(), flush: vi.fn(), settled: vi.fn(), view: vi.fn(),
+  save: vi.fn(), flush: vi.fn(), view: vi.fn(),
   readFile: vi.fn(), findAllByPath: vi.fn(() => [] as { id: string }[]), reloadContent: vi.fn(),
   config: vi.fn(), sync: vi.fn(), resolve: vi.fn(), settings: vi.fn(),
 }));
@@ -14,8 +14,8 @@ vi.mock('$lib/stores/tabs.svelte', () => ({
     saveAllDirty: mocks.save,
     findAllByPath: mocks.findAllByPath,
     reloadContent: mocks.reloadContent,
+    isTabImeComposing: (id: string) => !!mocks.view(id)?.composing,
   },
-  getEditorView: mocks.view,
 }));
 vi.mock('$lib/stores/ui.svelte', () => ({ uiStore: { openSettings: mocks.settings } }));
 vi.mock('$lib/ipc/commands', () => ({
@@ -27,7 +27,6 @@ vi.mock('$lib/ipc/commands', () => ({
   },
 }));
 vi.mock('$lib/services/project-switch-coordinator', () => ({ flushProjectSwitch: mocks.flush }));
-vi.mock('$lib/services/plugin-document-sessions', () => ({ pluginDocumentSessions: { settled: mocks.settled } }));
 vi.mock('$lib/i18n', () => ({ t: (key: string) => key }));
 
 import { syncCurrentProject, resolveProjectSyncConflict } from '$lib/services/project-sync';
@@ -40,7 +39,6 @@ beforeEach(() => {
   Object.assign(projectSync, { projectDir: null, busy: false, outcome: 'idle' });
   mocks.save.mockResolvedValue(true);
   mocks.flush.mockResolvedValue(undefined);
-  mocks.settled.mockResolvedValue(undefined);
   mocks.config.mockResolvedValue({ status: 'ok', data: { enabled: true } });
   mocks.sync.mockResolvedValue({ status: 'ok', data: {
     last_sync: '2026-11-05T12:00:00Z', errors: [], conflicts: [], in_progress: false,
@@ -53,10 +51,9 @@ describe('[regression] conflict resolution write barriers', () => {
     const order: string[] = [];
     mocks.save.mockImplementation(async () => { order.push('save'); return true; });
     mocks.flush.mockImplementation(async () => { order.push('flush'); });
-    mocks.settled.mockImplementation(async () => { order.push('settled'); });
     mocks.resolve.mockImplementation(async () => { order.push('resolve'); return { status: 'ok', data: 'chapter.remote-copy.md' }; });
     expect(await resolveProjectSyncConflict('/project', 'chapter.md', 'keep_both')).toBe('chapter.remote-copy.md');
-    expect(order).toEqual(['save', 'flush', 'settled', 'resolve']);
+    expect(order).toEqual(['save', 'flush', 'resolve']);
     expect(mocks.resolve).toHaveBeenCalledWith('/project', 'chapter.md', 'keep_both');
     expect(projectSync.busy).toBe(false);
   });
@@ -168,6 +165,31 @@ describe('[regression] manual project sync write barriers', () => {
     await syncCurrentProject();
     expect(projectSync.outcome).toBe('error');
     expect(mocks.settings).toHaveBeenCalledWith('sync');
+  });
+
+  it('defers a downloaded file when a draft changes during the disk read', async () => {
+    const tab = { id: 'tab-chapter', isDirty: false, content: 'old' };
+    mocks.findAllByPath.mockReturnValue([tab]);
+    mocks.readFile.mockImplementation(async () => {
+      tab.isDirty = true;
+      tab.content = 'typed while reading';
+      return { status: 'ok', data: 'remote' };
+    });
+    const completed = vi.fn();
+    window.addEventListener('novelist-sync-completed', completed, { once: true });
+    await resolveProjectSyncConflict('/project', 'chapter.md', 'keep_remote');
+    expect(mocks.reloadContent).not.toHaveBeenCalled();
+    expect(completed.mock.calls[0][0].detail.deferredPath).toBe('/project/chapter.md');
+  });
+
+  it('ignores a late read after the same project was reopened', async () => {
+    mocks.findAllByPath.mockReturnValue([{ id: 'tab-chapter' }]);
+    mocks.readFile.mockImplementation(async () => {
+      mocks.project.generation++;
+      return { status: 'ok', data: 'stale' };
+    });
+    await resolveProjectSyncConflict('/project', 'chapter.md', 'keep_remote');
+    expect(mocks.reloadContent).not.toHaveBeenCalled();
   });
 
   it('reloads open tabs and clears resolved conflict state after keep_remote', async () => {

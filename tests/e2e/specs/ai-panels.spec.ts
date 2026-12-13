@@ -394,37 +394,24 @@ test.describe('AI Talk — save chat', () => {
   });
 });
 
-test.describe('Settings → Plugin settings nav', () => {
+test.describe('Settings → AI Talk', () => {
   test('AI Talk appears as a dedicated section in left nav', async ({ app }) => {
     await app.keyboard.press('Meta+,');
     await expect(app.getByTestId('settings-dialog')).toBeVisible();
-    await expect(app.getByTestId('settings-section-plugin:ai-talk')).toBeVisible();
+    await expect(app.getByTestId('settings-section-ai-talk')).toBeVisible();
   });
 
-  test('clicking plugin section loads the settings component inline', async ({ app }) => {
+  test('clicking the AI Talk section loads the settings component inline', async ({ app }) => {
     await app.keyboard.press('Meta+,');
-    await app.getByTestId('settings-section-plugin:ai-talk').click();
+    await app.getByTestId('settings-section-ai-talk').click();
 
     await expect(app.getByTestId('ai-talk-profile-openai')).toBeVisible();
     await expect(app.getByTestId('ai-talk-profile-anthropic')).toBeVisible();
   });
 
-  test('Configure button from Plugins list navigates to plugin settings section', async ({ app }) => {
-    await app.keyboard.press('Meta+,');
-    await app.getByTestId('settings-section-plugins').click();
-
-    await expect(app.getByTestId('plugin-configure-ai-talk')).toBeVisible();
-    await app.getByTestId('plugin-configure-ai-talk').click();
-
-    // Dialog should still be open and the provider chips (part of AiTalkSettings)
-    // should now be rendered in the right content pane.
-    await expect(app.getByTestId('settings-dialog')).toBeVisible();
-    await expect(app.getByTestId('ai-talk-profile-openai')).toBeVisible();
-  });
-
   test('selecting an AI Talk provider updates baseUrl + model', async ({ app }) => {
     await app.keyboard.press('Meta+,');
-    await app.getByTestId('settings-section-plugin:ai-talk').click();
+    await app.getByTestId('settings-section-ai-talk').click();
     await app.getByTestId('ai-talk-profile-anthropic').click();
 
     const baseUrlInput = app.getByTestId('ai-talk-base-url');

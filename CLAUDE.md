@@ -4,7 +4,7 @@
 
 Novelist is a lightweight, WYSIWYG Markdown desktop writing app built
 with **Tauri v2 + Svelte 5 + Rust + CodeMirror 6**. Target: novelists
-who need a fast, CJK-aware editor with plugin support.
+who need a fast, CJK-aware editor and local control over their files.
 
 ## Tech Stack
 
@@ -12,7 +12,6 @@ who need a fast, CJK-aware editor with plugin support.
 - **Editor**: CodeMirror 6 with custom WYSIWYG decorations
 - **Backend**: Rust (Tauri v2), Tokio async runtime
 - **IPC**: tauri-specta (auto-generates TypeScript bindings from Rust)
-- **Plugin sandbox**: QuickJS via rquickjs
 - **Large files**: Ropey rope data structure
 - **File watching**: Notify (FSEvent on macOS)
 - **Export**: Pandoc (external binary)
@@ -48,7 +47,7 @@ pnpm test:all         # Unit + Rust tests
   counting, IME handling, and layout.
 - **File watcher uses BLAKE3 hashing** with self-write suppression — see
   [docs/design-docs/file-lifecycle.md](docs/design-docs/file-lifecycle.md).
-- Plugins (canvas, mindmap, kanban) and the template panel are **core
+- Canvas, mindmap, kanban and the template panel are **core
   product features** — no hiding or demoting.
 
 ## Design Philosophy
@@ -76,7 +75,7 @@ not count as a model integration or network client. Keep it that way — see
 - `app/lib/components/*.svelte` — Svelte 5 components
 - `core/src/commands/` — one file per domain; all return
   `Result<T, AppError>` (see `core/src/error.rs`)
-- `core/src/services/` — file watcher, rope, plugin host
+- `core/src/services/` — file watcher, rope, sync
 - `core/src/models/` — data structures with serde + specta derives
 
 ## Architecture Deep Dives
@@ -87,8 +86,8 @@ touching the relevant code:
 | Topic | File |
 |-------|------|
 | CM6 editor (WYSIWYG, slash menu, context menu, image blocks, selection, zoom, tall-doc mode) | [editor.md](docs/design-docs/editor.md) |
-| Plugin system (WKWebView quirks, bundled plugins, mindmap overlay, `.kanban`/`.canvas` routing) | [plugin-system.md](docs/design-docs/plugin-system.md) |
-| Settings (two-tier global+project overlay, plugin deltas, new-file location, sidebar menus) | [settings.md](docs/design-docs/settings.md) |
+| Built-in chapters, mindmap and board editors | [chapter-editors.md](docs/design-docs/chapter-editors.md) |
+| Settings (two-tier global+project overlay, new-file location, sidebar menus) | [settings.md](docs/design-docs/settings.md) |
 | File lifecycle (watcher, self-write suppression, rename broadcast, recent projects) | [file-lifecycle.md](docs/design-docs/file-lifecycle.md) |
 | Testing (three-tier strategy, `data-testid`, `__test_api__`, mock IPC) | [testing.md](docs/design-docs/testing.md) |
 | Startup instrumentation | [startup-instrumentation.md](docs/design-docs/startup-instrumentation.md) |
@@ -120,7 +119,6 @@ docs/
   product-specs/        # User-facing behavior specs
   exec-plans/           # Active/completed execution plans
   references/           # Lookup docs and external-reference notes
-plugins/                # Bundled plugin templates
 tests/{unit,e2e,bench}/
 scripts/harness.sh      # Unified development and test harness
 ```
@@ -134,7 +132,7 @@ See `git log` for full history. Recent highlights (2026-04):
 - Settings two-tier overlay (global + per-project) on Rust side.
 - Startup instrumentation (`log_startup_phase` + `startup-timing.ts`),
   lazy QuickJS runtime, async recent-projects cleanup.
-- Canvas / kanban file-type editors (native, not plugin-shimmed).
+- Built-in canvas, kanban, study and translation editors.
 - `Cmd+Shift+M` move-file palette; sidebar + editor context menus.
 - Smart project-mode new-file naming with H1 auto-rename.
 - Numeric-aware sidebar sort (第二章 < 第十章).

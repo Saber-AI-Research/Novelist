@@ -32,7 +32,7 @@ vi.mock('$lib/services/account-config-native', () => ({
 }));
 vi.mock('$lib/ipc/commands', () => ({ commands: {
   getGlobalSettings: vi.fn(async () => ({ status: 'ok', data: structuredClone(state.global) })),
-  writeGlobalSettings: vi.fn(async (view: unknown, newFile: unknown, plugins: unknown, snapshot: unknown) => { Object.assign(state.global, { view, new_file: newFile, plugins, snapshot }); return { status: 'ok', data: null }; }),
+  writeGlobalSettings: vi.fn(async (view: unknown, newFile: unknown, snapshot: unknown) => { Object.assign(state.global, { view, new_file: newFile, snapshot }); return { status: 'ok', data: null }; }),
 } }));
 vi.mock('$lib/stores/settings.svelte', () => ({ settingsStore: { refreshGlobalDefaults: vi.fn(async () => undefined) } }));
 vi.mock('$lib/stores/platform.svelte', () => ({ platform: { ready: true, get isMobile() { return state.mobile; }, can: () => !state.mobile } }));
@@ -126,6 +126,15 @@ describe('[contract] account configuration adapter', () => {
     expect(captured.fields['preferences/global/new_file/template']).toBe('第{N}章-{title}');
     expect(captured.fields['preferences/editor/fontSize']).toBe(16);
     expect(JSON.stringify(captured)).not.toMatch(/device\/|default_dir|last_used_dir|pandoc|windowPosition|sidebarWidth|not-selected/);
+  });
+
+  it('keeps legacy enablement out of active settings and ordinary exports', async () => {
+    const key = 'preferences/global/plugins/canvas';
+    const base = (await captureConfiguration(['preferences'], false)).fields;
+    expect(base).not.toHaveProperty(key);
+    await applyConfiguration({ ...base, [key]: false }, ['preferences'], false);
+    expect(state.global.plugins.enabled.canvas).toBe(true);
+    expect((await captureConfiguration(['preferences'], false)).fields).not.toHaveProperty(key);
   });
 
   it('keeps an unsupported synced theme only until the user picks a theme on this device', async () => {

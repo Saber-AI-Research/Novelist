@@ -2,7 +2,7 @@
 //!
 //! Global defaults live in `~/.novelist/settings.json`; per-project overrides
 //! live in `<project>/.novelist/project.toml`'s `[view] / [new_file] /
-//! [plugins]` sections. `get_effective_settings` merges them (project wins);
+//! [snapshot]` sections. `get_effective_settings` merges them (project wins);
 //! `write_project_settings` / `write_global_settings` each patch one file.
 //!
 //! Section granularity: frontend passes `Option<Section>` — `Some(..)` means
@@ -12,8 +12,8 @@
 use crate::error::AppError;
 use crate::models::project::ProjectConfig;
 use crate::models::settings::{
-    resolve, EffectiveSettings, GlobalSettings, NewFileConfig, PluginsConfig, ResolvedSnapshot,
-    SnapshotConfig, ViewConfig,
+    resolve, EffectiveSettings, GlobalSettings, NewFileConfig, ResolvedSnapshot, SnapshotConfig,
+    ViewConfig,
 };
 use crate::services::file_tree_meta::{
     normalize_order_list, read_folder_view, seed_missing_project_file_meta,
@@ -223,8 +223,7 @@ async fn read_project_config(dir_path: &Path) -> Result<ProjectConfig, AppError>
 }
 
 /// Return raw global defaults from `~/.novelist/settings.json` without
-/// merging in any project overlay. Used by the frontend to compute plugin
-/// delta overrides (only entries differing from global are persisted).
+/// merging in any project overlay.
 #[tauri::command]
 #[specta::specta]
 pub async fn get_global_settings() -> Result<GlobalSettings, AppError> {
@@ -239,7 +238,7 @@ pub async fn get_resolved_snapshot_config(project_dir: &str) -> ResolvedSnapshot
     let project_snap = read_project_config_if_any(project_dir)
         .await
         .and_then(|p| p.snapshot);
-    resolve(&global, None, None, None, project_snap.as_ref()).snapshot
+    resolve(&global, None, None, project_snap.as_ref()).snapshot
 }
 
 /// Mobile stores project new-file directories relative to the project: the
@@ -299,11 +298,10 @@ fn resolve_new_file_dirs(new_file: &mut NewFileConfig, project: &Path) {
 }
 
 /// Workspace overlay read by `get_effective_settings`: synced view fields,
-/// new-file, plugin and snapshot sections, project scope and custom order.
+/// new-file and snapshot sections, project scope and custom order.
 type WorkspaceOverlay = (
     Option<ViewConfig>,
     Option<NewFileConfig>,
-    Option<PluginsConfig>,
     Option<SnapshotConfig>,
     bool,
     Vec<String>,
@@ -322,7 +320,7 @@ pub async fn get_effective_settings(
     dir_path: Option<String>,
 ) -> Result<EffectiveSettings, AppError> {
     let global = read_global_settings().await;
-    let (view, new_file, plugins, snapshot, is_project_scoped, custom_order): WorkspaceOverlay =
+    let (view, new_file, snapshot, is_project_scoped, custom_order): WorkspaceOverlay =
         match dir_path {
             Some(d) => {
                 let project = read_project_config_if_any(&d).await;
@@ -339,7 +337,6 @@ pub async fn get_effective_settings(
                         (
                             Some(synced_view),
                             Some(new_file),
-                            Some(p.plugins),
                             p.snapshot,
                             true,
                             normalize_order_list(p.outline.order),
@@ -357,24 +354,17 @@ pub async fn get_effective_settings(
                                 Some(synced_view),
                                 None,
                                 None,
-                                None,
                                 false,
                                 normalize_order_list(fv.order),
                             )
                         }
-                        None => (None, None, None, None, false, Vec::new()),
+                        None => (None, None, None, false, Vec::new()),
                     },
                 }
             }
-            None => (None, None, None, None, false, Vec::new()),
+            None => (None, None, None, false, Vec::new()),
         };
-    let mut resolved = resolve(
-        &global,
-        view.as_ref(),
-        new_file.as_ref(),
-        plugins.as_ref(),
-        snapshot.as_ref(),
-    );
+    let mut resolved = resolve(&global, view.as_ref(), new_file.as_ref(), snapshot.as_ref());
     resolved.is_project_scoped = is_project_scoped;
     resolved.custom_order = custom_order;
     Ok(resolved)
@@ -387,7 +377,6 @@ pub async fn get_effective_settings(
 pub async fn write_global_settings(
     view: Option<ViewConfig>,
     new_file: Option<NewFileConfig>,
-    plugins: Option<PluginsConfig>,
     snapshot: Option<SnapshotConfig>,
 ) -> Result<(), AppError> {
     update_global_settings(move |current| {
@@ -396,9 +385,6 @@ pub async fn write_global_settings(
         }
         if let Some(n) = new_file {
             current.new_file = n;
-        }
-        if let Some(p) = plugins {
-            current.plugins = p;
         }
         if let Some(s) = snapshot {
             current.snapshot = s;
@@ -416,7 +402,6 @@ pub async fn write_project_settings(
     dir_path: String,
     view: Option<ViewConfig>,
     new_file: Option<NewFileConfig>,
-    plugins: Option<PluginsConfig>,
     snapshot: Option<SnapshotConfig>,
 ) -> Result<(), AppError> {
     let project = tokio::fs::canonicalize(&dir_path).await?;
@@ -433,9 +418,6 @@ pub async fn write_project_settings(
         }
         if let Some(n) = new_file {
             config.new_file = n;
-        }
-        if let Some(p) = plugins {
-            config.plugins = p;
         }
         if let Some(s) = snapshot {
             config.snapshot = Some(s);
@@ -825,7 +807,6 @@ template = "Chapter {N}"
             }),
             None,
             None,
-            None,
         )
         .await
         .unwrap();
@@ -927,7 +908,6 @@ show_hidden_files = true
             Some(ViewConfig::default()),
             None,
             None,
-            None,
         )
         .await;
         assert!(matches!(res, Err(AppError::FileNotFound(_))));
@@ -963,7 +943,6 @@ auto_save_minutes = 7
                 wrap_file_names: Some(true),
                 sidebar_font_size: None,
             }),
-            None,
             None,
             None,
         )
@@ -1009,7 +988,6 @@ auto_save_minutes = 7
                 }),
                 None,
                 None,
-                None,
             ),
             write_global_settings(
                 None,
@@ -1017,7 +995,6 @@ auto_save_minutes = 7
                     template: Some("Chapter {N}".into()),
                     ..Default::default()
                 }),
-                None,
                 None,
             ),
             publish::set_publish_settings(publish_settings.clone()),
@@ -1051,7 +1028,7 @@ auto_save_minutes = 7
         std::fs::write(&path, original).unwrap();
 
         assert!(matches!(
-            write_global_settings(Some(ViewConfig::default()), None, None, None).await,
+            write_global_settings(Some(ViewConfig::default()), None, None).await,
             Err(AppError::Json(_))
         ));
         assert!(matches!(
@@ -1178,7 +1155,6 @@ auto_save_minutes = 7
             Some(ViewConfig::default()),
             None,
             None,
-            None,
         )
         .await;
 
@@ -1204,7 +1180,6 @@ auto_save_minutes = 7
                 }),
                 None,
                 None,
-                None,
             ),
             write_project_settings(
                 alias.to_string_lossy().into_owned(),
@@ -1213,7 +1188,6 @@ auto_save_minutes = 7
                     template: Some("Chapter {N}".into()),
                     ..Default::default()
                 }),
-                None,
                 None,
             ),
         );
@@ -1241,7 +1215,6 @@ auto_save_minutes = 7
                     show_hidden_files: Some(true),
                     ..Default::default()
                 }),
-                None,
                 None,
                 None,
             ),
@@ -1360,7 +1333,6 @@ auto_save_minutes = 7
                 show_hidden_files: Some(true),
                 ..Default::default()
             }),
-            None,
             None,
             None,
         ));

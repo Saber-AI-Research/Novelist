@@ -75,7 +75,7 @@ function saveSettings(s: EditorSettings) {
   localStorage.setItem(SETTINGS_KEY, JSON.stringify(s));
 }
 
-export type RightPanel = 'draft' | 'snapshot' | 'stats' | 'template' | 'literary' | null;
+export type RightPanel = 'draft' | 'snapshot' | 'stats' | 'template' | 'literary' | 'ai-talk' | null;
 
 function readNumber(key: string, fallback: number, min: number, max: number): number {
   try {

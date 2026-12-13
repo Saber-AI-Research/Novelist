@@ -8,7 +8,7 @@
 //! | Target | Path |
 //! |---|---|
 //! | Not open, or the bridge is off | disk (phase 1) |
-//! | Open, not a text editor (kanban, canvas, plugin) or read-only tier | disk |
+//! | Open, not a text editor (kanban, canvas, chapter) or read-only tier | disk |
 //! | Open with an unresolved external-change conflict | refused: `unresolved_conflict` |
 //! | Open in the editor | editor transaction, then the app saves |
 //!

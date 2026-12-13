@@ -49,17 +49,19 @@
 
   onMount(() => {
     let timer: number | null = null;
-    const handleSaved = () => {
+    const handleSaved = (event: Event) => {
+      const path = (event as CustomEvent<{ filePath?: string }>).detail?.filePath;
+      if (!path?.toLowerCase().endsWith('.litstudy')) return;
       if (timer !== null) window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         timer = null;
         if (projectStore.dirPath) void loadOverview(projectStore.dirPath);
       }, 250);
     };
-    window.addEventListener('novelist:literary-study-saved', handleSaved);
+    window.addEventListener('novelist-file-saved', handleSaved);
     return () => {
       if (timer !== null) window.clearTimeout(timer);
-      window.removeEventListener('novelist:literary-study-saved', handleSaved);
+      window.removeEventListener('novelist-file-saved', handleSaved);
     };
   });
 

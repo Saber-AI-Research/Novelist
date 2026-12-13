@@ -9,7 +9,7 @@ export async function verifyAiTalkProfileDeletion(app: Page, mobile: boolean, te
     await expect(app.getByTestId('app-layout')).toBeVisible();
     if (mobile) await app.getByTestId('mobile-settings').click();
     else await app.keyboard.press('Meta+,');
-    await app.getByTestId('settings-section-plugin:ai-talk').click();
+    await app.getByTestId('settings-section-ai-talk').click();
   }
   await openSettings();
   // Editing and duplicating must keep each connection independent. A newly

@@ -14,7 +14,7 @@ the signed release starts on Android hardware and imports an exported CJK
 project. Native account/sync/share/background-save behavior was exercised on
 the device with real Rust IPC and a real WebDAV server. iOS device and
 simulator Rust checks, the simulator app build and the iPhone + iPad simulator
-smoke (real IPC: create project, CJK edit and save, literary plugin iframe,
+smoke (real IPC: create project, CJK edit and save, built-in literary editor,
 Keychain account across relaunch, WebDAV sync) pass in Mobile CI. No
 TestFlight upload or Beta App Review approval is claimed.
 
@@ -28,7 +28,6 @@ TestFlight upload or Beta App Review approval is claimed.
 | Devices | iPhone and iPad (`TARGETED_DEVICE_FAMILY = 1,2`), arm64 + Metal | Phones and tablets with `arm64-v8a` or `x86_64`; 32-bit-only (`armeabi-v7a`) devices cannot install |
 | Orientation | iPhone: portrait + both landscapes; iPad: all four | Follows the device; the activity is resizable (split screen, freeform windows) |
 | Editing | Full editor on phone and tablet | Full editor on phone and tablet |
-| Plugins | Bundled plugins only | Bundled plugins + marketplace |
 | Updates | TestFlight app; each build expires after 90 days | Install the newer APK over the old one |
 
 The desktop app keeps `com.novelist.desktop`, its updater and `latest.json`.
@@ -58,7 +57,7 @@ All entry points are `scripts/mobile.mjs` (run `node scripts/mobile.mjs --help`)
 
 | Command | Purpose | Secrets |
 |---|---|---|
-| `pnpm mobile:<android\|ios>:doctor` | Validate SDK/NDK/JDK/libclang or Xcode/SDKs/simulator runtime and Rust targets; list which release inputs are set (names only) | none |
+| `pnpm mobile:<android\|ios>:doctor` | Validate SDK/NDK/JDK or Xcode/SDKs/simulator runtime and Rust targets; list which release inputs are set (names only) | none |
 | `pnpm mobile:<android\|ios>:init` | `rustup target add` for the platform, verify the committed native project (`ios init --regenerate-xcodeproj` reruns xcodegen on `core/gen/apple/project.yml`) | none |
 | `pnpm mobile:<android\|ios>:dev [-- <device/flags>]` | `tauri <platform> dev` with the validated environment | none |
 | `pnpm mobile:<android\|ios>:check` | `cargo clippy --locked --lib -D warnings`, one cargo run per target (Tauri plugin build scripts share an output directory, so concurrent targets collide): `aarch64-linux-android` then `x86_64-linux-android`, or `aarch64-apple-ios` then `aarch64-apple-ios-sim`; default features only, never `--all-features` (that would also compile the `e2e-testing` Playwright bridge and the dev-only codegen) | none |
@@ -73,10 +72,7 @@ All entry points are `scripts/mobile.mjs` (run `node scripts/mobile.mjs --help`)
 Requirements:
 
 - **Android:** `ANDROID_HOME` (SDK with `platforms;android-36`, build-tools
-  35.0.0/36.0.0, NDK), `JAVA_HOME` with JDK 17+, libclang for rquickjs's
-  bindgen (Xcode Command Line Tools on macOS, `libclang-dev` on Linux, or
-  `LIBCLANG_PATH`). The script derives the NDK compiler and
-  `BINDGEN_EXTRA_CLANG_ARGS_<target>=--sysroot=<ndk sysroot>` variables.
+  35.0.0/36.0.0, NDK), `JAVA_HOME` with JDK 17+. The script derives the compiler from the NDK.
 - **NDK pin:** tauri-cli 2.10.1 ignores `NDK_HOME` and builds with the
   lexicographically newest directory in `$ANDROID_HOME/ndk`. The scripts fail
   when `NDK_HOME` disagrees with that choice. CI installs NDK
@@ -95,15 +91,7 @@ Requirements:
   platform and a simulator runtime (`xcodebuild -downloadPlatform iOS`).
   App Store Connect only accepts uploads built with Xcode 26 or later
   (since 2026-04-28), so `publish` and `upload` refuse older Xcode.
-  rquickjs passes the Rust triple (`aarch64-apple-ios-sim`) to bindgen and
-  clang 17+ rejects it, so the scripts append the clang spelling
-  (`--target=arm64-apple-ios16.0-simulator`, `arm64-apple-ios16.0` for
-  devices) plus the SDK `--sysroot` through `BINDGEN_EXTRA_CLANG_ARGS_<target>`;
-  clang uses the last `--target`. Cargo runs inside the Xcode "Build Rust
-  Code" phase, and tauri-cli starts xcodebuild with a cleared environment, so
-  that phase calls `node scripts/mobile.mjs ios xcode-script …`: it derives
-  the target and sysroot from the platform and SDK root Xcode passes, then
-  runs `pnpm tauri ios xcode-script` with the arguments unchanged.
+  The Xcode build phase validates the platform and SDK before forwarding arguments to `pnpm tauri ios xcode-script`.
 - `tauri ios build` rewrites tracked files under `core/gen/apple` (bundle id,
   team, signing style, merged `Info.plist`). The scripts warn when that
   happens; never commit a team ID or signing identity from a local publish.
@@ -168,7 +156,7 @@ and `core/gen/apple/build/arm64-sim/`.
 
 ### Mobile CI (`.github/workflows/mobile-ci.yml`)
 
-Runs on pull requests that touch app, core, plugin, build or mobile-script
+Runs on pull requests that touch app, core, build or mobile-script
 files, and manually. No secrets.
 
 - **Android** (`ubuntu-24.04`): pin SDK/NDK, `android doctor`, clippy for both

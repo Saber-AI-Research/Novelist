@@ -19,7 +19,6 @@ pub mod file_watcher;
 pub mod image_host;
 pub mod pandoc;
 pub mod platform;
-pub mod plugin_host;
 pub mod portable;
 #[cfg(feature = "sync")]
 pub mod project_encryption;

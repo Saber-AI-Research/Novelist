@@ -26,7 +26,7 @@ the fact that the document is plain Markdown.
 
 ## Product Surface That Must Stay Visible
 
-- Canvas, kanban, mindmap, templates, plugin panels, snapshots, stats, and
+- Canvas, kanban, mindmap, templates, chapter editors, snapshots, stats, and
   export are core product features.
 - Do not hide or demote them without explicit product approval.
 

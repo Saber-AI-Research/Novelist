@@ -82,8 +82,6 @@ export const commands = {
 	view?: ViewConfig_Serialize,
 	/**  New-file template preferences. Overrides global. */
 	new_file?: NewFileConfig_Serialize,
-	/**  Per-plugin enable flags (deltas from the global default map). */
-	plugins?: PluginsConfig,
 	/**
 	 *  Snapshot retention overrides. `None` inherits the global policy
 	 *  wholesale; a present table overrides global field-by-field.
@@ -109,8 +107,7 @@ export const commands = {
 	getEffectiveSettings: (dirPath: string | null) => typedError<EffectiveSettings, string>(__TAURI_INVOKE("get_effective_settings", { dirPath })),
 	/**
 	 *  Return raw global defaults from `~/.novelist/settings.json` without
-	 *  merging in any project overlay. Used by the frontend to compute plugin
-	 *  delta overrides (only entries differing from global are persisted).
+	 *  merging in any project overlay.
 	 */
 	getGlobalSettings: () => typedError<GlobalSettings_Serialize, string>(__TAURI_INVOKE("get_global_settings")),
 	/**
@@ -138,12 +135,10 @@ export const commands = {
 	 *  context menu). Seeded to the project root on first open.
 	 */
 	last_used_dir?: string | null,
-} | null, plugins: {
-	enabled?: { [key in string]: boolean },
 } | null, snapshot: {
 	max_count?: number | null,
 	min_interval_minutes?: number | null,
-} | null) => typedError<null, string>(__TAURI_INVOKE("write_global_settings", { view, newFile, plugins, snapshot })),
+} | null) => typedError<null, string>(__TAURI_INVOKE("write_global_settings", { view, newFile, snapshot })),
 	/**
 	 *  Patch `<dir>/.novelist/project.toml`. Only the provided sections are replaced.
 	 *  Requires that a `project.toml` already exists (i.e. `dir` is a Novelist project).
@@ -169,12 +164,10 @@ export const commands = {
 	 *  context menu). Seeded to the project root on first open.
 	 */
 	last_used_dir?: string | null,
-} | null, plugins: {
-	enabled?: { [key in string]: boolean },
 } | null, snapshot: {
 	max_count?: number | null,
 	min_interval_minutes?: number | null,
-} | null) => typedError<null, string>(__TAURI_INVOKE("write_project_settings", { dirPath, view, newFile, plugins, snapshot })),
+} | null) => typedError<null, string>(__TAURI_INVOKE("write_project_settings", { dirPath, view, newFile, snapshot })),
 	/**
 	 *  Persist synced view preferences (`sort_mode`, `show_hidden_files`, and
 	 *  optional `custom_order`) for any open workspace: writes `project.toml` in
@@ -220,39 +213,6 @@ export const commands = {
 	 *  their existing `sort_order`.
 	 */
 	reorderRecentProjects: (orderedPaths: string[]) => typedError<null, string>(__TAURI_INVOKE("reorder_recent_projects", { orderedPaths })),
-	/**
-	 *  Scan ~/.novelist/plugins/ and return info for each plugin found. Where only
-	 *  bundled plugins may run (iOS), third-party folders are not reported.
-	 */
-	listPlugins: () => typedError<PluginInfo[], string>(__TAURI_INVOKE("list_plugins")),
-	/**  Load and activate a plugin by its ID. */
-	loadPlugin: (pluginId: string) => typedError<null, string>(__TAURI_INVOKE("load_plugin", { pluginId })),
-	/**  Unload (deactivate) a plugin. */
-	unloadPlugin: (pluginId: string) => typedError<null, string>(__TAURI_INVOKE("unload_plugin", { pluginId })),
-	/**
-	 *  Replace a plugin from disk only after the new instance loads successfully.
-	 *  Failed edits leave the previous plugin and its commands available.
-	 */
-	reloadPlugin: (pluginId: string) => typedError<null, string>(__TAURI_INVOKE("reload_plugin", { pluginId })),
-	/**  Get all commands registered by active plugins. */
-	getPluginCommands: () => typedError<RegisteredCommandInfo[], string>(__TAURI_INVOKE("get_plugin_commands")),
-	/**  Execute a registered plugin command. Returns any text replacements the plugin wants to make. */
-	invokePluginCommand: (pluginId: string, commandId: string) => typedError<PluginReplacementResult[], string>(__TAURI_INVOKE("invoke_plugin_command", { pluginId, commandId })),
-	/**  Update the document state that plugins can read. */
-	setPluginDocumentState: (content: string, selectionFrom: number, selectionTo: number, wordCount: number) => typedError<null, string>(__TAURI_INVOKE("set_plugin_document_state", { content, selectionFrom, selectionTo, wordCount })),
-	/**
-	 *  Enable or disable a plugin (persists to settings file).
-	 *  Enabling loads the plugin's QuickJS entry first; a plugin that fails to
-	 *  start stays disabled. Disabling unloads it.
-	 */
-	setPluginEnabled: (pluginId: string, enabled: boolean) => typedError<null, string>(__TAURI_INVOKE("set_plugin_enabled", { pluginId, enabled })),
-	/**
-	 *  Create a minimal plugin at ~/.novelist/plugins/<id>/ with manifest.toml + index.js.
-	 *  ID must match `[a-z0-9][a-z0-9-]*`. display_name defaults to id.
-	 */
-	scaffoldPlugin: (id: string, displayName: string | null) => typedError<string, string>(__TAURI_INVOKE("scaffold_plugin", { id, displayName })),
-	/**  Return the absolute path of ~/.novelist/plugins/, creating it if missing. */
-	getPluginsDir: () => typedError<string, string>(__TAURI_INVOKE("get_plugins_dir")),
 	isPortableMode: () => __TAURI_INVOKE<PortableModeInfo>("is_portable_mode"),
 	readDraftNote: (projectDir: string, filePath: string) => typedError<string | null, string>(__TAURI_INVOKE("read_draft_note", { projectDir, filePath })),
 	writeDraftNote: (projectDir: string, filePath: string, content: string) => typedError<null, string>(__TAURI_INVOKE("write_draft_note", { projectDir, filePath, content })),
@@ -622,7 +582,7 @@ export type AiFetchRequest = {
 	 */
 	url: string,
 	headers: ([string, string])[],
-	/**  Raw JSON body. The caller (plugin) owns the shape — we just POST it. */
+	/**  Raw JSON body. The caller owns the shape — we just POST it. */
 	body: string,
 	/**
 	 *  When true, parse the response as SSE (split on `\n\n`, strip `data: `,
@@ -940,7 +900,6 @@ export type DailyStats = {
 export type EffectiveSettings = {
 	view: ResolvedView,
 	new_file: ResolvedNewFile,
-	plugins: ResolvedPlugins,
 	snapshot: ResolvedSnapshot,
 	/**  True when a project is open — lets the UI show project-vs-global affordances. */
 	is_project_scoped: boolean,
@@ -1048,7 +1007,6 @@ export type GlobalSettings = GlobalSettings_Serialize | GlobalSettings_Deseriali
 export type GlobalSettings_Deserialize = {
 	view?: ViewConfig_Deserialize,
 	new_file?: NewFileConfig_Deserialize,
-	plugins?: PluginsConfig,
 	/**
 	 *  Snapshot retention policy (count cap + minimum spacing between kept
 	 *  snapshots). Project settings may override field-by-field.
@@ -1082,7 +1040,6 @@ export type GlobalSettings_Deserialize = {
 export type GlobalSettings_Serialize = {
 	view: ViewConfig_Serialize,
 	new_file: NewFileConfig_Serialize,
-	plugins: PluginsConfig,
 	/**
 	 *  Snapshot retention policy (count cap + minimum spacing between kept
 	 *  snapshots). Project settings may override field-by-field.
@@ -1560,8 +1517,6 @@ export type PlatformCapabilities = {
 	 *  external-change detector; open-file tracking works everywhere.
 	 */
 	file_watcher: boolean,
-	/**  Third-party plugins can be installed, scaffolded and loaded. */
-	plugin_install: boolean,
 	/**
 	 *  Document export formats: Pandoc's `export_project` formats where
 	 *  helper binaries run (`external_processes`), otherwise the built-in
@@ -1595,52 +1550,6 @@ token: string };
 
 export type PlatformOs = "macos" | "windows" | "linux" | "ios" | "android";
 
-export type PluginInfo = {
-	id: string,
-	name: string,
-	version: string,
-	permissions: string[],
-	active: boolean,
-	ui: PluginUiConfig | null,
-	description: string | null,
-	author: string | null,
-	icon: string | null,
-	builtin: boolean,
-	enabled: boolean,
-};
-
-export type PluginReplacementResult = {
-	from: number,
-	to: number,
-	text: string,
-};
-
-export type PluginUiConfig = {
-	type: string,
-	entry: string,
-	width?: number | null,
-	label?: string | null,
-	file_extensions?: string[] | null,
-	/**
-	 *  Whether the file handler should appear in generic "new file" menus.
-	 *  Import-driven formats such as `.litstudy` set this to false.
-	 */
-	creatable?: boolean | null,
-	/**
-	 *  UI plugins loaded in isolated webviews need an app relaunch after
-	 *  enable/disable so every window rebuilds the extension registry.
-	 */
-	requires_app_reload?: boolean,
-};
-
-/**
- *  Per-plugin enable flags. Project-level map stores only entries that
- *  differ from the global default.
- */
-export type PluginsConfig = {
-	enabled?: { [key in string]: boolean },
-};
-
 export type PortableModeInfo = {
 	enabled: boolean,
 	data_root: string,
@@ -1665,8 +1574,6 @@ export type ProjectConfig_Deserialize = {
 	view?: ViewConfig_Deserialize,
 	/**  New-file template preferences. Overrides global. */
 	new_file?: NewFileConfig_Deserialize,
-	/**  Per-plugin enable flags (deltas from the global default map). */
-	plugins?: PluginsConfig,
 	/**
 	 *  Snapshot retention overrides. `None` inherits the global policy
 	 *  wholesale; a present table overrides global field-by-field.
@@ -1688,8 +1595,6 @@ export type ProjectConfig_Serialize = {
 	view?: ViewConfig_Serialize,
 	/**  New-file template preferences. Overrides global. */
 	new_file?: NewFileConfig_Serialize,
-	/**  Per-plugin enable flags (deltas from the global default map). */
-	plugins?: PluginsConfig,
 	/**
 	 *  Snapshot retention overrides. `None` inherits the global policy
 	 *  wholesale; a present table overrides global field-by-field.
@@ -2229,12 +2134,6 @@ export type RecentProject = {
 	sort_order?: number | null,
 };
 
-export type RegisteredCommandInfo = {
-	plugin_id: string,
-	command_id: string,
-	label: string,
-};
-
 /**
  *  The identity of a post on the remote platform, once we've created or
  *  bound one. `revision` is the legacy flat string retained for old
@@ -2310,10 +2209,6 @@ export type ResolvedNewFile = {
 	default_dir: string | null,
 	/**  Last-used directory (`None` means not yet recorded — caller uses project root). */
 	last_used_dir: string | null,
-};
-
-export type ResolvedPlugins = {
-	enabled: { [key in string]: boolean },
 };
 
 export type ResolvedSnapshot = {

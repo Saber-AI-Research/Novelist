@@ -12,7 +12,7 @@ export function isScratchFile(filePath: string): boolean {
 /** Counter for generating display names: Untitled, Untitled 2, Untitled 3, ... */
 let scratchCounter = 0;
 
-export function nextScratchDisplayName(): string {
+export function nextScratchDisplayName(label = 'Untitled'): string {
   scratchCounter += 1;
-  return scratchCounter === 1 ? 'Untitled' : `Untitled ${scratchCounter}`;
+  return scratchCounter === 1 ? label : `${label} ${scratchCounter}`;
 }

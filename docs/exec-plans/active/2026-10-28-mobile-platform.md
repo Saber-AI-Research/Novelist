@@ -5,6 +5,8 @@
 >
 > 2026-11-03 状态复核：本计划保留未完成的发行/平台验收；当前发布判断以[发布准备](2026-11-03-release-readiness.md)为准。下文 `1.0.0` / `1.1.0-beta.N` 版本映射是原计划，不是已批准版本或已发布状态。日常开发按[Web-only 流程](../../development.md#commands)执行，原生构建与设备验收留到发行准备。
 
+> 2026-12-13 更新。旧版插件安装、iframe 和 `rquickjs` 的记录只供回溯。当前验收范围见[写作流程审查](2026-12-13-writing-focus-review.md)。
+
 **Goal:** 在同一仓库、同一 Tauri v2 应用内交付 iOS 与 Android 版本；桌面端行为与数据布局保持不变。
 
 **Architecture:** 不换框架。把 `core/` 拆为「平台无关领域层 + 桌面/移动外壳」；IPC 命令集合跨平台保持一致，桌面专属命令在移动端返回 `AppError::Unsupported`；前端通过平台能力表（capabilities）切换桌面布局与移动布局；移动端数据存放在 App 沙盒内，跨设备经现有 WebDAV 同步。

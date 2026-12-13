@@ -15,9 +15,6 @@ import { listFiles } from './mobile-webdav.mjs';
 
 const q = JSON.stringify;
 const POLL_MS = 250;
-const LITERARY_PLUGIN = 'literary-commentary';
-const LITERARY_FRAME = 'iframe[title="文学评注"]';
-const LOAD_STATE = '[data-testid="plugin-file-load-state"]';
 const DIRTY = '.mobile-toolbar-dirty';
 const FILES_BUTTON = '[data-testid="mobile-files-button"]';
 // Extensions project sync uploads (core/src/services/project_files.rs).
@@ -31,6 +28,7 @@ function check(condition, message, hints) {
   if (!condition) fail(message, hints);
 }
 
+const LITERARY_EDITOR = '[data-testid="literary-commentary-editor"]';
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
 function readBytes(file) {
@@ -324,33 +322,10 @@ async function bundledResources(flow, ctx) {
     snippets.push({ id, name: file.summary?.name ?? null, bodyBytes: Buffer.byteLength(file.body), sha256: sha256(file.body) });
   }
 
-  const repoPlugins = path.join(root, 'core', 'bundled-plugins');
-  check(fs.existsSync(repoPlugins), 'core/bundled-plugins is missing; it is written by the Rust build (core/build.rs)');
-  const expectedPlugins = fs.readdirSync(repoPlugins).filter((id) => fs.existsSync(path.join(repoPlugins, id, 'manifest.toml'))).sort();
-  const plugins = await flow.invoke('list_plugins');
-  const pluginIds = plugins.map((plugin) => plugin.id).sort();
-  check(q(pluginIds) === q(expectedPlugins), `list_plugins returned ${q(pluginIds)}, the bundle has ${q(expectedPlugins)}`);
-  check(plugins.every((plugin) => plugin.builtin === true), 'list_plugins returned a plugin that is not built in');
-  const literary = plugins.find((plugin) => plugin.id === LITERARY_PLUGIN);
-  check(literary?.enabled === false, `${LITERARY_PLUGIN} should start disabled, list_plugins says enabled=${literary?.enabled}`);
-  check(literary?.ui?.entry === 'index.html' && literary.ui.file_extensions?.includes('.litstudy'), `${LITERARY_PLUGIN} has no .litstudy index.html UI entry`, [q(literary?.ui)]);
-
-  // The installed plugin page is the bundle resource, byte for byte.
-  const pluginsDir = await flow.invoke('get_plugins_dir');
-  check(within(pluginsDir, session.dataContainer), `get_plugins_dir ${pluginsDir} is outside the app data container`);
-  const installed = readBytes(path.join(pluginsDir, LITERARY_PLUGIN, 'index.html'));
-  const repoPage = readBytes(path.join(repoPlugins, LITERARY_PLUGIN, 'index.html'));
-  const bundlePagePath = findFile(session.appPath, path.join('bundled-plugins', LITERARY_PLUGIN, 'index.html'));
-  const bundlePage = bundlePagePath && readBytes(bundlePagePath);
-  check(installed && repoPage && bundlePage, `${LITERARY_PLUGIN}/index.html is missing (installed ${!!installed}, app bundle ${!!bundlePage}, core/bundled-plugins ${!!repoPage})`);
-  check(installed.equals(bundlePage) && bundlePage.equals(repoPage), `${LITERARY_PLUGIN}/index.html installed in app data differs from the bundled resource`);
-
   return {
     libraryPath,
     templates: templates.map((template) => template.id),
     bundledSnippets: snippets,
-    plugins: plugins.map(({ id, version, enabled, builtin }) => ({ id, version, enabled, builtin })),
-    pluginPage: { bytes: installed.length, sha256: sha256(installed), bundleResource: path.relative(session.appPath, bundlePagePath) },
   };
 }
 
@@ -435,53 +410,42 @@ async function typeAndSave(flow, ctx) {
   return { file: project.chapter, typed: text, caret: typed.caret, bytesBefore: Buffer.byteLength(before), bytesAfter: expectedBytes.length, sha256: sha256(expectedBytes), screenshot: shot };
 }
 
-/** Enable the UI-only bundled literary plugin, reload, open a .litstudy file in its asset iframe. */
-async function literaryPlugin(flow, ctx) {
+async function literaryEditor(flow, ctx) {
   const { project, session } = ctx;
-  await flow.invoke('set_plugin_enabled', { pluginId: LITERARY_PLUGIN, enabled: true });
-  const plugins = await flow.invoke('list_plugins');
-  check(plugins.find((plugin) => plugin.id === LITERARY_PLUGIN)?.enabled === true, `${LITERARY_PLUGIN} is not enabled after set_plugin_enabled`);
-
   const body = `${JSON.stringify(ctx.literaryFixture, null, 2)}\n`;
   const created = await flow.invoke('create_file_with_body', { dir: project.appDir, filename: ctx.literaryFile, body });
   check(path.basename(created) === ctx.literaryFile, `create_file_with_body wrote ${created}, expected ${ctx.literaryFile}`);
   const hostFixture = path.join(project.hostDir, ctx.literaryFile);
   check(readBytes(hostFixture)?.equals(Buffer.from(body, 'utf8')), `${ctx.literaryFile} on disk differs from the body sent to create_file_with_body`);
 
-  // The plugin list is read once at startup: reload the frontend.
   await session.reloadFrontend();
   await flow.openLibraryProject(project.name, project.appDir);
   await flow.openFiles();
-  // The row is clickable only once the .litstudy handler is registered.
   const selector = `[data-testid="sidebar-file-${ctx.literaryFile}"]`;
-  await flow.waitFor(flow.visible(selector), `the ${ctx.literaryFile} row with the literary handler registered`, 20_000);
+  await flow.waitFor(flow.visible(selector), `the ${ctx.literaryFile} row after the library reload`, 20_000);
   await flow.openTreeFile(ctx.literaryFile);
-  await flow.waitFor(`document.querySelector(${q(LITERARY_FRAME)})`, 'the literary plugin iframe');
-  const state = await flow.waitFor(
-    `(() => { const s = document.querySelector(${q(LOAD_STATE)}); if (!s) return { loaded: true }; if (s.getAttribute('role') === 'alert') return { failed: s.textContent.trim() }; return null; })()`,
-    'the literary plugin handshake (plugin-ready)',
+  const firstLine = ctx.literaryFixture.source.split('\n')[0];
+  await flow.waitFor(
+    `document.querySelector(${q(LITERARY_EDITOR + ' article')})?.textContent.includes(${q(firstLine)})`,
+    'the first line of the study chapter',
     20_000,
   );
-  check(!state.failed, `the literary plugin frame failed to load: ${state.failed}`);
-  // Native pixels: the frame region of a simctl screenshot must show content.
   // Measured with focus dropped (no software keyboard) right before and after the capture.
   await flow.evaluate('(document.activeElement && document.activeElement !== document.body && document.activeElement.blur(), true)');
   await delay(1_500);
   const measure = () => flow.evaluate(`(() => {
-    const el = document.querySelector(${q(LITERARY_FRAME)});
+    const el = document.querySelector(${q(LITERARY_EDITOR)});
     const r = el.getBoundingClientRect();
-    return { src: el.getAttribute('src'), sandbox: el.getAttribute('sandbox'), rect: { left: r.left, top: r.top, width: r.width, height: r.height },
+    return { rect: { left: r.left, top: r.top, width: r.width, height: r.height },
       viewport: { width: innerWidth, height: innerHeight, dpr: devicePixelRatio },
       title: document.querySelector('[data-testid="mobile-toolbar-title"]')?.textContent.trim() ?? null };
   })()`);
   const frame = await measure();
-  const src = decodeURIComponent(frame.src ?? '');
-  check(src.includes(`/plugins/${LITERARY_PLUGIN}/index.html`), `the plugin iframe loads ${frame.src}, not the installed ${LITERARY_PLUGIN}/index.html`);
-  check(frame.rect.width > 100 && frame.rect.height > 100, `the plugin iframe is ${frame.rect.width}x${frame.rect.height}`);
-  const shot = await session.screenshot('plugin-litstudy.png');
+  check(frame.rect.width > 100 && frame.rect.height > 100, `the study editor is ${frame.rect.width}x${frame.rect.height}`);
+  const shot = await session.screenshot('litstudy.png');
   const after = await measure();
-  check(q(after.rect) === q(frame.rect) && q(after.viewport) === q(frame.viewport), 'the plugin iframe moved while the screenshot was taken', [q(frame), q(after)]);
-  const png = decodePng(path.join(session.dir, 'plugin-litstudy.png'));
+  check(q(after.rect) === q(frame.rect) && q(after.viewport) === q(frame.viewport), 'the study editor moved while the screenshot was taken', [q(frame), q(after)]);
+  const png = decodePng(path.join(session.dir, 'litstudy.png'));
   const scale = png.width / frame.viewport.width;
   check(Math.abs(png.height - frame.viewport.height * scale) <= 2 * scale, `screenshot ${png.width}x${png.height} does not map onto the ${frame.viewport.width}x${frame.viewport.height} web view`);
   const inset = 4 * scale;
@@ -492,7 +456,7 @@ async function literaryPlugin(flow, ctx) {
   region.width = Math.min(png.width - region.x, Math.round(frame.rect.width * scale - 2 * inset));
   region.height = Math.min(png.height - region.y, Math.round(frame.rect.height * scale - 2 * inset));
   const ink = regionInk(png, region);
-  check(ink.offBackground >= 2_000 && ink.distinctColours >= 8, `the plugin frame region of plugin-litstudy.png looks blank (${ink.offBackground} of ${ink.pixels} pixels off the background, ${ink.distinctColours} colours)`);
+  check(ink.offBackground >= 2_000 && ink.distinctColours >= 8, `the editor region of litstudy.png looks blank (${ink.offBackground} of ${ink.pixels} pixels off the background, ${ink.distinctColours} colours)`);
   return { fixture: ctx.literaryFile, fixtureBytes: Buffer.byteLength(body), frame, pixels: { scale, region, ...ink }, screenshot: shot };
 }
 
@@ -672,7 +636,7 @@ export async function runDeviceFlows(session, { root, webdav, record }) {
     ['bundled-resources', () => bundledResources(flow, ctx), (value) => (ctx.results.resources = value)],
     ['create-project', () => createProject(flow, ctx), (value) => (ctx.project = value)],
     ['type-cjk-and-save', () => typeAndSave(flow, ctx)],
-    ['literary-plugin-frame', () => literaryPlugin(flow, ctx)],
+    ['literary-editor', () => literaryEditor(flow, ctx)],
     ['cloud-keychain-sync', () => cloudSync(flow, ctx)],
     ...(process.env.NOVELIST_ACCOUNT_SMOKE_URL ? [['novelist-account-keychain', () => novelistAccount(flow, ctx)]] : []),
     ['final-editor', () => finalEditor(flow, ctx)],

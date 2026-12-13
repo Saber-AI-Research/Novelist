@@ -39,7 +39,6 @@ export interface FixtureResidue {
   publishChannelCount: number;
   publishResponseCount: number;
   templateCount: number;
-  scaffoldedPluginCount: number;
   eventListenerCount: number;
   pendingWaiterCount: number;
   updaterResponseCount: number;
@@ -63,7 +62,6 @@ const EMPTY_FIXTURE_RESIDUE: FixtureResidue = {
   publishChannelCount: 0,
   publishResponseCount: 0,
   templateCount: 0,
-  scaffoldedPluginCount: 0,
   eventListenerCount: 0,
   pendingWaiterCount: 0,
   updaterResponseCount: 0,

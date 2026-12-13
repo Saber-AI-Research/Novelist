@@ -16,7 +16,6 @@ export const DESKTOP_TEST_CAPABILITIES = {
   self_update: true,
   cli_shim: true, agent_bridge: true,
   file_watcher: true,
-  plugin_install: true,
   export_formats: ['html', 'pdf', 'docx', 'epub'],
 } as const;
 

@@ -15,7 +15,9 @@ keeping advanced workflows discoverable.
 ## Product Purpose
 
 Novelist provides a lightweight, local-first WYSIWYG Markdown workspace with
-project organization, templates, visual planning, export, and extensibility.
+project organization, templates, visual planning and export. A writer can
+start a blank document immediately without creating a project or account.
+Bring up specialized controls in the relevant document or on request.
 Success means writers can move from project creation through sustained drafting
 and review without surrendering file ownership, editor responsiveness, or CJK
 correctness.
@@ -31,8 +33,7 @@ the center, and clear about what every uncommon action will do.
 - A heavy IDE whose chrome and configuration overwhelm the writing surface.
 - A marketing-style app shell built from oversized decorative sections.
 - A proprietary document silo that hides or rewrites the user's Markdown.
-- A crowded feature drawer that makes canvas, kanban, mindmap, templates, or
-  plugin workflows effectively undiscoverable.
+- A settings screen that requires choosing extensions before a writer can start.
 - Novel interaction patterns where familiar desktop controls would be clearer.
 
 ## Design Principles

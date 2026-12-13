@@ -33,7 +33,7 @@ flowchart LR
   IPC --> Rust["Rust command layer"]
   Rust --> Files["Atomic file I/O"]
   Rust --> Watcher["BLAKE3 change detection"]
-  Rust --> Plugins["Plugin host"]
+  WebView --> Chapters["Study and translation editors"]
   Rust --> Sync["WebDAV reconciliation"]
   Rust --> Native["Native sharing + credential vault"]
   Rust --> Export["Desktop Pandoc export"]
@@ -103,7 +103,7 @@ flowchart LR
 
 - Editor: [docs/design-docs/editor.md](docs/design-docs/editor.md)
 - File lifecycle: [docs/design-docs/file-lifecycle.md](docs/design-docs/file-lifecycle.md)
-- Plugin system: [docs/design-docs/plugin-system.md](docs/design-docs/plugin-system.md)
+- [Built-in document editors](docs/design-docs/chapter-editors.md)
 - Settings: [docs/design-docs/settings.md](docs/design-docs/settings.md)
 - Testing: [docs/design-docs/testing.md](docs/design-docs/testing.md)
 - Mobile deployment and accounts: [docs/design-docs/mobile-deployment.md](docs/design-docs/mobile-deployment.md)

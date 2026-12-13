@@ -87,10 +87,6 @@ use commands::naming::{
     compute_document_key, delete_managed_name_state, read_managed_name_state,
     write_managed_name_state,
 };
-use commands::plugin::{
-    get_plugin_commands, get_plugins_dir, invoke_plugin_command, list_plugins, load_plugin,
-    reload_plugin, scaffold_plugin, set_plugin_document_state, set_plugin_enabled, unload_plugin,
-};
 use commands::portable::is_portable_mode;
 use commands::project::{detect_project, read_project_config};
 use commands::projects_folder::{get_projects_folder, list_folder_projects, set_projects_folder};
@@ -141,7 +137,6 @@ use services::file_watcher::{
     stop_file_watcher, unregister_open_file, FileWatcherState,
 };
 use services::platform::get_platform_capabilities;
-use services::plugin_host::sandbox::PluginHostState;
 use specta::Type;
 #[cfg(any(desktop, target_os = "ios"))]
 use tauri::Emitter;
@@ -422,16 +417,6 @@ macro_rules! app_commands {
             remove_recent_project,
             set_project_pinned,
             reorder_recent_projects,
-            list_plugins,
-            load_plugin,
-            unload_plugin,
-            reload_plugin,
-            get_plugin_commands,
-            invoke_plugin_command,
-            set_plugin_document_state,
-            set_plugin_enabled,
-            scaffold_plugin,
-            get_plugins_dir,
             is_portable_mode,
             read_draft_note,
             write_draft_note,
@@ -876,7 +861,6 @@ pub fn run() {
     app_builder
         .manage(FileWatcherState::new())
         .manage(WindowImageCapabilities::new())
-        .manage(PluginHostState::new())
         .manage(EncodingState::new())
         .manage(ExportState::new())
         .manage(PendingOpenFiles::new())
@@ -924,34 +908,8 @@ pub fn run() {
                 tracing::warn!(
                     target: "novelist::startup",
                     %error,
-                    "bundled plugins and templates are unavailable"
+                    "bundled templates are unavailable"
                 );
-            }
-
-            // Plugin iframes load through the asset protocol. The static
-            // config scope names the default desktop and mobile roots; extend
-            // it to the resolved data root wherever that can differ.
-            if cfg!(mobile) || crate::services::portable::is_portable() {
-                let plugins_dir = crate::services::portable::novelist_home().join("plugins");
-                if let Err(e) = std::fs::create_dir_all(&plugins_dir) {
-                    tracing::warn!(
-                        target: "novelist::portable",
-                        ?plugins_dir,
-                        error = %e,
-                        "failed to create plugins directory"
-                    );
-                }
-                if let Err(e) = app
-                    .asset_protocol_scope()
-                    .allow_directory(&plugins_dir, true)
-                {
-                    tracing::warn!(
-                        target: "novelist::portable",
-                        ?plugins_dir,
-                        error = %e,
-                        "failed to extend asset protocol scope for plugins"
-                    );
-                }
             }
 
             builder.mount_events(app);

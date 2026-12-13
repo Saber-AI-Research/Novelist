@@ -57,8 +57,8 @@ export const SETTINGS_SEARCH_INDEX: SearchableSetting[] = [
   // Templates
   { id: 'templates.list', sectionId: 'templates', sectionLabelKey: 'settings.templates', labelKey: 'settings.templates' },
 
-  // Plugins
-  { id: 'plugins.list', sectionId: 'plugins', sectionLabelKey: 'settings.plugins', labelKey: 'settings.plugins' },
+  { id: 'ai-talk', sectionId: 'ai-talk', sectionLabelKey: 'settings.aiTalk', labelKey: 'settings.aiTalk', keywords: ['ai', 'chat', '对话'] },
+  { id: 'book-translation', sectionId: 'book-translation', sectionLabelKey: 'settings.bookTranslation', labelKey: 'settings.bookTranslation', keywords: ['Google', 'translation', '翻译'] },
 
   // Image hosts
   { id: 'imageHosts.list', sectionId: 'image-hosts', sectionLabelKey: 'settings.imageHosts', labelKey: 'settings.imageHosts', keywords: ['s3', 'oss', 'qiniu', 'r2', 'imgur', 'sm.ms', '图床'] },

@@ -6,7 +6,7 @@
 //! banner so the user knows where their data is.
 //!
 //! iOS / Android: sandbox paths need an `AppHandle`, so [`init_mobile`] runs
-//! first in `setup`. Settings, credentials, plugin data, snapshots and sync
+//! first in `setup`. Settings, credentials, snapshots and sync
 //! state live in the private app data directory. Projects live in a separate
 //! project library: `Documents/Projects` on iOS (the only folder the Files app
 //! shows) and `<app data>/Projects` on Android. iOS moves the app container on
@@ -292,7 +292,7 @@ pub fn config() -> &'static PortableConfig {
         .expect("portable::init() must be called before config()")
 }
 
-/// App data root: settings, credentials, plugin data, snapshots, sync state.
+/// App data root: settings, credentials, snapshots, sync state.
 pub fn novelist_home() -> &'static Path {
     &config().data_root
 }

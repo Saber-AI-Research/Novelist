@@ -10,6 +10,7 @@ test.describe('Settings Dialog', () => {
 
     const settings = app.getByTestId('settings-dialog');
     await expect(settings).toBeVisible({ timeout: 2000 });
+    await expect(settings.locator('#settings-font option:checked')).toHaveText('LXGW WenKai Screen');
   });
 
   test('Escape closes settings dialog', async ({ app }) => {
@@ -52,40 +53,15 @@ test.describe('Settings Dialog', () => {
     await expect(fontSizeSelect).toHaveValue('20');
   });
 
-  test('plugins: "+" button creates a plugin from template', async ({ app }) => {
-    await app.evaluate(() => (window as any).__test_api__.toggleSettings());
-    await app.getByTestId('settings-dialog').waitFor({ state: 'visible' });
-    await app.getByTestId('settings-section-plugins').click();
-
-    await app.getByTestId('plugin-add-btn').click();
-    await app.getByTestId('plugin-add-menu').getByRole('button', { name: /Create from template/i }).click();
-
-    const dialog = app.getByTestId('plugin-scaffold-dialog');
-    await expect(dialog).toBeVisible();
-
-    await app.getByTestId('plugin-scaffold-id').fill('hello-world');
-    await app.getByTestId('plugin-scaffold-create').click();
-
-    // New plugin appears in the Community list.
-    await expect(app.getByText('hello-world')).toBeVisible();
-  });
-
-  test('plugins: help tooltip copies prompt to clipboard', async ({ app, clipboardCapture }) => {
-    await clipboardCapture.start();
-
-    await app.evaluate(() => (window as any).__test_api__.toggleSettings());
-    await app.getByTestId('settings-dialog').waitFor({ state: 'visible' });
-    await app.getByTestId('settings-section-plugins').click();
-
-    // Open the help card (click toggles reliably in Playwright).
-    await app.getByTestId('help-trigger').click();
-    await expect(app.getByTestId('help-card')).toBeVisible();
-
-    // Copy.
-    await app.getByTestId('help-copy-btn').click();
-
-    await expect.poll(() => clipboardCapture.getWrites()).toHaveLength(1);
-    expect((await clipboardCapture.getWrites())[0]).toContain('counts sentences');
+  test('writing tools are directly accessible and opening settings never scans plugins', async ({ app, mockState }) => {
+    await app.keyboard.press('Meta+,');
+    await expect(app.getByTestId('settings-section-plugins')).toHaveCount(0);
+    await app.getByTestId('settings-section-book-translation').click();
+    await expect(app.getByTestId('settings-content')).toContainText('Google');
+    await app.getByTestId('settings-section-ai-talk').click();
+    await expect(app.getByTestId('ai-talk-profile-openai')).toBeVisible();
+    expect((await mockState.getInvokeCalls()).map(call => call.command))
+      .not.toEqual(expect.arrayContaining(['list_plugins']));
   });
 
   test('language picker is only visible in the Editor tab', async ({ app }) => {

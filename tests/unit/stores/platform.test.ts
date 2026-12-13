@@ -30,7 +30,6 @@ const IOS = {
   self_update: false,
   cli_shim: false, agent_bridge: false,
   file_watcher: false,
-  plugin_install: false,
   export_formats: [] as string[],
 } as const;
 
@@ -148,7 +147,6 @@ describe('[contract] shell policy getters', () => {
     expect(platform.can('multi_window')).toBe(true);
     platform.setCapabilities({ ...IOS, export_formats: ['markdown', 'html'] });
     expect(platform.can('multi_window')).toBe(false);
-    expect(platform.can('plugin_install')).toBe(false);
     expect(platform.can('external_processes')).toBe(false);
     expect(platform.exportFormats).toEqual(['markdown', 'html']);
   });
@@ -156,7 +154,7 @@ describe('[contract] shell policy getters', () => {
 
 describe('[contract] initPlatform', () => {
   it('stores native capabilities and the library root and mirrors them onto <html>', async () => {
-    getPlatformCapabilities.mockResolvedValue({ ...IOS, os: 'android', plugin_install: true, export_formats: [] });
+    getPlatformCapabilities.mockResolvedValue({ ...IOS, os: 'android', export_formats: [] });
     getLibraryPath.mockResolvedValue({ status: 'ok', data: '/data/user/0/com.novelist.app/files/Projects' });
     await initPlatform();
     expect(platform.isAndroid).toBe(true);

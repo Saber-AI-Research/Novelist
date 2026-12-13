@@ -3,7 +3,6 @@ use crate::commands::literary_study::{
 };
 use crate::error::AppError;
 use crate::models::project::{OutlineConfig, ProjectConfig, ProjectMeta, WritingConfig};
-use crate::models::settings::PluginsConfig;
 use crate::services::atomic_file::atomic_write_sync;
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -116,7 +115,7 @@ fn split_segments(text: &str) -> Vec<TranslationSegment> {
         .collect()
 }
 
-/// Chapter files end with a newline, exactly like the plugin's serializer, so
+/// Chapter files end with a newline, exactly like the editor's serializer, so
 /// re-publishing an unedited chapter is byte-identical.
 fn chapter_bytes(file: &BookTranslationFile) -> Result<Vec<u8>, AppError> {
     let mut bytes = serde_json::to_vec_pretty(file)?;
@@ -259,8 +258,6 @@ fn build_project(
         atomic_write_sync(&root.join(&paths[index]), &bytes)?;
     }
 
-    let mut plugins = PluginsConfig::default();
-    plugins.enabled.insert("book-translation".into(), true);
     let config = ProjectConfig {
         project: ProjectMeta {
             name: request.project_name.trim().into(),
@@ -273,7 +270,7 @@ fn build_project(
         writing: WritingConfig::default(),
         view: Default::default(),
         new_file: Default::default(),
-        plugins,
+        plugins: Default::default(),
         snapshot: None,
         active_image_host_id: None,
     };
@@ -425,11 +422,11 @@ mod tests {
         );
     }
 
-    /// The plugin re-serializes chapters with `JSON.stringify(file, null, 2)`
-    /// plus a newline (`tests/unit/plugins/book-translation-model.test.ts`
+    /// The editor re-serializes chapters with `JSON.stringify(file, null, 2)`
+    /// plus a newline (`tests/unit/components/book-translation-model.test.ts`
     /// checks the same fixture), so an unedited chapter round-trips unchanged.
     #[test]
-    fn chapter_bytes_match_the_plugin_serializer() {
+    fn chapter_bytes_match_the_editor_serializer() {
         let file = BookTranslationFile {
             schema_version: 1,
             book: BookTranslationBook {
@@ -566,7 +563,7 @@ mod tests {
             config.outline.order,
             ["翻译内容/0001.novtrans", "翻译内容/0002.novtrans"]
         );
-        assert_eq!(config.plugins.enabled.get("book-translation"), Some(&true));
+        assert!(config.plugins.enabled.is_empty());
     }
 
     #[test]

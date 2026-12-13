@@ -27,8 +27,7 @@ export type BooleanCapability =
   | 'self_update'
   | 'cli_shim'
   | 'agent_bridge'
-  | 'file_watcher'
-  | 'plugin_install';
+  | 'file_watcher';
 
 export const PHONE_MAX_WIDTH = 767;
 /**

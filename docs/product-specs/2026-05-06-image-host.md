@@ -19,8 +19,8 @@ self-hosted, WordPress.com, and Medium) are a separate feature with
 
 - Image preprocessing: no compression, resizing, or format conversion.
   Files upload byte-identical.
-- Image-host plugins: providers are built-in only. The plugin contract
-  for third-party hosts is not in scope.
+- Loading third-party provider code. The built-in HTTP adapter supports
+  custom endpoints.
 - Concurrent batch uploads: sequential, one image at a time.
 - Re-upload migration tools: there is no "move all images to a different
   host" feature.

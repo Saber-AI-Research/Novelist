@@ -27,7 +27,7 @@ tauri-build = { version = "2", features = [] }
 # `devtools` (WebView inspector in release builds) is desktop-only, added in the
 # target table below. Mobile release builds stay non-inspectable; debug builds
 # keep remote inspection via `debug_assertions`.
-tauri = { version = "2", features = ["protocol-asset"] }
+tauri = "2"
 tauri-plugin-shell = "2"
 tauri-plugin-dialog = "2"
 # Native share sheet + credential vault (iOS/Android); desktop reports
@@ -48,7 +48,6 @@ pulldown-cmark = "0.13"
 ammonia = "4"
 csscolorparser = "0.8"
 dirs = "6"
-rquickjs = { version = "0.9", features = ["bindgen", "loader", "parallel"] }
 tauri-plugin-playwright = { version = "0.2", optional = true }
 walkdir = "2"
 chardetng = "1"

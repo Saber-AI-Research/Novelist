@@ -40,13 +40,6 @@ impl PlatformOs {
     pub const fn is_mobile(self) -> bool {
         matches!(self, Self::Ios | Self::Android)
     }
-
-    /// iOS runs only the plugins bundled with the app: TestFlight review does
-    /// not allow downloaded executable code. Android and desktop keep the
-    /// marketplace and local plugin development.
-    pub const fn plugin_install(self) -> bool {
-        !matches!(self, Self::Ios)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
@@ -69,8 +62,6 @@ pub struct PlatformCapabilities {
     /// OS file-system events. Without it, `poll_external_changes` is the only
     /// external-change detector; open-file tracking works everywhere.
     pub file_watcher: bool,
-    /// Third-party plugins can be installed, scaffolded and loaded.
-    pub plugin_install: bool,
     /// Document export formats: Pandoc's `export_project` formats where
     /// helper binaries run (`external_processes`), otherwise the built-in
     /// `export_library_document` formats.
@@ -92,7 +83,6 @@ impl PlatformCapabilities {
             cli_shim: desktop,
             agent_bridge: desktop && cfg!(feature = "mcp"),
             file_watcher: desktop,
-            plugin_install: os.plugin_install(),
             export_formats: if desktop {
                 &EXPORT_FORMATS[..]
             } else {
@@ -155,19 +145,6 @@ mod tests {
     }
 
     #[test]
-    fn only_ios_is_restricted_to_bundled_plugins() {
-        assert!(!PlatformCapabilities::for_os(PlatformOs::Ios, false).plugin_install);
-        for os in [
-            PlatformOs::Android,
-            PlatformOs::Macos,
-            PlatformOs::Windows,
-            PlatformOs::Linux,
-        ] {
-            assert!(PlatformCapabilities::for_os(os, false).plugin_install);
-        }
-    }
-
-    #[test]
     fn portable_desktop_reports_no_self_update() {
         let caps = PlatformCapabilities::for_os(PlatformOs::Windows, true);
         assert!(!caps.self_update);
@@ -181,7 +158,6 @@ mod tests {
             serde_json::to_value(PlatformCapabilities::for_os(PlatformOs::Ios, false)).unwrap();
         assert_eq!(json["os"], "ios");
         assert_eq!(json["is_mobile"], true);
-        assert_eq!(json["plugin_install"], false);
     }
 
     #[test]

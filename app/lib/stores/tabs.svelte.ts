@@ -727,7 +727,7 @@ class TabsStore {
     }
 
     const tab = this.createTab(filePath, content, options, () => (
-      isScratchFile(filePath) ? nextScratchDisplayName() : pathBasename(filePath) || filePath
+      isScratchFile(filePath) ? nextScratchDisplayName(t('editor.untitled')) : pathBasename(filePath) || filePath
     ));
     pane.tabs.push(tab);
     pane.activeTabId = tab.id;
@@ -1360,9 +1360,26 @@ class TabsStore {
     return this.findAllByPath(filePath).some(tab => tab.externalConflict === true);
   }
 
-  isTabImeComposing(id: string): boolean {
+  // Chapter textareas have a native pre-edit buffer just like CodeMirror.
+  // Keep it out of store content until commit, but guard reloads and sync.
+  private chapterInputs = new Map<string, HTMLTextAreaElement>();
+
+  beginChapterComposition(id: string, input: HTMLTextAreaElement) {
+    this.chapterInputs.set(id, input);
+    return () => {
+      if (this.chapterInputs.get(id) !== input) return;
+      this.chapterInputs.delete(id);
+      window.dispatchEvent(new CustomEvent('novelist-composition-end'));
+    };
+  }
+
+  composingInput(id: string): HTMLElement | undefined {
     const view = editorViews.get(id);
-    return view ? isImeComposing(view) : false;
+    return view && isImeComposing(view) ? view.contentDOM : this.chapterInputs.get(id);
+  }
+
+  isTabImeComposing(id: string): boolean {
+    return !!this.composingInput(id);
   }
 
   // Search ALL panes

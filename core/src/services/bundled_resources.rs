@@ -1,5 +1,4 @@
-//! Read-only resources shipped with the app: `bundled-plugins/` and
-//! `bundled-templates/`.
+//! Read-only resources shipped with the app: `bundled-templates/`.
 //!
 //! Desktop and iOS read them from the bundle's resource directory. Android
 //! keeps bundle resources inside the APK, where `resource_dir()` is the
@@ -10,7 +9,7 @@
 use crate::error::AppError;
 use std::path::PathBuf;
 
-/// Directory containing `bundled-plugins/` and `bundled-templates/`.
+/// Directory containing `bundled-templates/`.
 pub fn root(app: &tauri::AppHandle) -> Result<PathBuf, AppError> {
     #[cfg(not(target_os = "android"))]
     {

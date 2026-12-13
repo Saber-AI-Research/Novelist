@@ -38,14 +38,14 @@ Active only while the mindmap overlay is open.
 
 | Shortcut | Action |
 |----------|--------|
-| Cmd+B | Toggle sidebar |
-| Cmd+Shift+O | Toggle outline |
-| Cmd+Shift+D | Toggle draft note |
+| Cmd+Shift+B | Toggle sidebar |
+| Cmd+Shift+1 | Toggle outline |
+| Cmd+Shift+2 | Toggle draft note |
 | Cmd+\\ | Toggle split view |
 
 ## Writing
 
 | Shortcut | Action |
 |----------|--------|
-| F11 | Toggle Zen Mode |
+| Cmd+Alt+Z | Toggle Zen Mode |
 | Escape | Exit Zen Mode |

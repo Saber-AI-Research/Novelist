@@ -6,15 +6,11 @@
  * to the right layer:
  *   - project open → writes to `<project>/.novelist/project.toml`
  *   - no project   → writes to `~/.novelist/settings.json`
- *
- * For plugins specifically, the project file stores only the delta (entries
- * that differ from the global default), keeping the file compact.
  */
 import {
   commands,
   type EffectiveSettings,
   type NewFileConfig,
-  type PluginsConfig,
   type SnapshotConfig,
   type ViewConfig,
 } from '$lib/ipc/commands';
@@ -68,7 +64,6 @@ const DEFAULT_EFFECTIVE: EffectiveSettingsWithSidebarFontSize = {
     default_dir: null,
     last_used_dir: null,
   },
-  plugins: { enabled: {} },
   snapshot: { max_count: 100, min_interval_minutes: 60 },
   is_project_scoped: false,
   custom_order: [],
@@ -181,7 +176,6 @@ class SettingsStore {
         dirPath,
         migratedView,
         null,
-        null,
         null
       );
       if (res.status === 'ok') didMigrateSort = true;
@@ -200,7 +194,7 @@ class SettingsStore {
             typeof parsed.detectFromFolder === 'boolean' ? parsed.detectFromFolder : null,
           auto_rename_from_h1:
             typeof parsed.autoRenameFromH1 === 'boolean' ? parsed.autoRenameFromH1 : null,
-        }, null, null);
+        }, null);
         if (res.status === 'ok') didMigrateNewFile = true;
       } catch {
         // Malformed legacy value — drop silently; user can reconfigure.
@@ -279,14 +273,14 @@ class SettingsStore {
               : (globalRes.data.view.sidebar_font_size ?? current.sidebar_font_size),
           };
         }
-        const res = await commands.writeGlobalSettings(baseGlobalView, null, null, null);
+        const res = await commands.writeGlobalSettings(baseGlobalView, null, null);
         if (res.status !== 'ok') {
           console.error('[settings] writeView failed:', res.error);
           return;
         }
       }
     } else {
-      const res = await commands.writeGlobalSettings(next, null, null, null);
+      const res = await commands.writeGlobalSettings(next, null, null);
       if (res.status !== 'ok') {
         console.error('[settings] writeView failed:', res.error);
         return;
@@ -349,8 +343,8 @@ class SettingsStore {
     };
     const dirPath = this.canWriteProjectSettings ? this.dirPath : null;
     const res = dirPath
-      ? await commands.writeProjectSettings(dirPath, null, next, null, null)
-      : await commands.writeGlobalSettings(null, next, null, null);
+      ? await commands.writeProjectSettings(dirPath, null, next, null)
+      : await commands.writeGlobalSettings(null, next, null);
     if (res.status !== 'ok') {
       console.error('[settings] writeNewFile failed:', res.error);
       return;
@@ -400,98 +394,7 @@ class SettingsStore {
   }
 
   /**
-   * Set a plugin's enabled state in the current scope.
-   *
-   * Project mode: store delta only. If the new value matches the global
-   * default, the project override is removed (so the project inherits).
-   * Scratch mode: update the global map.
-   */
-  async writePluginEnabled(pluginId: string, enabled: boolean): Promise<void> {
-    const generation = this.loadGeneration;
-    const scopeDirPath = this.dirPath;
-    const dirPath = this.canWriteProjectSettings ? this.dirPath : null;
-    if (!dirPath) {
-      // Global mode — write full map.
-      const nextMap: Record<string, boolean> = {
-        ...this.effective.plugins.enabled,
-        [pluginId]: enabled,
-      };
-      const res = await commands.writeGlobalSettings(null, null, { enabled: nextMap }, null);
-      if (res.status !== 'ok') {
-        console.error('[settings] writePluginEnabled (global) failed:', res.error);
-        return;
-      }
-      if (!this.isCurrentScope(generation, scopeDirPath)) return;
-      this.effective = {
-        ...this.effective,
-        plugins: { enabled: nextMap },
-      };
-      return;
-    }
-
-    // Project mode — compute delta relative to global defaults.
-    const globalRes = await commands.getGlobalSettings();
-    if (!this.isCurrentScope(generation, scopeDirPath)) return;
-    const globalMap: Record<string, boolean> =
-      globalRes.status === 'ok' ? globalRes.data.plugins?.enabled ?? {} : {};
-    const projectCfg = await commands.readProjectConfig(dirPath);
-    if (!this.isCurrentScope(generation, scopeDirPath)) return;
-    const currentOverrides: Record<string, boolean> =
-      projectCfg.status === 'ok' ? projectCfg.data.plugins?.enabled ?? {} : {};
-
-    const nextOverrides = { ...currentOverrides };
-    const defaultVal = pluginId in globalMap ? globalMap[pluginId] : true;
-    if (enabled === defaultVal) {
-      delete nextOverrides[pluginId];
-    } else {
-      nextOverrides[pluginId] = enabled;
-    }
-    const res = await commands.writeProjectSettings(
-      dirPath,
-      null,
-      null,
-      { enabled: nextOverrides },
-      null
-    );
-    if (res.status !== 'ok') {
-      console.error('[settings] writePluginEnabled (project) failed:', res.error);
-      return;
-    }
-    if (!this.isCurrentScope(generation, scopeDirPath)) return;
-    this.effective = {
-      ...this.effective,
-      plugins: {
-        enabled: { ...this.effective.plugins.enabled, [pluginId]: enabled },
-      },
-    };
-  }
-
-  /** Project-only: reset a plugin's override so it inherits the global default. */
-  async resetPluginOverride(pluginId: string): Promise<void> {
-    const generation = this.loadGeneration;
-    const scopeDirPath = this.dirPath;
-    const dirPath = this.canWriteProjectSettings ? this.dirPath : null;
-    if (!dirPath) return;
-    const projectCfg = await commands.readProjectConfig(dirPath);
-    if (!this.isCurrentScope(generation, scopeDirPath)) return;
-    const current: Record<string, boolean> =
-      projectCfg.status === 'ok' ? projectCfg.data.plugins?.enabled ?? {} : {};
-    if (!(pluginId in current)) return;
-    const next = { ...current };
-    delete next[pluginId];
-    const res = await commands.writeProjectSettings(dirPath, null, null, { enabled: next }, null);
-    if (res.status !== 'ok') {
-      console.error('[settings] resetPluginOverride failed:', res.error);
-      return;
-    }
-    if (!this.isCurrentScope(generation, scopeDirPath)) return;
-    // Refresh resolved state from backend so the UI reflects the inherited value.
-    await this.load(dirPath);
-  }
-
-  /**
    * Promote the current project-scoped settings to global defaults.
-   * Useful for "Save as global default" action in the plugin UX.
    */
   async promoteToGlobal(): Promise<void> {
     // Write the current resolved effective settings as the new globals.
@@ -508,8 +411,7 @@ class SettingsStore {
       default_dir: this.effective.new_file.default_dir,
       last_used_dir: this.effective.new_file.last_used_dir,
     };
-    const p: PluginsConfig = { enabled: { ...this.effective.plugins.enabled } };
-    const res = await commands.writeGlobalSettings(v, n, p, null);
+    const res = await commands.writeGlobalSettings(v, n, null);
     if (res.status !== 'ok') {
       console.error('[settings] promoteToGlobal failed:', res.error);
     }
@@ -529,8 +431,8 @@ class SettingsStore {
       min_interval_minutes: patch.min_interval_minutes ?? current.min_interval_minutes,
     };
     const res = this.canWriteProjectSettings && this.dirPath
-      ? await commands.writeProjectSettings(this.dirPath, null, null, null, next)
-      : await commands.writeGlobalSettings(null, null, null, next);
+      ? await commands.writeProjectSettings(this.dirPath, null, null, next)
+      : await commands.writeGlobalSettings(null, null, next);
     if (res.status !== 'ok') {
       console.error('[settings] writeSnapshot failed:', res.error);
       return;

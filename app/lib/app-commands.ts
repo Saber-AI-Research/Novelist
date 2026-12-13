@@ -4,7 +4,6 @@ import { shortcutsStore } from '$lib/stores/shortcuts.svelte';
 import { uiStore } from '$lib/stores/ui.svelte';
 import { tabsStore } from '$lib/stores/tabs.svelte';
 import { projectStore } from '$lib/stores/project.svelte';
-import { extensionStore } from '$lib/stores/extensions.svelte';
 import { platform } from '$lib/stores/platform.svelte';
 import { aiTalkSessions } from '$lib/components/ai-talk/sessions.svelte';
 import { pendingAiTalkAction } from '$lib/components/ai-talk/pending-action.svelte';
@@ -126,19 +125,15 @@ export function registerAppCommands(ctx: AppCommandContext) {
   reg({ id: 'toggle-outline', labelKey: 'command.toggleOutline', shortcut: shortcutsStore.get('toggle-outline'), handler: () => uiStore.toggleOutline() });
   reg({ id: 'toggle-zen', labelKey: 'command.toggleZen', shortcut: shortcutsStore.get('toggle-zen'), handler: () => uiStore.toggleZen() });
   reg({ id: 'toggle-draft', labelKey: 'command.toggleDraft', shortcut: shortcutsStore.get('toggle-draft'), handler: () => {
-    extensionStore.closePanel();
     uiStore.toggleDraft();
   } });
   reg({ id: 'toggle-snapshot', labelKey: 'command.toggleSnapshot', shortcut: shortcutsStore.get('toggle-snapshot'), handler: () => {
-    extensionStore.closePanel();
     uiStore.toggleSnapshot();
   } });
   reg({ id: 'toggle-stats', labelKey: 'command.toggleStats', shortcut: shortcutsStore.get('toggle-stats'), handler: () => {
-    extensionStore.closePanel();
     uiStore.toggleStats();
   } });
   reg({ id: 'toggle-template', labelKey: 'command.toggleTemplate', shortcut: shortcutsStore.get('toggle-template'), handler: () => {
-    extensionStore.closePanel();
     uiStore.toggleTemplate();
   } });
   reg({ id: 'save-current-as-template', labelKey: 'command.saveCurrentAsTemplate', shortcut: shortcutsStore.get('save-current-as-template'), handler: ctx.saveCurrentFileAsTemplate });
@@ -195,8 +190,7 @@ export function registerAppCommands(ctx: AppCommandContext) {
     labelKey: 'command.toggleAiTalk',
     shortcut: shortcutsStore.get('toggle-ai-talk'),
     handler: () => {
-      uiStore.clearRightPanel();
-      extensionStore.togglePanel('ai-talk');
+      uiStore.toggleRightPanel('ai-talk');
     },
   });
   reg({
@@ -204,8 +198,7 @@ export function registerAppCommands(ctx: AppCommandContext) {
     labelKey: 'command.aiTalkNewSession',
     shortcut: shortcutsStore.get('ai-talk-new-session'),
     handler: () => {
-      uiStore.clearRightPanel();
-      if (extensionStore.activePanelId !== 'ai-talk') extensionStore.openPanel('ai-talk');
+      uiStore.activeRightPanel = 'ai-talk';
       aiTalkSessions.requestNewSession();
     },
   });
@@ -214,10 +207,7 @@ export function registerAppCommands(ctx: AppCommandContext) {
     labelKey: 'command.aiTalkSaveChat',
     shortcut: shortcutsStore.get('ai-talk-save-chat'),
     handler: () => {
-      if (extensionStore.activePanelId !== 'ai-talk') {
-        uiStore.clearRightPanel();
-        extensionStore.openPanel('ai-talk');
-      }
+      uiStore.activeRightPanel = 'ai-talk';
       // Delegate to the panel so its save-status toast fires.
       window.dispatchEvent(new CustomEvent('novelist:ai-talk:save-chat'));
     },
@@ -245,8 +235,7 @@ export function registerAppCommands(ctx: AppCommandContext) {
           });
         }
       }
-      uiStore.clearRightPanel();
-      extensionStore.openPanel('ai-talk');
+      uiStore.activeRightPanel = 'ai-talk';
     },
   });
 
@@ -369,9 +358,8 @@ export function registerAppCommands(ctx: AppCommandContext) {
     view.focus();
   }});
 
-  // Diagnostics: phones only list them in Developer Mode (the 150K-line
-  // benchmark is a stress tool, not a writing command).
-  const diagnosticsAvailable = () => !platform.isMobile || uiStore.developerMode;
+  // The stress tests can occupy the editor for several seconds.
+  const diagnosticsAvailable = () => uiStore.developerMode;
   reg({ id: 'run-benchmark', labelKey: 'command.runBenchmark', available: diagnosticsAvailable, handler: async () => {
     const { runBenchmark } = await import('$lib/utils/benchmark');
     const result = await runBenchmark(150000);
@@ -382,11 +370,8 @@ export function registerAppCommands(ctx: AppCommandContext) {
     const result = await runScrollEditTest();
     alert(result);
   }});
-  // Developer Mode: F12 opens the native WebView DevTools. Gated at
-  // handler-time — a no-op until the user enables Developer Mode in
-  // Settings, so the command/shortcut stays registered without leaking
-  // the inspector to ordinary users.
-  reg({ id: 'toggle-devtools', labelKey: 'command.toggleDevtools', shortcut: shortcutsStore.get('toggle-devtools'), available: desktopOnly, handler: async () => {
+  // F12 is available only on desktop in Developer Mode.
+  reg({ id: 'toggle-devtools', labelKey: 'command.toggleDevtools', shortcut: shortcutsStore.get('toggle-devtools'), available: () => desktopOnly() && diagnosticsAvailable(), handler: async () => {
     if (!uiStore.developerMode) return;
     const { commands } = await import('$lib/ipc/commands');
     const result = await commands.openDevtools();

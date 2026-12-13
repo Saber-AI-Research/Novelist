@@ -1,11 +1,6 @@
-//! AI HTTP streaming bridge used by plugins that call OpenAI-compatible
-//! (or similar) endpoints. The core editor never speaks to these APIs —
-//! all requests must originate from a plugin with the `ai:http` permission.
-//!
-//! Design: start a streaming request and immediately return a `stream_id`.
-//! Stream chunks and terminal status are pushed as Tauri events on the
-//! channel `ai-stream://{stream_id}` so iframes can listen via the plugin
-//! bridge. Cancellation is cooperative through a per-stream `Notify`.
+//! AI Talk and optional reference translations use this streaming bridge.
+//! Requests start only on a user action. The caller receives a stream ID
+//! and subscribes to its Tauri events. Cancellation uses a per-stream Notify.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -50,7 +45,7 @@ pub struct AiFetchRequest {
     /// self-hosted / ollama during development).
     pub url: String,
     pub headers: Vec<(String, String)>,
-    /// Raw JSON body. The caller (plugin) owns the shape — we just POST it.
+    /// Raw JSON body. The caller owns the shape — we just POST it.
     pub body: String,
     /// When true, parse the response as SSE (split on `\n\n`, strip `data: `,
     /// skip `[DONE]`). When false, buffer the full body and emit one chunk.
@@ -87,8 +82,7 @@ impl Default for AiBridgeState {
 }
 
 /// Validate the URL: only allow https, or http for localhost / 127.0.0.1 /
-/// ::1 (common self-hosted dev endpoints). Rejects everything else so a
-/// malicious plugin can't exfiltrate over plain http.
+/// ::1 (common self-hosted dev endpoints). Reject other plain HTTP endpoints.
 fn validate_url(raw: &str) -> Result<url::Url, AppError> {
     let parsed = url::Url::parse(raw)
         .map_err(|e| AppError::InvalidInput(format!("Invalid URL {raw}: {e}")))?;
@@ -260,7 +254,7 @@ fn start_stream(
 
         let status = response.status();
         if !status.is_success() {
-            // Try to surface the body text so plugins can show useful error
+            // Try to surface the body text so the client can show useful error
             // messages to users (OpenAI puts errors in JSON bodies).
             let mut stream = response.bytes_stream();
             let mut bytes = Vec::new();
@@ -401,7 +395,7 @@ struct SseDecoder {
 impl SseDecoder {
     /// Feed one network chunk; returns the `data:` payloads of every event it
     /// completed. Other fields (event:, id:, retry:, comments) are ignored —
-    /// plugins don't use them. Stops at `[DONE]`.
+    /// clients don't use them. Stops at `[DONE]`.
     fn push(&mut self, bytes: &[u8]) -> Result<Vec<SseItem>, String> {
         self.buffer.extend_from_slice(bytes);
         let mut items = Vec::new();

@@ -23,7 +23,7 @@ The primary user is a novelist or long-form writer who wants:
 ## Product Strengths
 
 - Clear differentiation: lightweight desktop writing, WYSIWYG Markdown,
-  plugin support, templates, and CJK support in one app.
+  built-in chapter editors, templates, and CJK input in one app.
 - Strong local-first stance.
 - Useful writer features already implemented rather than merely planned.
 - Tests and CI are credible enough to support rapid iteration.

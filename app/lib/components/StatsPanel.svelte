@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { projectStore } from '$lib/stores/project.svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { t } from '$lib/i18n';
 
@@ -32,28 +32,19 @@
 
   let stats = $state<StatsOverview | null>(null);
   let loading = $state(true);
-  let dailyGoal = $state(1000);
+  const dailyGoal = $derived(projectStore.config?.writing?.daily_goal ?? 0);
 
-  async function loadStats() {
-    try {
-      const result = await invoke<StatsOverview>('get_writing_stats', {
-        projectDir,
-      });
-      stats = result;
-    } catch (e) {
-      console.error('Failed to load stats:', e);
-    } finally {
-      loading = false;
-    }
-  }
-
-  // Reload when project changes. Backend walks the project dir itself, so
-  // we don't need to pass the chapter list (and don't need to react to
-  // sidebar tree-expansion state).
   $effect(() => {
-    if (projectDir) {
-      loadStats();
-    }
+    const dir = projectDir;
+    let cancelled = false;
+    stats = null;
+    loading = !!dir;
+    if (!dir) return;
+    void invoke<StatsOverview>('get_writing_stats', { projectDir: dir })
+      .then(result => { if (!cancelled) stats = result; })
+      .catch(error => console.error('Failed to load stats:', error))
+      .finally(() => { if (!cancelled) loading = false; });
+    return () => { cancelled = true; };
   });
 
   // Last 7 days for chart
@@ -78,7 +69,7 @@
   }
 
   let goalPercent = $derived(
-    stats ? Math.min(100, Math.round((Math.max(0, stats.today_words) / dailyGoal) * 100)) : 0
+    stats && dailyGoal > 0 ? Math.min(100, Math.round((Math.max(0, stats.today_words) / dailyGoal) * 100)) : 0
   );
 </script>
 
@@ -111,11 +102,13 @@
         </div>
 
         <!-- Progress bar -->
-        <div style="height: 6px; border-radius: 3px; background: var(--novelist-border-subtle, var(--novelist-border)); overflow: hidden; margin-bottom: 4px;">
-          <div style="height: 100%; width: {goalPercent}%; background: var(--novelist-accent); border-radius: 3px; transition: width 300ms;"></div>
-        </div>
+        {#if dailyGoal > 0}
+          <div style="height: 6px; border-radius: 3px; background: var(--novelist-border-subtle, var(--novelist-border)); overflow: hidden; margin-bottom: 4px;">
+            <div style="height: 100%; width: {goalPercent}%; background: var(--novelist-accent); border-radius: 3px; transition: width 300ms;"></div>
+          </div>
+        {/if}
         <div class="flex justify-between" style="font-size: 10px; color: var(--novelist-text-tertiary, var(--novelist-text-secondary));">
-          <span>{t('stats.goalProgress', { percent: goalPercent, goal: dailyGoal })}</span>
+          {#if dailyGoal > 0}<span>{t('stats.goalProgress', { percent: goalPercent, goal: dailyGoal })}</span>{/if}
           <span>{formatMinutes(Number(stats.today_minutes))}</span>
         </div>
       </div>

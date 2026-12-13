@@ -1,8 +1,8 @@
 # Testing Strategy
 
 Daily development uses `pnpm test` for the editor integration suite and selected
-unit regressions covering writes, synchronization, project isolation, and plugin
-boundaries. Use `pnpm test <file>` for a specific changed feature, `pnpm test:full`
+unit regressions covering writes, synchronization, project isolation and built-in
+editors. Use `pnpm test <file>` for a specific changed feature, `pnpm test:full`
 for all Vitest suites, and `pnpm test:coverage` for the CI coverage gate.
 
 
@@ -156,7 +156,7 @@ and resets updater/portable state, then reads the residue *before* the full
 reset: any pending waiter left after the release, or any unhandled IPC command,
 fails the test. It then clears local/session storage and browser caches,
 performs a full mock reset, checks browser errors again, and compares files,
-invokes, listeners, pending waiters, AI/Publish/updater/template/plugin state
+invokes, listeners, pending waiters, AI/Publish/updater/template state
 against one exact zero-residue object, which proves the reset is complete. A
 negative UI assertion should also assert the exact forbidden IPC/request count
 whenever possible.

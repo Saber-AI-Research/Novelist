@@ -113,10 +113,6 @@ Apache-2.0)。完整的协议文本请查阅上游包的元数据。
 - [`once_cell`](https://crates.io/crates/once_cell) (Apache-2.0 OR MIT)
 - [`objc`](https://crates.io/crates/objc) (MIT) — macOS Objective-C bridge
 
-**Plugin sandbox**
-- [`rquickjs`](https://crates.io/crates/rquickjs) (MIT) — Rust bindings for
-- [QuickJS](https://bellard.org/quickjs/) (MIT) — JavaScript engine
-
 ### External tools
 
 - [Pandoc](https://pandoc.org/) (GPL-2.0+) — invoked as an external

@@ -11,9 +11,9 @@ obvious: "should this change require user sign-off?" usually reduces to
 "is it touching a core-product feature?".
 
 > **Hard rule**: anything marked **Core product** below is a first-class
-> feature. Do not remove, hide, collapse, or "push to plugin protocol"
+> feature. Do not remove, hide or demote it
 > without explicit user approval. This specifically includes the canvas,
-> mindmap, and kanban plugins, plus the template panel.
+> mindmap and kanban editors, plus the template panel.
 
 ---
 
@@ -41,21 +41,20 @@ Novelist.
 
 ## Core product features (first-class, user-facing)
 
-Real features that users depend on. Not optional — plugins and templates
-are **not demotable to optional extras**.
+These tools are built in. Writers can open a file directly or call up a panel when needed.
 
 | Module | Purpose |
 |--------|---------|
-| `plugins/canvas/` + `app/lib/components/CanvasFileEditor.svelte` + `app/lib/components/canvas/` | Freeform canvas drawing on `.canvas` files |
-| `plugins/kanban/` + `app/lib/components/KanbanFileEditor.svelte` | Kanban board on `.kanban` files |
-| `plugins/mindmap/` + `app/lib/components/MindmapOverlay.svelte` | Mindmap — both a plugin (side-panel) and a Cmd+Shift+M overlay driven by `markmap-lib` |
+| `app/lib/components/CanvasFileEditor.svelte` + `app/lib/components/canvas/` | Freeform canvas drawing on `.canvas` files |
+| `app/lib/components/KanbanFileEditor.svelte` | Kanban board on `.kanban` files |
+| `app/lib/components/MindmapOverlay.svelte` | Mindmap overlay (Cmd+Shift+M) driven by `markmap-lib` |
 | `app/lib/components/TemplatePanel.svelte` + `TemplateDialog.svelte` + `app/lib/stores/templates.svelte.ts` + `app/lib/utils/template-tokens.ts` + `core/bundled-templates/` + `core/src/commands/template_files.rs` | Template files (insert & new-file modes) |
 | `app/lib/components/DraftNote.svelte` | Side-panel draft/scratchpad |
 | `app/lib/components/SnapshotPanel.svelte` | Project snapshots (point-in-time backups) |
 | `app/lib/components/StatsPanel.svelte` | Writing stats panel |
 | `app/lib/components/PublishDialog.svelte` + `OnlinePublishPanel.svelte` + `StyledCopyPanel.svelte` | Online publishing plus sanitized WeChat/Zhihu rich clipboard workflows |
 | `app/lib/components/ai-talk/` | HTTP AI chat, shared by desktop and mobile; the separate CLI agent harness was removed with user approval |
-| `plugins/literary-commentary/`, `plugins/book-translation/` | Literary commentary and book translation document editors, including touch layouts |
+| `app/lib/components/chapters/` | Literary commentary and book translation document editors, including touch layouts |
 | `app/lib/components/CloudAccountPanel.svelte` | Optional per-device WebDAV account, project download/linking, and conflict resolution; local writing never requires login |
 | `app/lib/components/AccountPanel.svelte` + `app/lib/services/account-sync.ts` | Optional Novelist account and encrypted configuration sync; independent of local writing and WebDAV project sync |
 
@@ -71,7 +70,6 @@ gate direct IPC calls.
 | Canvas, kanban, mindmap, literary commentary, book translation | Available | Available with touch controls | Available with touch controls |
 | Projects | Arbitrary filesystem folders | Private project library, picker imports, ZIP exchange | Files-visible Documents/Projects library, picker imports, ZIP exchange |
 | Export | Pandoc formats, rich clipboard and publishing | Markdown/HTML and ZIP through native sharing | Markdown/HTML and ZIP through native sharing |
-| Plugin installation | Existing plugin flow | Existing plugin flow | Bundled plugins only, enforced in Rust |
 | Multi-window, desktop menus, CLI, updater | Available | Not offered | Not offered |
 | Sync credentials | Owner-only app-data file (not encrypted at rest) | Android Keystore | iOS Keychain, device-only |
 
@@ -86,7 +84,6 @@ performance/clarity as long as observable behavior doesn't change.
 
 | Module | Purpose |
 |--------|---------|
-| `core/src/services/plugin_host/` | QuickJS sandbox, permission tiers |
 | `core/src/services/file_watcher.rs` | BLAKE3 self-write suppression, rename-ignore |
 | `core/src/commands/file.rs`, `project.rs`, `recent.rs`, `settings.rs`, `template_files.rs` | IPC commands |
 | `app/lib/stores/*.svelte.ts` | Reactive state |
@@ -114,10 +111,9 @@ or hide from end-user UI.
 
 | Module | Purpose |
 |--------|---------|
-| `run-benchmark`, `run-release-benchmark`, `run-scroll-test` commands in `app-commands.ts` | Performance benchmarks |
+| `run-benchmark`, `run-scroll-test` commands in `app-commands.ts` | Performance benchmarks |
 | `app/lib/utils/benchmark.ts`, `scroll-edit-test.ts` | Benchmark implementations |
 | `core/src/commands/bench.rs` | Backend benchmark IPC |
-| `app/lib/components/PluginScaffoldDialog.svelte` | Plugin author onboarding |
 | `tests/bench/` | Performance benchmarks |
 
 ---

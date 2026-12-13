@@ -106,13 +106,19 @@ function readCloud(value: unknown): Cloud {
   return cloud;
 }
 
+// Older devices may still use these flags. Leaving them outside both the
+// preview and restore keeps their encrypted values intact across upgrades.
+function inSyncScope(key: string, categories: Category[]): boolean {
+  return !key.startsWith('preferences/global/plugins/') && categories.some((category) => key.startsWith(`${category}/`));
+}
+
 /** Three-way comparison treats absence as deletion, independent of device clocks. */
 export function configurationPreview(local: Snapshot, remote: Document, baseline: Document | null, categories: Category[], includeSecrets: boolean, label: (key: string) => string): Preview {
   const secrets = new Set([...local.secretKeys, ...remote.secretKeys, ...(baseline?.secretKeys ?? [])]);
   const keys = new Set([...Object.keys(local.fields), ...Object.keys(remote.fields), ...remote.deleted, ...Object.keys(baseline?.fields ?? {}), ...(baseline?.deleted ?? [])]);
   const rows: Preview['rows'] = [];
   for (const key of [...keys].sort()) {
-    if (!categories.some((category) => key.startsWith(`${category}/`)) || (!includeSecrets && secrets.has(key))) continue;
+    if (!inSyncScope(key, categories) || (!includeSecrets && secrets.has(key))) continue;
     const lp = OWN(local.fields, key), rp = OWN(remote.fields, key), bp = !!baseline && OWN(baseline.fields, key);
     const same = lp === rp && equal(local.fields[key], remote.fields[key]);
     const lc = lp !== bp || !equal(local.fields[key], baseline?.fields[key]);
@@ -313,7 +319,7 @@ export class AccountSync {
     const latest = await this.adapter.captureConfiguration(prepared.categories, prepared.includeSecrets);
     const selected: Fields = {};
     const secrets = new Set(merged.secretKeys);
-    for (const [key, value] of Object.entries(merged.fields)) if (prepared.categories.some((category) => key.startsWith(`${category}/`)) && (prepared.includeSecrets || !secrets.has(key))) selected[key] = value;
+    for (const [key, value] of Object.entries(merged.fields)) if (inSyncScope(key, prepared.categories) && (prepared.includeSecrets || !secrets.has(key))) selected[key] = value;
     let editedDuringWrite = false;
     for (const key of new Set([...Object.keys(latest.fields), ...Object.keys(prepared.local.fields)])) {
       if (OWN(latest.fields, key) === OWN(prepared.local.fields, key) && equal(latest.fields[key], prepared.local.fields[key])) continue;

@@ -7,35 +7,27 @@
   }
 
   let { children }: Props = $props();
-  let error = $state<Error | null>(null);
-  let resetFn = $state<(() => void) | null>(null);
 
   function handleReload() {
     location.reload();
   }
-
-  function handleReset() {
-    error = null;
-    resetFn?.();
-  }
 </script>
 
-<svelte:boundary onerror={(e, reset) => { error = e instanceof Error ? e : new Error(String(e)); resetFn = reset; }}>
-  {#if error}
+<svelte:boundary>
+  {@render children()}
+  {#snippet failed(error, reset)}
     <div class="error-boundary">
       <div class="error-boundary-content">
         <h2 class="error-boundary-title">{t('error.title')}</h2>
         <p class="error-boundary-message">{t('error.message')}</p>
-        <pre class="error-boundary-detail">{error.message}</pre>
+        <pre class="error-boundary-detail">{error instanceof Error ? error.message : String(error)}</pre>
         <div class="error-boundary-actions">
-          <button class="error-boundary-btn secondary" onclick={handleReset}>{t('error.tryAgain')}</button>
+          <button class="error-boundary-btn secondary" onclick={reset}>{t('error.tryAgain')}</button>
           <button class="error-boundary-btn primary" onclick={handleReload}>{t('error.reload')}</button>
         </div>
       </div>
     </div>
-  {:else}
-    {@render children()}
-  {/if}
+  {/snippet}
 </svelte:boundary>
 
 <style>

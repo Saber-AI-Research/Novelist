@@ -42,10 +42,8 @@ const ANDROID = {
 const IOS_MIN_OS = '16.0';
 const IOS = {
   minOs: IOS_MIN_OS,
-  // `clang` is the clang spelling of the Rust triple: rquickjs hands the Rust
-  // triple to bindgen, and clang 17+ rejects `aarch64-apple-ios-sim`.
-  device: { tauri: 'aarch64', triple: 'aarch64-apple-ios', clang: `arm64-apple-ios${IOS_MIN_OS}`, sdk: 'iphoneos', out: 'arm64' },
-  simulator: { tauri: 'aarch64-sim', triple: 'aarch64-apple-ios-sim', clang: `arm64-apple-ios${IOS_MIN_OS}-simulator`, sdk: 'iphonesimulator', out: 'arm64-sim' },
+  device: { tauri: 'aarch64', triple: 'aarch64-apple-ios', sdk: 'iphoneos', out: 'arm64' },
+  simulator: { tauri: 'aarch64-sim', triple: 'aarch64-apple-ios-sim', sdk: 'iphonesimulator', out: 'arm64-sim' },
   // App Store Connect only accepts uploads built with Xcode 26+ since 2026-04-28.
   minUploadXcode: 26,
   project: path.join(CORE, 'gen', 'apple'),
@@ -92,8 +90,7 @@ Platform-specific commands:
                    packages and delete every other NDK from $ANDROID_HOME/ndk.
   ios upload       Upload the published IPA to App Store Connect (TestFlight)
                    with an App Store Connect API key.
-  ios xcode-script Xcode "Build Rust Code" phase only: sets the bindgen
-                   target/sysroot, then runs \`tauri ios xcode-script\`.
+  ios xcode-script Xcode "Build Rust Code" phase only: forwards arguments to Tauri.
 
 Options:
   --build-number N   Mobile build number (also MOBILE_BUILD_NUMBER). Required
@@ -114,8 +111,7 @@ Options:
   -h, --help         Show this help.
 
 Environment:
-  Android: ANDROID_HOME (or ANDROID_SDK_ROOT), JAVA_HOME (JDK 17+), libclang
-           (LIBCLANG_PATH or Xcode CLT / apt libclang-dev).
+  Android: ANDROID_HOME (or ANDROID_SDK_ROOT), JAVA_HOME (JDK 17+).
   Android publish: ANDROID_KEYSTORE_PATH, ANDROID_KEYSTORE_PASSWORD,
            ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD, ANDROID_SIGNING_CERT_SHA256.
   iOS:     macOS with full Xcode (26+ for publish/upload).
@@ -281,11 +277,6 @@ function run(command, args, { cwd = ROOT, env = process.env, capture = false, in
 
 function tail(text, lines = 15) {
   return text.trim().split('\n').slice(-lines).join('\n');
-}
-
-/** Quote one argument for consumers that split with shell rules (bindgen uses shlex). */
-function shellWord(value) {
-  return /^[\w@%+=:,./-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
 }
 
 // ── Arguments ─────────────────────────────────────────────────────────────
@@ -558,49 +549,6 @@ async function checkJava() {
   return { java, javaHome: javaHome || home, major };
 }
 
-function libclangCandidates() {
-  if (process.platform === 'darwin') {
-    const developer = spawnSync('xcode-select', ['-p'], { encoding: 'utf8' });
-    const dirs = [];
-    if (developer.status === 0) dirs.push(path.join(developer.stdout.trim(), 'Toolchains', 'XcodeDefault.xctoolchain', 'usr', 'lib'), path.join(developer.stdout.trim(), 'usr', 'lib'));
-    dirs.push('/Library/Developer/CommandLineTools/usr/lib');
-    return dirs;
-  }
-  if (process.platform === 'linux') {
-    const llvm = isDir('/usr/lib')
-      ? fs
-          .readdirSync('/usr/lib')
-          .map((name) => /^llvm-(\d+)$/.exec(name))
-          .filter(Boolean)
-          .sort((a, b) => Number(b[1]) - Number(a[1]))
-          .map((match) => path.join('/usr/lib', match[0], 'lib'))
-      : [];
-    return [...llvm, '/usr/lib/x86_64-linux-gnu', '/usr/lib64', '/usr/lib'];
-  }
-  return [];
-}
-
-function hasLibclang(dir) {
-  if (!isDir(dir)) return false;
-  return fs.readdirSync(dir).some((name) => /^libclang(-\d+(\.\d+)*)?\.(dylib|dll|so(\.\d+)*)$/.test(name) || name === 'libclang.dll');
-}
-
-function resolveLibclang() {
-  const configured = process.env.LIBCLANG_PATH?.trim();
-  if (configured) {
-    if (!hasLibclang(configured)) fail(`LIBCLANG_PATH (${configured}) does not contain libclang`);
-    return configured;
-  }
-  const found = libclangCandidates().find(hasLibclang);
-  if (!found) {
-    fail('libclang was not found (rquickjs generates its bindings with bindgen)', [
-      process.platform === 'darwin' ? 'xcode-select --install' : 'sudo apt-get install libclang-dev',
-      'or export LIBCLANG_PATH=<directory containing libclang>',
-    ]);
-  }
-  return found;
-}
-
 function androidBuildTools(sdk) {
   const root = path.join(sdk, 'build-tools');
   const installed = isDir(root) ? fs.readdirSync(root).filter((name) => /^\d+(\.\d+)*$/.test(name)).sort(compareVersions).reverse() : [];
@@ -626,7 +574,7 @@ function selectAndroidTargets(requested) {
 /**
  * Validate the Android toolchain and return the environment for children.
  * `cargo` adds the per-target compiler/linker variables a bare `cargo clippy`
- * needs; tauri builds set those itself and only need the bindgen sysroot.
+ * needs. Tauri sets these variables for its own builds.
  */
 async function androidEnvironment({ targets, cargo = false, drop = [] }) {
   requirePnpm();
@@ -645,7 +593,6 @@ async function androidEnvironment({ targets, cargo = false, drop = [] }) {
   }
   const readelf = path.join(toolchain, 'bin', process.platform === 'win32' ? 'llvm-readelf.exe' : 'llvm-readelf');
   if (!isFile(readelf)) fail(`NDK llvm-readelf missing: ${readelf}`);
-  const libclang = resolveLibclang();
   await requireRustTargets(targets.map((target) => target.triple));
 
   const exe = process.platform === 'win32' ? '.cmd' : '';
@@ -656,12 +603,10 @@ async function androidEnvironment({ targets, cargo = false, drop = [] }) {
     ANDROID_NDK_HOME: ndk,
     ANDROID_NDK_ROOT: ndk,
     JAVA_HOME: java.javaHome,
-    LIBCLANG_PATH: libclang,
     PATH: [path.join(java.javaHome, 'bin'), process.env.PATH].join(path.delimiter),
   };
   for (const target of targets) {
     const key = target.triple.replaceAll('-', '_');
-    env[`BINDGEN_EXTRA_CLANG_ARGS_${key}`] = shellWord(`--sysroot=${path.join(toolchain, 'sysroot')}`);
     if (cargo) {
       const clang = path.join(toolchain, 'bin', `${target.triple}${ANDROID.minSdk}-clang${exe}`);
       if (!isFile(clang)) fail(`NDK compiler missing: ${clang}`);
@@ -672,7 +617,7 @@ async function androidEnvironment({ targets, cargo = false, drop = [] }) {
       env[`CARGO_TARGET_${key.toUpperCase()}_LINKER`] = clang;
     }
   }
-  return { sdk, ndk, buildTools, java, libclang, readelf, env: childEnv(env, { drop }) };
+  return { sdk, ndk, buildTools, java, readelf, env: childEnv(env, { drop }) };
 }
 
 // ── Android artifact verification ─────────────────────────────────────────
@@ -795,7 +740,6 @@ async function androidDoctor(ctx) {
   console.log(`NDK          ${found.ndk} (tauri-cli selection)`);
   console.log(`build-tools  ${found.buildTools.version}`);
   console.log(`JDK          ${found.java.major} at ${found.java.javaHome}`);
-  console.log(`libclang     ${found.libclang}`);
   console.log(`Rust targets ${targets.map((target) => target.triple).join(', ')}`);
   reportCredentials('Android publish', [...ENV.androidSigning, 'ANDROID_SIGNING_CERT_SHA256', 'MOBILE_BUILD_NUMBER']);
 }
@@ -994,10 +938,6 @@ async function iosEnvironment({ minXcode, needSimulatorRuntime = false, drop = [
   await requireRustTargets([IOS.device.triple, IOS.simulator.triple]);
   const env = {
     IPHONEOS_DEPLOYMENT_TARGET: IOS.minOs,
-    // bindgen appends these after rquickjs's own `--target=<rust triple>`;
-    // clang uses the last --target, so the clang spelling wins.
-    [`BINDGEN_EXTRA_CLANG_ARGS_${IOS.device.triple.replaceAll('-', '_')}`]: `${shellWord(`--sysroot=${sdks[IOS.device.sdk]}`)} --target=${IOS.device.clang}`,
-    [`BINDGEN_EXTRA_CLANG_ARGS_${IOS.simulator.triple.replaceAll('-', '_')}`]: `${shellWord(`--sysroot=${sdks[IOS.simulator.sdk]}`)} --target=${IOS.simulator.clang}`,
   };
   return { developerDir: developer.stdout.trim(), xcodeVersion, xcodeMajor: Number(match[1]), sdks, env: childEnv(env, { drop }) };
 }
@@ -1289,10 +1229,6 @@ async function iosUpload(ctx) {
 
 /**
  * Entry point of the Xcode "Build Rust Code" phase (core/gen/apple/project.yml).
- * tauri-cli starts xcodebuild with a cleared environment, so the bindgen
- * variables set by `ios build`/`dev` never reach this phase. Recreate them from
- * what Xcode passes (platform, SDK root), then run `tauri ios xcode-script`
- * with the arguments unchanged. Never calls back into this script.
  */
 async function iosXcodeScript(args) {
   const valueAfter = (flag) => {
@@ -1310,9 +1246,7 @@ async function iosXcodeScript(args) {
     fail(`platform ${simulator ? 'iOS Simulator' : platform} does not match SDK ${sdkName}`);
   }
   const target = simulator ? IOS.simulator : IOS.device;
-  const env = childEnv({ [`BINDGEN_EXTRA_CLANG_ARGS_${target.triple.replaceAll('-', '_')}`]: `${shellWord(`--sysroot=${sdkRoot}`)} --target=${target.clang}` });
-  console.log(`bindgen for ${target.triple}: --target=${target.clang} --sysroot=${sdkRoot}`);
-  await run('pnpm', ['tauri', 'ios', 'xcode-script', ...args], { cwd: process.cwd(), env, display: `pnpm tauri ios xcode-script (${target.triple})` });
+  await run('pnpm', ['tauri', 'ios', 'xcode-script', ...args], { cwd: process.cwd(), display: `pnpm tauri ios xcode-script (${target.triple})` });
 }
 
 // ── Dispatch ──────────────────────────────────────────────────────────────

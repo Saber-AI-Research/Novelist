@@ -2,12 +2,10 @@
 
 ## Two-tier overlay: global defaults + per-project
 
-Modelled on VSCode's `.vscode/settings.json` and Obsidian's `.obsidian/`:
-
 - **Global defaults**: `~/.novelist/settings.json` (`GlobalSettings` in
   `core/src/models/settings.rs`). Scratch/no-project mode reads this only.
 - **Per-project overlay**: `<project>/.novelist/project.toml`'s
-  `[view] / [new_file] / [plugins]` sections (added to `ProjectConfig`).
+  `[view] / [new_file] / [snapshot]` sections (added to `ProjectConfig`).
   Field-level override — project values win when present; unset fields
   fall through to global; unset globals fall through to baked-in defaults.
 
@@ -16,10 +14,9 @@ Modelled on VSCode's `.vscode/settings.json` and Obsidian's `.obsidian/`:
 - `get_effective_settings(dir_path?)` — returns the merged
   `EffectiveSettings` (all fields concrete, plus
   `is_project_scoped: bool`).
-- `get_global_settings()` — raw global-only, used by the frontend to
-  compute plugin deltas.
-- `write_global_settings(view?, new_file?, plugins?)` /
-  `write_project_settings(dir, view?, new_file?, plugins?)` — patch one
+- `get_global_settings()` — global preferences without the project overlay.
+- `write_global_settings(view?, new_file?, snapshot?)` /
+  `write_project_settings(dir, view?, new_file?, snapshot?)` — patch one
   section at a time; others unchanged.
 
 All global mutations (section patches, Publish channels, image hosts and Pandoc
@@ -51,12 +48,14 @@ open/close; routes writes to the current scope. `newFileSettings` and
 `projectStore.showHiddenFiles` is a getter that feeds
 `listDirectory(path, show_hidden)`.
 
-### Plugin deltas
+### Previous releases
 
-Project's `[plugins].enabled` stores only entries that differ from the
-global default. `settingsStore.writePluginEnabled` handles the delta math
-automatically (delete-override-equals-global,
-insert-override-otherwise).
+Older project and global settings may contain a `plugins.enabled` table.
+Rust preserves nonempty legacy flags when writing a settings patch. They
+have no effective settings, commands or UI. The account sync client leaves
+old enablement keys outside its comparison and restore scope. A device
+upgrading to this release therefore leaves older devices' cloud values
+untouched. Local extension directories are neither scanned nor removed.
 
 ### Seamless migration
 

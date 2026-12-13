@@ -21,6 +21,7 @@ import { tablePlugin } from './table';
 import { imeComposingField, imeGuardPlugin } from './ime-guard';
 import { mobileCaretViewport } from './mobile-caret-viewport';
 import { typewriterPlugin, lineFocusPlugin, createProseFocusExtension } from './zen';
+import { t } from '$lib/i18n';
 import type { ProseFocusMode } from '$lib/stores/ui.svelte';
 import { codeLanguages } from './languages';
 import { slashCommandExtension } from './slash-commands';
@@ -607,7 +608,7 @@ export function createEditorExtensions(options?: EditorOptions): Extension[] {
     ),
     indentOnInput(),
     scrollPastEnd(),
-    placeholder('Start writing...'),
+    placeholder(t('editor.placeholder')),
     syntaxHighlighting(options?.tallDoc ? flatNovelistHighlightStyle : novelistHighlightStyle),
     syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
     blockquoteKeymapExtension,

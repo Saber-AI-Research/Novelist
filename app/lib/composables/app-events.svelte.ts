@@ -17,6 +17,7 @@ import { routeSingleFileOpen, wireFileRoutingBids } from '$lib/services/file-rou
 import { respondToAgentBridgeRequest } from '$lib/services/agent-bridge';
 import { agentBridgeStore } from '$lib/stores/agent-bridge.svelte';
 import type { AgentBridgeRequest } from '$lib/ipc/commands';
+import { isOpenablePath } from '$lib/utils/file-types';
 import { pathBasename, pathDirname, pathStartsWithChild } from '$lib/utils/path';
 
 export type AppEventContext = {
@@ -32,7 +33,6 @@ export type AppEventContext = {
   onDocumentsOpened?: () => Promise<void> | void;
 };
 
-const TEXT_EXTENSIONS = ['.md', '.markdown', '.txt', '.canvas', '.kanban', '.json', '.jsonl', '.csv', '.novtrans', '.litstudy'];
 const EXTERNAL_CHANGE_DEBOUNCE_MS = 1_050;
 
 type ExternalChangePayload =
@@ -73,8 +73,7 @@ function safeAsync<T>(label: string, fn: (value: T) => Promise<void> | void): (v
  * (e.g. scroll to a goto line).
  */
 async function openFileByPath(filePath: string, line: number | null = null): Promise<boolean> {
-  const lower = filePath.toLowerCase();
-  if (!TEXT_EXTENSIONS.some(ext => lower.endsWith(ext))) return false;
+  if (!isOpenablePath(filePath)) return false;
 
   const result = await commands.readFile(filePath);
   if (result.status !== 'ok') return false;
@@ -483,7 +482,11 @@ export function wireAppEvents(ctx: AppEventContext): () => void {
       polling = false;
     }
   }
-  const handleSyncCompleted = () => {
+  const handleSyncCompleted = (event: Event) => {
+    const detail = (event as CustomEvent<{ projectDir?: string; deferredPath?: string }>).detail;
+    if (detail?.deferredPath && detail.projectDir === projectStore.dirPath) {
+      scheduleExternalChange(detail.deferredPath, true);
+    }
     void pollExternalChangesNow();
     if (projectStore.dirPath) projectStore.refreshLoadedFolders().catch(() => {});
   };
