@@ -171,14 +171,12 @@
     </span>
     <button
       type="button"
-      class="cursor-pointer"
+      class="template-new cursor-pointer"
       data-testid="template-new"
       disabled={!projectStore.dirPath}
       onclick={startNew}
       title={t('template.new')}
       style="
-        padding: 2px 8px;
-        font-size: 11px;
         border: 1px solid var(--novelist-border);
         border-radius: 3px;
         background: transparent;
@@ -327,6 +325,10 @@
 {/if}
 
 <style>
+  .template-new {
+    padding: 2px 8px;
+    font-size: 11px;
+  }
   .template-row {
     display: flex;
     align-items: center;
@@ -400,6 +402,18 @@
     margin: 4px 0;
   }
   @media (pointer: coarse) {
+    .template-new {
+      min-height: 44px;
+      padding: 0 12px;
+      font-size: 14px;
+    }
+    .template-name,
+    .tmpl-ctx-item {
+      font-size: 14px;
+    }
+    .template-desc {
+      font-size: 12px;
+    }
     .template-row {
       min-height: 44px;
       -webkit-touch-callout: none;

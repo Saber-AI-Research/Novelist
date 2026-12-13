@@ -105,22 +105,31 @@
     }
   }
 
-  /* Mobile: no window to drag; keep the chrome clear of notch, home indicator
-     and on-screen keyboard (anchored to the visual viewport's bottom edge). */
+  /* Mobile: no window to drag. The overlay is the visible area, so the caret
+     line stays above the on-screen keyboard, and the text keeps clear of the
+     exit button, notch and home indicator. */
+  :global(html[data-mobile='true']) .zen-overlay {
+    top: var(--novelist-vv-top, 0px);
+    bottom: auto;
+    height: var(--novelist-vv-height, 100%);
+    box-sizing: border-box;
+    padding: calc(var(--novelist-safe-top) + var(--novelist-touch-target, 44px))
+      var(--novelist-safe-right) var(--novelist-safe-bottom) var(--novelist-safe-left);
+  }
   :global(html[data-mobile='true']) .zen-drag-strip {
     display: none;
   }
   :global(html[data-mobile='true']) .zen-exit-btn {
-    top: calc(8px + env(safe-area-inset-top));
-    right: calc(8px + env(safe-area-inset-right));
+    position: absolute;
+    top: var(--novelist-safe-top);
+    right: calc(8px + var(--novelist-safe-right));
+    min-height: var(--novelist-touch-target, 44px);
+    font-size: 14px;
+    color: rgba(224, 224, 224, 0.6);
   }
   :global(html[data-mobile='true']) .zen-hud {
-    bottom: auto;
-    top: calc(var(--novelist-vv-top, 0px) + var(--novelist-vv-height, 100vh) - 16px - env(safe-area-inset-bottom));
-    right: calc(16px + env(safe-area-inset-right));
-    transform: translateY(-100%);
-  }
-  :global(html[data-mobile='true'][data-keyboard='open']) .zen-hud {
-    top: calc(var(--novelist-vv-top, 0px) + var(--novelist-vv-height, 100vh) - 16px);
+    position: absolute;
+    bottom: calc(16px + var(--novelist-safe-bottom));
+    right: calc(16px + var(--novelist-safe-right));
   }
 </style>

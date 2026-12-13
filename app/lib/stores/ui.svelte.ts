@@ -75,7 +75,7 @@ function saveSettings(s: EditorSettings) {
   localStorage.setItem(SETTINGS_KEY, JSON.stringify(s));
 }
 
-export type RightPanel = 'draft' | 'snapshot' | 'stats' | 'template' | 'literary' | null;
+export type RightPanel = 'draft' | 'snapshot' | 'stats' | 'template' | 'literary' | 'ai-talk' | null;
 
 function readNumber(key: string, fallback: number, min: number, max: number): number {
   try {
@@ -229,7 +229,7 @@ class UiStore {
     this.themeId = id;
     this.currentTheme = resolveTheme(id);
     saveThemeId(id);
-    applyTheme(this.currentTheme);
+    applyTheme(this.currentTheme, id === 'system');
   }
 
   get editorDefaults(): EditorSettings { return { ...defaultSettings }; }
@@ -353,7 +353,7 @@ export function migrateLegacyAutoZoomFromScreen(
 // Apply saved settings, theme, and zoom on load
 if (typeof document !== 'undefined') {
   uiStore.applyEditorSettings();
-  applyTheme(uiStore.currentTheme);
+  applyTheme(uiStore.currentTheme, uiStore.themeId === 'system');
   const screen = currentScreenProfile();
   autoInitZoomFromScreen(uiStore, screen);
   migrateLegacyAutoZoomFromScreen(uiStore, screen);
@@ -363,7 +363,7 @@ if (typeof document !== 'undefined') {
   window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
     if (uiStore.themeId === 'system') {
       uiStore.currentTheme = resolveTheme('system');
-      applyTheme(uiStore.currentTheme);
+      applyTheme(uiStore.currentTheme, true);
     }
   });
 }

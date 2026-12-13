@@ -28,7 +28,6 @@ app/       # Frontend — Svelte 5, TypeScript, CodeMirror 6
 core/      # Backend  — Rust, Tauri v2
 docs/      # Design docs, research, plans
 assets/    # DMG backgrounds, logos, icons
-plugins/   # Plugin templates
 tests/     # Unit, e2e, benchmark tests
 scripts/   # Build scripts
 ```

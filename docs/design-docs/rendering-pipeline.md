@@ -34,7 +34,7 @@ projectStore.isOpen?
 │ Resize-  │  │  │ pane-1  │  │ pane-2    │ │  │  │ DraftNote        │  │
 │ able     │  │  ├─────────┤  ├───────────┤ │  │  │ SnapshotPanel    │  │
 │          │  │  │ Editor  │  │ Editor    │ │  │  │ StatsPanel       │  │
-│          │  │  │ pane-1  │◄─┤ pane-2    │ │  │  │ PluginPanel      │  │
+│          │  │  │ pane-1  │◄─┤ pane-2    │ │  │  │ AI Talk          │  │
 │          │  │  │         │ ↕│ (split)   │ │  │  └──────────────────┘  │
 │          │  │  └─────────┘  └───────────┘ │  │  Vertical Toggle Tabs  │
 │          │  │  ┌─────────────────────────┐ │  └────────────────────────┘
@@ -200,7 +200,6 @@ The frontend communicates with the Rust backend via Tauri IPC. TypeScript bindin
 | `draft.rs` | Draft note CRUD |
 | `snapshot.rs` | Snapshot management |
 | `export.rs` | Pandoc export (HTML/PDF/DOCX/EPUB) |
-| `plugin.rs` | QuickJS plugin sandbox |
 | `stats.rs` | Writing statistics recording |
 | `template.rs` | Project template management |
 
@@ -209,7 +208,6 @@ The frontend communicates with the Rust backend via Tauri IPC. TypeScript bindin
 | Service | Role |
 |---------|------|
 | `file_watcher.rs` | FSEvent file monitoring → BLAKE3 hash change detection + self-write suppression → emits `file-changed` event → frontend reload or conflict dialog |
-| `plugin_host/sandbox.rs` | QuickJS plugin host with permission tiers: read / write / execute |
 
 ### 9.3 Pandoc export process contract
 
@@ -299,7 +297,7 @@ Rust Backend
     ├── File I/O (atomic writes + encoding detection)
     ├── File watching (BLAKE3 hashing)
     ├── Ropey (large file chunking)
-    └── QuickJS (plugin sandbox)
+    └── Project synchronization
 ```
 
 ## 12. Key Design Decisions

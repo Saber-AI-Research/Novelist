@@ -6,13 +6,9 @@
 
 ## 1. Product Positioning
 
-Novelist is a lightweight, extensible, WYSIWYG Markdown writing tool for desktop.
-
-**Core differentiation**: No existing product simultaneously satisfies "lightweight (<30MB) + plugin system + multi-project + plain Markdown + WYSIWYG". Novelist fills this gap.
-
-**UI style**: Clean, minimal, distraction-free — aligned with MiaoYan / Typora aesthetics.
-
-**Target platforms**: macOS (primary), Linux, Windows. No mobile.
+Novelist is a local-first Markdown writing app. Start with a blank document
+or a folder of chapters. Built-in editors handle structured projects. See
+[feature boundaries](feature-boundaries.md) for desktop and mobile scope.
 
 ## 2. Technology Stack
 
@@ -24,7 +20,6 @@ Novelist is a lightweight, extensible, WYSIWYG Markdown writing tool for desktop
 | **CSS** | Tailwind CSS | 4 | Atomic CSS, small output, fast iteration. |
 | **Build Tool** | Vite | 6+ | Svelte ecosystem standard, fast HMR. |
 | **Export** | External (pandoc) | — | Not bundled. Users install pandoc separately; Novelist invokes CLI for export. |
-| **Plugin Runtime** | rquickjs | latest | QuickJS Rust bindings. Sandboxed JS execution. |
 | **Async Runtime** | tokio | 1.x | Async file I/O, background tasks. |
 | **IPC Type Safety** | tauri-specta | latest | Auto-generate TS types from Rust commands. |
 | **Language** | Rust + TypeScript | | Backend: Rust. Frontend: TypeScript. |
@@ -49,7 +44,6 @@ The IPC overhead in Tauri is **microsecond-level** — effectively the same as a
 | **File I/O** | — | All file reads/writes via tokio | Security (WebView has no fs access), performance (async Rust), atomic saves |
 | **Markdown parse (edit)** | Lezer (CM6 built-in) for live syntax | — | Must be in-process with editor for real-time highlighting |
 | **Export** | — | Invoke external pandoc CLI | CPU-intensive, must not block UI thread; not bundled to keep binary small |
-| **Plugin execution** | — | QuickJS sandbox in Rust | Isolation from both UI and filesystem |
 | **UI rendering** | Svelte 5 + CSS | — | Web technologies are superior for rich, themeable UI |
 
 **Key insight**: The split is not "front-end vs back-end" in the web sense. It's "**UI thread vs compute/IO thread**". Everything that could block the UI or needs system access goes to Rust. Everything visual stays in the WebView.
@@ -79,8 +73,8 @@ The IPC overhead in Tauri is **microsecond-level** — effectively the same as a
 |  |                    Rust Backend                        |  |
 |  |                                                        |  |
 |  |  +-----------+ +----------+ +------------------------+ |  |
-|  |  | File I/O  | | Export   | | Plugin Host            | |  |
-|  |  | (tokio)   | | (pandoc  | | (rquickjs sandbox)     | |  |
+|  |  | File I/O  | | Export   | | Project files          | |  |
+|  |  | (tokio)   | | (pandoc  | | (watcher and sync)     | |  |
 |  |  |           | |  CLI)    | |                        | |  |
 |  |  +-----------+ +----------+ +------------------------+ |  |
 |  |                                                        |  |
@@ -100,14 +94,13 @@ The IPC overhead in Tauri is **microsecond-level** — effectively the same as a
 | **UI Shell (Svelte 5)** | File tree, toolbar, sidebar, status bar, Zen Mode, settings | Thin shell — delegates to CodeMirror for editing, to Rust for I/O |
 | **Editor (CodeMirror 6)** | Markdown WYSIWYG editing, syntax highlighting, virtual scrolling | Self-managed state. Svelte does NOT own editor state. |
 | **IPC Layer** | Type-safe frontend-backend communication | All Rust commands defined with tauri-specta, auto-generating TS bindings |
-| **Rust Backend** | File read/write, project config, export (invoke pandoc), plugin hosting | All file system access goes through Rust. Frontend never touches fs directly. |
+| **Rust Backend** | File read/write, project config, export (invoke pandoc), project sync | All file system access goes through Rust. Frontend never touches fs directly. |
 
 ### 3.2 Key Design Principles
 
 1. **Editor independence**: CodeMirror 6 manages its own state (document, selections, history). Svelte only wraps it in a container and listens to state changes for UI updates (word count, outline, etc.).
 2. **Rust-first I/O**: All file operations go through Tauri commands. This ensures consistent behavior across platforms, better performance for large files, and proper error handling.
 3. **Type-safe IPC**: tauri-specta generates TypeScript types from Rust function signatures, eliminating serialization bugs at the boundary.
-4. **Plugin isolation**: Plugins run in a QuickJS sandbox in the Rust backend, with explicit permission grants. They cannot access the file system or network unless authorized.
 
 ## 4. Project Data Model
 
@@ -115,7 +108,6 @@ The IPC overhead in Tauri is **microsecond-level** — effectively the same as a
 ~/my-novel/                       # User project directory
 +-- .novelist/                    # Project metadata
 |   +-- project.toml              # Name, type, sort order
-|   +-- plugins.toml              # Plugin config & permissions
 |   +-- workspace.json            # UI state: open tabs, sidebar width (not committed)
 +-- chapters/
 |   +-- 01-beginning.md
@@ -329,94 +321,10 @@ Rust Backend (source of truth)              Frontend (viewport only)
 Future target: if viewport mode is wired, the JS heap should stay constant
 (~35 MB) regardless of file size because only a window is loaded.
 
-## 6. Plugin System
+## 6. Structured documents
 
-### 6.1 Architecture
-
-```
-+----------------------------------------------------------+
-|                      Rust Backend                        |
-|                                                          |
-|  +------------------+    +---------------------------+   |
-|  | Plugin Manager   |    | QuickJS Sandbox           |   |
-|  | - load/unload    |    | (one instance per plugin) |   |
-|  | - permissions    |--->| - novelist API injected    |   |
-|  | - lifecycle      |    | - no direct fs/net access  |   |
-|  +------------------+    +---------------------------+   |
-|           |                          |                    |
-|           v                          v                    |
-|  +------------------+    +---------------------------+   |
-|  | Plugin Registry  |    | Host Functions             |   |
-|  | (plugins.toml)   |    | - read/write file (gated)  |   |
-|  |                  |    | - register command          |   |
-|  +------------------+    | - scoped document actions   |   |
-|                          +---------------------------+   |
-+----------------------------------------------------------+
-```
-
-### 6.2 Plugin Permission Tiers
-
-| Tier | Capabilities | Examples |
-|------|-------------|----------|
-| **Tier 1: Read-only** | Read document content, register themes (CSS variable overrides only) | Themes, word frequency analyzer, reading stats |
-| **Tier 2: Read-write** | Modify document content, register commands in command palette | Auto-formatter, template inserter, text transform |
-| **Tier 3: System** | Explicitly scoped infrastructure capabilities | Bundled core integrations only; plugins cannot extend Pandoc arguments |
-
-Plugins must declare required permissions in a manifest. User approves on install.
-
-> **MVP limitation — no editor decorations**: Plugin-driven decorations (custom highlighting, inline widgets) require a complex cross-boundary pipeline (QuickJS → Rust → IPC → CM6 Decoration API) with serialization, latency, and lifecycle challenges. This is deferred to post-MVP. MVP plugins can read/write document text and register commands, but cannot inject visual decorations into the editor.
-
-### 6.3 Plugin API (MVP Scope)
-
-```typescript
-// novelist-plugin.d.ts — injected into QuickJS sandbox
-interface NovelistPlugin {
-  id: string;
-  name: string;
-  version: string;
-  permissions: ("read" | "write" | "fs" | "net")[];
-
-  activate(ctx: PluginContext): void;
-  deactivate(): void;
-}
-
-interface PluginContext {
-  // Document access (Tier 1+)
-  getDocument(): string;
-  getSelection(): { from: number; to: number };
-  getWordCount(): number;
-
-  // Document modification (Tier 2+)
-  replaceSelection(text: string): void;
-  replaceRange(from: number, to: number, text: string): void;
-
-  // Commands (Tier 1+)
-  registerCommand(id: string, label: string, handler: () => void): void;
-
-  // Events (Tier 1+)
-  on(event: "document-change" | "save" | "open", handler: EventHandler): Disposable;
-
-  // File system (Tier 3 only)
-  readFile(path: string): Promise<string>;
-  writeFile(path: string, content: string): Promise<void>;
-}
-```
-
-### 6.4 Plugin Distribution
-
-MVP uses local plugins only:
-
-```
-~/.novelist/plugins/
-+-- my-theme/
-|   +-- manifest.toml
-|   +-- index.js
-+-- word-counter/
-    +-- manifest.toml
-    +-- index.js
-```
-
-Future: plugin marketplace (post-MVP).
+See [Built-in document editors](chapter-editors.md) for chapter formats,
+input methods, split panes, conflict handling and board gestures.
 
 ## 7. Export System
 
@@ -502,25 +410,10 @@ Novelist exposes a structured set of CSS custom properties that themes can overr
 }
 ```
 
-### 8.2 Theme Plugin Interface
+### 8.2 Imported themes
 
-Tier 1 plugins can register themes by providing a CSS file and metadata:
-
-```toml
-# manifest.toml for a theme plugin
-[plugin]
-id = "theme-solarized-dark"
-name = "Solarized Dark"
-version = "1.0.0"
-type = "theme"
-permissions = ["read"]
-
-[theme]
-css = "theme.css"
-preview_colors = { bg = "#002b36", text = "#839496", accent = "#268bd2" }
-```
-
-The theme CSS simply overrides the `--novelist-*` variables. No arbitrary CSS injection — only variable overrides are allowed via theme plugins.
+Settings → Theme can import a Typora CSS file. Editors inherit the active
+theme and writing typography through the app's CSS variables.
 
 ### 8.3 Dark Mode
 
@@ -741,22 +634,16 @@ core/
 |   |   +-- file.rs                   # File read/write/watch commands
 |   |   +-- project.rs               # Project config CRUD
 |   |   +-- export.rs                # Export commands (invoke external pandoc)
-|   |   +-- plugin.rs               # Plugin load/unload/invoke
 |   |   +-- recent.rs               # Recent projects list management
 |   +-- services/
 |   |   +-- mod.rs
 |   |   +-- file_watcher.rs          # File system watcher (notify crate)
 |   |   +-- conflict.rs              # External edit conflict detection & resolution
 |   |   +-- pandoc.rs               # Pandoc CLI detection, invocation, output streaming
-|   |   +-- plugin_host/
-|   |       +-- mod.rs
-|   |       +-- sandbox.rs           # QuickJS sandbox setup
-|   |       +-- api.rs               # Host functions exposed to plugins
 |   |       +-- permissions.rs       # Permission checking
 |   +-- models/
 |   |   +-- mod.rs
 |   |   +-- project.rs               # Project config structs (serde)
-|   |   +-- plugin.rs               # Plugin manifest structs
 |   |   +-- file_state.rs           # File fingerprint (mtime, hash) for conflict detection
 |   +-- error.rs                     # Error types
 +-- Cargo.toml
@@ -774,7 +661,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"                         # Project config parsing
 tokio = { version = "1", features = ["full"] }
-rquickjs = { version = "0.8", features = ["bindgen"] }  # Plugin sandbox
 notify = "7"                         # File system watcher
 blake3 = "1"                         # Fast file content hashing (conflict detection)
 thiserror = "2"                      # Error handling
@@ -808,7 +694,6 @@ tracing = "0.1"                      # Structured logging
 - [x] Zen Mode (full-screen, typewriter, paragraph focus)
 - [x] Project config (`.novelist/project.toml`)
 - [x] Export via external pandoc (HTML, PDF, DOCX, EPUB)
-- [x] Basic plugin system (QuickJS sandbox, Tier 1-2 plugins)
 - [x] Keyboard shortcuts & command palette
 - [x] Auto-save (5-min interval + manual Cmd+S)
 - [x] File watching (detect external changes, conflict resolution)
@@ -822,8 +707,6 @@ tracing = "0.1"                      # Structured logging
 ### Out of Scope (Post-MVP)
 
 - [ ] Multi-window multi-project management
-- [ ] Plugin marketplace / remote install
-- [ ] Plugin editor decorations (cross-IPC decoration pipeline)
 - [ ] Cloud sync
 - [ ] Version history / snapshots
 - [ ] Built-in export engine (without external pandoc dependency)

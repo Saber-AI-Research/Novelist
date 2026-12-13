@@ -2,7 +2,6 @@ use crate::commands::file::decode_bytes;
 use crate::commands::settings::acquire_project_settings_guard;
 use crate::error::AppError;
 use crate::models::project::{OutlineConfig, ProjectConfig, ProjectMeta, WritingConfig};
-use crate::models::settings::PluginsConfig;
 use crate::services::atomic_file::atomic_write_sync;
 use crate::services::writing_stats::is_cjk;
 use quick_xml::escape::resolve_xml_entity;
@@ -20,7 +19,6 @@ use zip::ZipArchive;
 
 const MAX_EPUB_ENTRIES: usize = 4096;
 const MAX_EPUB_UNCOMPRESSED_BYTES: u64 = 512 * 1024 * 1024;
-const LITERARY_PLUGIN_ID: &str = "literary-commentary";
 const LITERARY_CONTENT_ROOT: &str = "学习内容";
 const LITERARY_METADATA_FILE: &str = "literary-study.json";
 const LITERARY_SCHEMA_VERSION: u32 = 3;
@@ -1321,10 +1319,6 @@ fn replace_literary_study_book_inner(
 
         let mut next_config = snapshot.config.clone();
         next_config.outline.order = relative_paths.clone();
-        next_config
-            .plugins
-            .enabled
-            .insert(LITERARY_PLUGIN_ID.to_string(), true);
         let next_metadata = LiteraryProjectMetadata {
             schema_version: LITERARY_SCHEMA_VERSION,
             source_path: request.source_path.clone(),
@@ -1495,8 +1489,6 @@ fn build_literary_project(
         .iter()
         .map(|(relative, _)| relative.clone())
         .collect::<Vec<_>>();
-    let mut plugins = PluginsConfig::default();
-    plugins.enabled.insert(LITERARY_PLUGIN_ID.to_string(), true);
     let project_config = ProjectConfig {
         project: ProjectMeta {
             name: request.project_name.trim().to_string(),
@@ -1509,7 +1501,7 @@ fn build_literary_project(
         writing: WritingConfig::default(),
         view: Default::default(),
         new_file: Default::default(),
-        plugins,
+        plugins: Default::default(),
         snapshot: None,
         active_image_host_id: None,
     };

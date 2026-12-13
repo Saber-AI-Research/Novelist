@@ -50,9 +50,10 @@ mock/native boundary and Task 24 status.
 - `pnpm mobile:android:check` checks arm64 and x86_64 sequentially;
   `pnpm mobile:ios:check` requires full Xcode and checks device and simulator
   targets. Host-only Rust tests cannot establish mobile conditional compilation.
-- The `iphone`, `ipad`, `ipad-landscape`, and `android-phone` browser projects
-  exercise responsive UI and state transitions against mock IPC. They cannot
-  establish Keychain/Keystore access, native share sheets, OS keyboard behavior,
+- The `iphone`, `ipad`, `ipad-landscape`, `ipad-pro-landscape`, `ipad-mini`, and
+  `android-phone` browser projects exercise responsive UI and state transitions against mock IPC. They cannot
+  establish Keychain/Keystore access, native share sheets, documents handed over by
+  other apps, OS keyboard and status-bar appearance, trackpad behavior,
   suspension deadlines, or an iOS simulator/device build.
 - Record real-device persistence, credential, sharing, and network smoke evidence
   separately. A missing SDK or device is a blocker, not a coverage waiver. No

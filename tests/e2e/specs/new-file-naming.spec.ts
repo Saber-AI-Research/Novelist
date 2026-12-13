@@ -127,7 +127,7 @@ test.describe('New file naming in project mode', () => {
     await app.evaluate(([d]: readonly [string]) => {
       localStorage.setItem(
         '__novelist_mock_project_settings__:' + d,
-        JSON.stringify({ view: {}, new_file: { template: '{title}' }, plugins: { enabled: {} } }),
+        JSON.stringify({ view: {}, new_file: { template: '{title}' } }),
       );
     }, [MOCK_PROJECT_DIR] as const);
     await enterProject(app, MOCK_PROJECT_DIR, [
@@ -287,7 +287,7 @@ test.describe('New file naming in project mode', () => {
     await mockState.setManagedNameWritesBlocked(false);
   });
 
-  test('plugin-created non-Markdown files are not enrolled in managed naming', async ({ app, mockState }) => {
+  test('built-in boards are not enrolled in managed naming', async ({ app, mockState }) => {
     await clearMockPersistence(app);
     await enterProject(app, MOCK_PROJECT_DIR, []);
 
@@ -338,7 +338,7 @@ test.describe('New file naming in project mode', () => {
     await app.evaluate(([d]: readonly [string]) => {
       localStorage.setItem(
         '__novelist_mock_project_settings__:' + d,
-        JSON.stringify({ view: {}, new_file: { template: 'Chapter {N}' }, plugins: { enabled: {} } }),
+        JSON.stringify({ view: {}, new_file: { template: 'Chapter {N}' } }),
       );
     }, [MOCK_PROJECT_DIR] as const);
     await enterProject(app, MOCK_PROJECT_DIR, []);

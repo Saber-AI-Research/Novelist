@@ -1,4 +1,4 @@
-/** Persistent credentials for the Book Translation plugin.
+/** Persistent credentials for the translation editor.
  *
  * The Google Cloud API key stays in localStorage only. Translation project
  * metadata and chapter files never include this value.

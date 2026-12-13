@@ -3,11 +3,11 @@
 
   # Novelist
 
-  **A writing app that grows with you.**
-  **一款与你一起成长的写作工具。**
+  **A quiet place to write, from the first line to the final chapter.**
+  **从第一句话到最后一章，专注写作。**
 
-  *Beautiful · Lightweight · Extensible · Free and open source*
-  *优雅 · 轻巧 · 可扩展 · 自由开源*
+  *Local files · Markdown · CJK input · Free and open source*
+  *本地文稿 · Markdown · 中文输入 · 自由开源*
 
   [![Release](https://img.shields.io/github/v/release/Saber-AI-Research/Novelist?display_name=tag)](https://github.com/Saber-AI-Research/Novelist/releases/latest)
   [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -15,9 +15,8 @@
 
   [Download / 下载](#download--下载) ·
   [Features / 特性](#features--特性) ·
-  [Plugins / 插件](docs/references/creating-plugins.md) ·
   [Docs / 文档](docs/development.md) ·
-  [Website](https://novelist.dev)
+  [Website](https://novelist.saber-ai.org)
 
 </div>
 
@@ -109,11 +108,11 @@ First-class support for **Chinese, Japanese, and Korean** — designed in from t
   <img src="assets/screenshots/cjk.png" alt="Novelist with a Chinese chapter — proper CJK typography and word count" width="900">
 </div>
 
-### Extend with Plugins · 通过插件扩展
+### Read and translate · 阅读与翻译
 
-QuickJS-sandboxed plugins, in-app scaffolding, and a native AI Talk chat panel. Browse the marketplace or write your own.
+Open a study chapter to annotate a passage, or work on a translation alongside the source. Existing `.litstudy` and `.novtrans` files open directly.
 
-QuickJS 沙箱的插件系统，应用内一键脚手架，原生 AI Talk 对话面板。浏览市场或自己写一个。
+打开批注章节，边读边写。翻译时可以对照原文逐段修改。已有的 `.litstudy` 和 `.novtrans` 文件可直接打开。
 
 ### Details That Matter · 值得留意的细节
 
@@ -163,7 +162,6 @@ instead of spawning a duplicate process.
 | [Development Guide / 开发指南](docs/development.md) | Prerequisites, commands, project structure |
 | [Keyboard Shortcuts / 快捷键](docs/references/keyboard-shortcuts.md) | All keyboard shortcuts |
 | [Creating Themes / 创建主题](docs/references/creating-themes.md) | How to add custom themes |
-| [Creating Plugins / 创建插件](docs/references/creating-plugins.md) | Plugin system guide |
 | [Architecture](ARCHITECTURE.md) | Current system map and project status |
 | [Reliability](docs/RELIABILITY.md) | Development and test harness |
 | [Design Overview / 设计概览](docs/design-docs/design-overview.md) | Architecture & design decisions |
@@ -177,9 +175,9 @@ instead of spawning a duplicate process.
 
 ## Contributing / 贡献
 
-Issues, plugins, themes, and translations are all welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
+Issues, themes, and translations are all welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
-欢迎 issue、插件、主题与翻译贡献。详见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+欢迎 issue、主题与翻译贡献。详见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## Acknowledgements / 致谢
 

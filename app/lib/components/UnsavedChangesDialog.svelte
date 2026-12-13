@@ -89,7 +89,8 @@
   .critical-card { display: flex; flex-direction: column; max-height: calc(var(--novelist-vv-height, 100vh) - 32px); }
   h2, .critical-actions { flex-shrink: 0; }
   .critical-message { min-height: 0; overflow: auto; overflow-wrap: anywhere; }
-  :global(html[data-mobile='true']) .unsaved-backdrop { top: var(--novelist-vv-top, 0px); bottom: auto; height: var(--novelist-vv-height, 100%); }
+  :global(html[data-mobile='true']) .unsaved-backdrop { top: var(--novelist-vv-top, 0px); bottom: auto; height: var(--novelist-vv-height, 100%); padding: var(--novelist-dialog-inset); }
+  :global(html[data-mobile='true']) .critical-card { max-height: 100%; margin: 0; }
   @media (pointer: coarse) {
     button { min-width: var(--novelist-touch-target); min-height: var(--novelist-touch-target); }
   }

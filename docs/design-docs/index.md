@@ -14,7 +14,7 @@ decisions that still guide future work.
 | Core beliefs | [core-beliefs.md](core-beliefs.md) |
 | Editor, WYSIWYG, slash menu, context menu, large docs | [editor.md](editor.md) |
 | File lifecycle, watcher, self-write suppression | [file-lifecycle.md](file-lifecycle.md) |
-| Plugin system and bundled plugin constraints | [plugin-system.md](plugin-system.md) |
+| Built-in study, translation and planning tools | [chapter-editors.md](chapter-editors.md) |
 | Settings overlay model | [settings.md](settings.md) |
 | CLI entry point and window routing | [cli-and-windows.md](cli-and-windows.md) |
 | Feature boundaries | [feature-boundaries.md](feature-boundaries.md) |
@@ -36,5 +36,4 @@ decisions that still guide future work.
 | Topic | File |
 |---|---|
 | Deferred UI proposals; original baseline is historical | [ui-design.md](ui-design.md) |
-| Unfinished in-app marketplace proposal | [plugin-marketplace-design.md](plugin-marketplace-design.md) |
 | Deferred technical ideas; implemented portions are marked | [P3-technical-plans.md](P3-technical-plans.md) |

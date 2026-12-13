@@ -34,7 +34,7 @@ function isValidLanguageCode(value: string): boolean {
   return value.length > 0 && value.length <= MAX_LANGUAGE_CODE_LENGTH && LANGUAGE_CODE.test(value);
 }
 
-/** Rejection used when the caller aborted the request (e.g. its iframe unmounted). */
+/** Rejection used when the caller aborted the request (e.g. the chapter closed). */
 export function isTranslationReferenceAbort(error: unknown): boolean {
   return error instanceof DOMException && error.name === 'AbortError';
 }
@@ -146,7 +146,7 @@ async function requestGoogleTranslation(
   if (request.sourceLanguage !== null) body.source = request.sourceLanguage;
 
   // The key travels in a header, never the URL: network errors from the
-  // bridge quote the request URL and are shown to the plugin.
+  // bridge quote the request URL and are shown in the editor.
   const streamId = await startStream({
     url: 'https://translation.googleapis.com/language/translate/v2',
     headers: [
@@ -218,15 +218,7 @@ async function requestLlmTranslation(
   return response;
 }
 
-/**
- * Fetch a reference translation for the book-translation plugin.
- *
- * Deliberate exception to "no HTTP in the kernel" (see
- * docs/design-docs/plugin-system.md): the request needs the user's Google key
- * and AI Talk credentials, which must never be handed to a plugin iframe. The
- * host only relays plain text; `signal` cancels the in-flight stream when the
- * requesting iframe goes away.
- */
+// Only the segment selected by the writer is sent. Leaving the chapter aborts the stream.
 export async function requestTranslationReference(
   request: TranslationReferenceRequest,
   signal?: AbortSignal,

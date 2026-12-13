@@ -211,7 +211,7 @@
       else if (canSend) onSend();
       return;
     }
-    if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !platform.isMobile) {
+    if (!e.shiftKey && !e.altKey && platform.isHardwareEnter(e)) {
       e.preventDefault();
       if (!busy && canSend) onSend();
     }

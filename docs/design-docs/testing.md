@@ -1,8 +1,8 @@
 # Testing Strategy
 
 Daily development uses `pnpm test` for the editor integration suite and selected
-unit regressions covering writes, synchronization, project isolation, and plugin
-boundaries. Use `pnpm test <file>` for a specific changed feature, `pnpm test:full`
+unit regressions covering writes, synchronization, project isolation and built-in
+editors. Use `pnpm test <file>` for a specific changed feature, `pnpm test:full`
 for all Vitest suites, and `pnpm test:coverage` for the CI coverage gate.
 
 
@@ -156,21 +156,26 @@ and resets updater/portable state, then reads the residue *before* the full
 reset: any pending waiter left after the release, or any unhandled IPC command,
 fails the test. It then clears local/session storage and browser caches,
 performs a full mock reset, checks browser errors again, and compares files,
-invokes, listeners, pending waiters, AI/Publish/updater/template/plugin state
+invokes, listeners, pending waiters, AI/Publish/updater/template state
 against one exact zero-residue object, which proves the reset is complete. A
 negative UI assertion should also assert the exact forbidden IPC/request count
 whenever possible.
 
 ## Mobile browser projects
 
-`playwright.config.ts` adds `iphone`, `ipad`, `ipad-landscape` and
-`android-phone` projects that run only `tests/e2e/specs/mobile/**`; the
-desktop projects ignore that folder. Each project sets the `mockPlatform`
+`playwright.config.ts` adds `iphone`, `ipad`, `ipad-landscape`,
+`ipad-pro-landscape` (13", 1366 px: as wide as a desktop window but touch),
+`ipad-mini` (744 px) and `android-phone` projects that run only
+`tests/e2e/specs/mobile/**`; the desktop projects ignore that folder.
+`tests/e2e/fixtures/ipad.ts` emulates what Playwright does not: an on-screen
+keyboard that shrinks only the visual viewport (iOS) and Split View, where the
+window narrows but the screen does not. Each project sets the `mockPlatform`
 fixture option (`macos` default, `ios`, `android`), and the Tauri mock
 answers `get_platform_capabilities` with that platform's capability set plus
 the library, staging (`stage_import_file`), export and
 `plugin:mobile-support|share_file` commands. `__TAURI_MOCK_STATE__.sharedFiles`
-and `.stagedImports` expose what a test shared or imported. The app refuses
+and `.stagedImports` expose what a test shared or imported, and `.handOver()`
+plays a document opened from another app. The app refuses
 to mount without capabilities (explicit `platform-init-error` screen), so
 every new boot-time IPC must exist in the mock for all platforms.
 

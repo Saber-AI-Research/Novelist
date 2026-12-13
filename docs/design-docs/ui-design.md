@@ -22,7 +22,7 @@
 | 命令面板 | OK | Cmd+Shift+P |
 | 导出 | OK | pandoc HTML/PDF/DOCX/EPUB |
 | 最近项目 | OK | Welcome 页面展示 |
-| 插件系统 | OK | QuickJS 沙盒，已有基础架构 |
+| 内置文档编辑器 | 已迁移 | 批注和翻译章节按需打开，详见 [文档编辑器](chapter-editors.md) |
 
 ### 1.2 已修复缺陷 (本次)
 

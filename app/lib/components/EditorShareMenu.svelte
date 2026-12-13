@@ -25,12 +25,9 @@
   let dialogMode = $state<PublishDialogMode | null>(null);
   let dialogSource = $state<EditorPublishDocumentSnapshot | null>(null);
   let channels = $state<ChannelConfig[]>([]);
-  // Styled copy and every non-Medium channel convert through Pandoc, which
-  // does not exist on mobile (no external processes).
+  // Styled copy converts through Pandoc, which cannot run on mobile. Online
+  // publishing falls back to the built-in converter there.
   const pandocAvailable = platform.can('external_processes');
-  let publishableChannels = $derived(
-    pandocAvailable ? channels : channels.filter((c) => c.platform === 'medium'),
-  );
   let buttonEl = $state<HTMLButtonElement | null>(null);
   let openOperation = 0;
 
@@ -170,9 +167,9 @@
         {t('share.styledCopy')}
       </button>
     {/if}
-    {#if publishableChannels.length > 0}
+    {#if channels.length > 0}
       <div class="share-divider"></div>
-      {#each publishableChannels as c (c.id)}
+      {#each channels as c (c.id)}
         <button class="share-item" role="menuitem" onclick={() => openPublishDialog(c)}>
           <span class="share-channel-name">{t('share.publishTo')} {c.name}</span>
           <span class="share-channel-platform">{c.platform}</span>
@@ -188,7 +185,7 @@
 {#if dialogMode && (dialogMode === 'styled' || (dialogChannel && activeDoc))}
   <PublishDialog
     initialMode={dialogMode}
-    channels={publishableChannels}
+    channels={channels}
     source={dialogSource}
     channel={dialogChannel}
     doc={activeDoc}

@@ -21,7 +21,10 @@ use crate::services::publish::types::{
     ProviderRevision, PublishError, PublishInput, PublishOperation, PublishResult,
     UnsupportedUpdateReason, UpdateTarget,
 };
-use crate::services::publish::{ghost, medium, pandoc_html, wordpress, wordpress_com};
+use crate::services::publish::{
+    builtin_html, ghost, medium, pandoc_html, wordpress, wordpress_com,
+};
+use crate::services::settings_credentials::CredentialSection;
 use std::path::PathBuf;
 
 impl From<PublishError> for AppError {
@@ -285,24 +288,29 @@ async fn read_desktop_clipboard_image() -> Result<ClipboardImage, AppError> {
 #[tauri::command]
 #[specta::specta]
 pub async fn convert_markdown_to_html(markdown: String) -> Result<String, AppError> {
-    crate::services::platform::require_external_processes("Pandoc HTML conversion")?;
+    if crate::services::platform::PlatformOs::CURRENT.is_mobile() {
+        return builtin_html::markdown_to_html(&markdown);
+    }
     Ok(pandoc_html::markdown_to_html(&markdown).await?)
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn get_publish_settings() -> Result<PublishSettings, AppError> {
-    let g = crate::commands::settings::read_global_settings().await;
+    let g = crate::commands::settings::read_global_settings_with_credentials().await?;
     Ok(g.publish)
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn set_publish_settings(settings: PublishSettings) -> Result<(), AppError> {
-    crate::commands::settings::update_global_settings(move |current| {
-        current.publish = settings;
-        Ok(())
-    })
+    crate::commands::settings::replace_credential_section(
+        CredentialSection::Publish,
+        move |current| {
+            current.publish = settings;
+            Ok(())
+        },
+    )
     .await
 }
 
@@ -1236,7 +1244,7 @@ pub async fn bind_legacy_publication(
     }
     crate::services::sidecar::validate_channel_id(&channel_id)?;
     let _sidecar_path = crate::services::publish::sidecar::publish_sidecar_path(&project, &file)?;
-    let settings = crate::commands::settings::read_global_settings().await;
+    let settings = crate::commands::settings::read_global_settings_with_credentials().await?;
     let channel = settings
         .publish
         .channels

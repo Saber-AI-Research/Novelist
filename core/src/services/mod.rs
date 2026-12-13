@@ -19,7 +19,6 @@ pub mod file_watcher;
 pub mod image_host;
 pub mod pandoc;
 pub mod platform;
-pub mod plugin_host;
 pub mod portable;
 #[cfg(feature = "sync")]
 pub mod project_encryption;
@@ -27,6 +26,7 @@ pub(crate) mod project_files;
 pub mod projects_folder;
 pub mod publish;
 pub mod rename_migration;
+pub(crate) mod settings_credentials;
 pub mod sidecar;
 #[cfg(feature = "sync")]
 pub mod snapshot_webdav;

@@ -166,7 +166,7 @@ restarted.
 - If you typed after the agent read the document, its edit is refused and it
   must re-read. While you compose with an input method, edits wait
   (`editor_busy`).
-- Kanban boards, canvases, plugin file editors and very large (read-only)
+- Kanban boards, canvases, study and translation chapters and very large (read-only)
   documents keep the disk path above.
 - Renaming or moving an open file keeps its tab on the new path.
 - Agent edits still do not count toward your writing statistics.

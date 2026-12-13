@@ -281,4 +281,42 @@
   .tmpl-btn-ghost {
     color: var(--novelist-text-secondary);
   }
+
+  /* Mobile: the backdrop tracks the visual viewport so the keyboard never covers the dialog. */
+  :global(html[data-mobile='true']) .tmpl-backdrop {
+    top: var(--novelist-vv-top, 0px);
+    bottom: auto;
+    height: var(--novelist-vv-height, 100%);
+    padding: var(--novelist-dialog-inset);
+  }
+  :global(html[data-mobile='true']) .tmpl-card {
+    max-height: 100%;
+  }
+  @media (pointer: coarse) {
+    .tmpl-head {
+      padding: 4px 4px 4px 14px;
+    }
+    .tmpl-x {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: var(--novelist-touch-target);
+      height: var(--novelist-touch-target);
+    }
+    .tmpl-label,
+    .tmpl-radios,
+    .tmpl-err,
+    .tmpl-btn {
+      font-size: 14px;
+    }
+    .tmpl-label input[type='text'],
+    .tmpl-radio,
+    .tmpl-btn {
+      min-height: var(--novelist-touch-target);
+    }
+    .tmpl-radio input {
+      width: 20px;
+      height: 20px;
+    }
+  }
 </style>

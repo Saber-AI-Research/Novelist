@@ -18,7 +18,7 @@ type RegisterCall = {
   handler: (...args: unknown[]) => unknown;
 };
 
-const { register, shortcuts, uiCalls, projectState, tabsState, extensionState, aiTalkCreate, queueSelection, applyBlockTransform, deleteCurrentParagraph, fmt, translatedKeys } = vi.hoisted(() => {
+const { register, shortcuts, uiCalls, projectState, tabsState, aiTalkCreate, queueSelection, applyBlockTransform, deleteCurrentParagraph, fmt, translatedKeys } = vi.hoisted(() => {
   const register = vi.fn();
   const shortcuts = new Map<string, string>();
   const uiCalls: string[] = [];
@@ -26,12 +26,6 @@ const { register, shortcuts, uiCalls, projectState, tabsState, extensionState, a
   const tabsState = {
     activeTab: null as null | { id: string; fileName: string; filePath?: string; content?: string; cursorPosition?: number },
     toggleSplit: vi.fn(),
-  };
-  const extensionState = {
-    activePanelId: null as null | string,
-    togglePanel: vi.fn(),
-    openPanel: vi.fn((id: string) => { extensionState.activePanelId = id; }),
-    closePanel: vi.fn(() => { extensionState.activePanelId = null; }),
   };
   const aiTalkCreate = vi.fn();
   const queueSelection = vi.fn();
@@ -43,7 +37,7 @@ const { register, shortcuts, uiCalls, projectState, tabsState, extensionState, a
     toggleLinePrefix: vi.fn(),
   };
   const translatedKeys: string[] = [];
-  return { register, shortcuts, uiCalls, projectState, tabsState, extensionState, aiTalkCreate, queueSelection, applyBlockTransform, deleteCurrentParagraph, fmt, translatedKeys };
+  return { register, shortcuts, uiCalls, projectState, tabsState, aiTalkCreate, queueSelection, applyBlockTransform, deleteCurrentParagraph, fmt, translatedKeys };
 });
 
 vi.mock('$lib/stores/commands.svelte', () => ({
@@ -55,8 +49,13 @@ vi.mock('$lib/stores/shortcuts.svelte', () => ({
 }));
 
 vi.mock('$lib/stores/ui.svelte', () => ({
-  uiStore: new Proxy({}, {
-    get: (_t, prop: string) => (...args: unknown[]) => { uiCalls.push(`${prop}(${args.join(',')})`); },
+  uiStore: new Proxy({ developerMode: false }, {
+    set: (_t, prop, value) => {
+      if (prop === 'developerMode') return Reflect.set(_t, prop, value);
+      uiCalls.push(String(prop) + '=' + value);
+      return true;
+    },
+    get: (_t, prop: string) => prop === 'developerMode' ? _t.developerMode : (...args: unknown[]) => { uiCalls.push(`${prop}(${args.join(',')})`); },
   }),
 }));
 
@@ -70,15 +69,6 @@ vi.mock('$lib/stores/tabs.svelte', () => ({
 vi.mock('$lib/stores/project.svelte', () => ({
   projectStore: {
     get dirPath() { return projectState.dirPath; },
-  },
-}));
-
-vi.mock('$lib/stores/extensions.svelte', () => ({
-  extensionStore: {
-    get activePanelId() { return extensionState.activePanelId; },
-    togglePanel: extensionState.togglePanel,
-    openPanel: extensionState.openPanel,
-    closePanel: extensionState.closePanel,
   },
 }));
 
@@ -165,10 +155,6 @@ beforeEach(() => {
   projectState.dirPath = null;
   tabsState.activeTab = null;
   tabsState.toggleSplit.mockClear();
-  extensionState.activePanelId = null;
-  extensionState.togglePanel.mockClear();
-  extensionState.openPanel.mockClear();
-  extensionState.closePanel.mockClear();
   aiTalkCreate.mockClear();
   queueSelection.mockClear();
   applyBlockTransform.mockClear();
@@ -256,6 +242,11 @@ describe('[contract] registerAppCommands — registration shape', () => {
         .find((c) => c.id === id)!;
       return call.available?.() ?? true;
     };
+    const { uiStore } = await import('$lib/stores/ui.svelte');
+    const diagnostics = ['toggle-devtools', 'run-benchmark', 'run-scroll-test'];
+    for (const id of diagnostics) expect(availability(id), id).toBe(false);
+    uiStore.developerMode = true;
+    for (const id of diagnostics) expect(availability(id), id).toBe(true);
     const gated = ['new-window', 'toggle-split', 'open-file', 'open-directory', 'open-containing-folder',
       'toggle-devtools', 'check-for-updates', 'install-cli-shim'];
     for (const id of gated) expect(availability(id), id).toBe(true);
@@ -264,9 +255,10 @@ describe('[contract] registerAppCommands — registration shape', () => {
     platform.setCapabilities({
       os: 'ios', is_mobile: true, native_menu: false, multi_window: false, pick_directory: false,
       external_processes: false, self_update: false, cli_shim: false, agent_bridge: false, file_watcher: false,
-      plugin_install: false, export_formats: [],
+      export_formats: [],
     });
     for (const id of gated) expect(availability(id), id).toBe(false);
+    uiStore.developerMode = false;
     projectState.dirPath = '/library/Novel';
     expect(availability('import-file-into-project')).toBe(true);
     projectState.dirPath = null;
@@ -324,31 +316,26 @@ describe('[contract] move-file gating', () => {
 });
 
 describe('[contract] AI panel commands', () => {
-  it('toggle-ai-talk clears built-in right panels and flips the active panel', () => {
+  it('toggle-ai-talk uses the shared right panel', () => {
     registerAppCommands(ctx());
     handlerFor('toggle-ai-talk')();
-    expect(uiCalls).toContain('clearRightPanel()');
-    expect(extensionState.togglePanel).toHaveBeenCalledWith('ai-talk');
+    expect(uiCalls).toContain('toggleRightPanel(ai-talk)');
   });
 
-  it('toggle-draft closes active extension panels before toggling draft', () => {
+  it('toggle-draft uses the shared right panel', () => {
     registerAppCommands(ctx());
     handlerFor('toggle-draft')();
-    expect(extensionState.closePanel).toHaveBeenCalled();
     expect(uiCalls).toContain('toggleDraft()');
   });
 
   it('ai-talk-new-session opens the panel first if it is not already active', () => {
-    extensionState.activePanelId = 'mindmap';
     registerAppCommands(ctx());
     handlerFor('ai-talk-new-session')();
-    expect(uiCalls).toContain('clearRightPanel()');
-    expect(extensionState.openPanel).toHaveBeenCalledWith('ai-talk');
+    expect(uiCalls).toContain('activeRightPanel=ai-talk');
     expect(aiTalkCreate).toHaveBeenCalled();
   });
 
   it('ai-talk-save-chat fires the DOM event for the active panel to catch', () => {
-    extensionState.activePanelId = 'ai-talk';
     registerAppCommands(ctx());
     const heard: string[] = [];
     const listener = (e: Event) => heard.push(e.type);
@@ -379,8 +366,7 @@ describe('[contract] AI panel commands', () => {
       to: 8,
       text: '风起于青萍之末。',
     });
-    expect(uiCalls).toContain('clearRightPanel()');
-    expect(extensionState.openPanel).toHaveBeenCalledWith('ai-talk');
+    expect(uiCalls).toContain('activeRightPanel=ai-talk');
   });
 });
 

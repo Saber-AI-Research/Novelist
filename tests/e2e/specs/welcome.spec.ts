@@ -23,6 +23,37 @@ test.describe('Welcome Screen', () => {
     await expect(app.getByTestId('editor-container')).toBeVisible();
   });
 
+  test('opens a localized, focused blank page in Chinese', async ({ app }) => {
+    await app.evaluate(() => localStorage.setItem('novelist-locale', 'zh-CN'));
+    await app.reload();
+    await app.getByTestId('welcome-new-file').click();
+    await expect(app.getByTestId('status-file-name')).toHaveText('未命名');
+    await expect(app.locator('.cm-placeholder')).toHaveText('开始写作…');
+    await expect(app.locator('.cm-content')).toBeFocused();
+  });
+
+  test('a new project starts blank and never creates a hidden template', async ({ app }) => {
+    await app.getByTestId('welcome-new-project').click();
+    const blank = app.getByTestId('new-project-template-blank');
+    await expect(blank).toHaveAttribute('aria-pressed', 'true');
+    await expect(app.locator('#np-name')).toBeEditable();
+    await app.getByTestId('new-project-category-literary-study').click();
+    await expect(app.getByTestId('new-project-template-literary-commentary')).toHaveAttribute('aria-pressed', 'true');
+    await expect(app.locator('#np-name')).toHaveCount(0);
+    await app.getByTestId('new-project-category-general').click();
+    await expect(blank).toHaveAttribute('aria-pressed', 'true');
+    await expect(app.locator('#np-name')).toBeEditable();
+  });
+
+  test('an open project with no selected file offers a direct writing action', async ({ app, mockState }) => {
+    await mockState.openProject('/mock/empty', []);
+    await app.evaluate(() => (window as any).__test_api__.openProject('/mock/empty'));
+    await expect(app.getByTestId('status-word-count')).toHaveCount(0);
+    await app.getByTestId('empty-new-file').click();
+    await expect(app.getByTestId('editor-container')).toBeVisible();
+    await expect(app.locator('.cm-content')).toBeFocused();
+  });
+
   test('open folder button is visible', async ({ app }) => {
     const openBtn = app.getByTestId('welcome-open-folder');
     await expect(openBtn).toBeVisible();

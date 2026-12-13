@@ -89,7 +89,7 @@ app/                          # Frontend (Svelte 5 + TypeScript)
 core/                         # Backend (Rust + Tauri v2)
 ├── src/
 │   ├── commands/             # Tauri IPC commands
-│   ├── services/             # File watcher, rope, plugins
+│   ├── services/             # File watcher, rope, sync
 │   └── models/               # Data models
 docs/                         # Documentation
 ├── design-docs/              # Durable architecture and design decisions
@@ -97,7 +97,6 @@ docs/                         # Documentation
 ├── exec-plans/               # Active/completed execution plans
 ├── references/               # Lookup docs
 assets/                       # DMG backgrounds, logos, icons
-plugins/                      # Plugin templates
 tests/                        # Unit, e2e, benchmark tests
 scripts/                      # Build scripts
 ```

@@ -10,8 +10,8 @@
 // to it, and prove readiness in the real WKWebView: bridge ping, mounted app
 // DOM and the startup performance marks. scripts/mobile-ios-flows.mjs then
 // drives the real UI and native commands (project creation, CJK typing and
-// Save checked on the container's file system, bundled templates and
-// plugins, the literary plugin's asset iframe, Keychain-backed cloud
+// Save checked on the container's file system, bundled templates,
+// the literary editor, Keychain-backed cloud
 // account and project sync against a loopback Apache WebDAV server from
 // scripts/mobile-webdav.mjs). Screenshots come from `simctl io`. Startup
 // phases are read from the app's stdout/stderr and the unified log for
@@ -107,7 +107,7 @@ the socket removed. Simulators that existed before the run are never touched.
 
 Evidence in DIR: evidence.json (per device: launches, readiness, startup
 phases, flow results), webdav/ (server access and error logs), and per device
-(iphone/, ipad/): welcome.png, editor-cjk.png, plugin-litstudy.png,
+(iphone/, ipad/): welcome.png, editor-cjk.png, litstudy.png,
 screenshot.png (the edited chapter at the end), app-stdout*.log,
 app-stderr*.log, unified.log, native-startup.log, bootstatus.log; on failure
 also failure.png, failure-dom.json and crash-reports/ when available. Logs are

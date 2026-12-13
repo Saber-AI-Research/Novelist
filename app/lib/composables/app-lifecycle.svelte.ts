@@ -4,10 +4,9 @@ import { pathStartsWithChild } from '$lib/utils/path';
 import { confirmUnsavedChanges } from '$lib/composables/unsaved-prompt.svelte';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { projectStore } from '$lib/stores/project.svelte';
-import { tabsStore, getEditorView } from '$lib/stores/tabs.svelte';
+import { tabsStore } from '$lib/stores/tabs.svelte';
 import { platform } from '$lib/stores/platform.svelte';
 import { flushProjectSwitch } from '$lib/services/project-switch-coordinator';
-import { pluginDocumentSessions } from '$lib/services/plugin-document-sessions';
 import { projectSync, markSynced } from '$lib/stores/project-sync.svelte';
 
 export type AppLifecycleContext = {
@@ -108,7 +107,7 @@ export function editorRetryDelay(failures: number, errors: readonly string[] = [
  *  - onCloseRequested prompt for unsaved changes
  *  - beforeunload final sync attempt
  *  - mobile: debounced auto-save after edits, a best-effort flush (dirty
- *    tabs, draft notes, plugin document writes, then WebDAV sync) when the
+ *    tabs, draft notes, then WebDAV sync) when the
  *    app is backgrounded, and a sync when it returns to the foreground
  *
  * The background flush is best effort: the OS may suspend or kill the
@@ -655,7 +654,7 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
     };
     const scheduleSave = () => armSave(true);
 
-    // A tab turning dirty (editor, canvas/kanban, plugin documents) also
+    // A tab turning dirty (editor, canvas/kanban, chapters) also
     // schedules a save; `input` covers every later keystroke.
     const disposeDirtyEffect = $effect.root(() => {
       $effect(() => {
@@ -669,15 +668,15 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
      */
     async function commitActiveComposition(): Promise<void> {
       const tab = tabsStore.activeTab;
-      const view = tab ? getEditorView(tab.id) : undefined;
-      if (!tab || !view || !tabsStore.isTabImeComposing(tab.id)) return;
+      const input = tab && tabsStore.composingInput(tab.id);
+      if (!input) return;
       // Executor form (not Promise.withResolvers): iOS 16 WKWebView lacks it.
       const settled = new Promise<void>((resolve) => {
         const done = () => { window.removeEventListener('novelist-composition-end', done); resolve(); };
         window.addEventListener('novelist-composition-end', done);
         window.setTimeout(done, COMPOSITION_SETTLE_TIMEOUT_MS);
       });
-      view.contentDOM.blur();
+      input.blur();
       await settled;
     }
 
@@ -690,7 +689,6 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
           await commitActiveComposition();
           await ctx.saveDirtyTabs();
           await flushProjectSwitch(dirPath, dirPath);
-          await pluginDocumentSessions.settled();
         } catch (e) {
           console.error('[lifecycle] background flush failed:', e);
         }

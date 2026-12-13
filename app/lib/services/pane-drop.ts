@@ -1,14 +1,10 @@
 import { commands } from '$lib/ipc/commands';
 import { tabsStore } from '$lib/stores/tabs.svelte';
+import { isOpenablePath } from '$lib/utils/file-types';
 
-const OPENABLE_EXTENSIONS = ['.md', '.markdown', '.txt', '.canvas', '.kanban', '.json', '.jsonl', '.csv', '.novtrans'];
+export { isOpenablePath };
 
 export const SIDEBAR_PATH_MIME = 'application/x-novelist-path';
-
-export function isOpenablePath(path: string): boolean {
-  const lower = path.toLowerCase();
-  return OPENABLE_EXTENSIONS.some(ext => lower.endsWith(ext));
-}
 
 export function hasSidebarPath(types: ReadonlyArray<string> | DOMStringList | undefined): boolean {
   if (!types) return false;

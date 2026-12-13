@@ -3,9 +3,6 @@
   // components + @xyflow/svelte stylesheet) is dynamic-imported so it lands in
   // its own Vite/Rollup chunk. This keeps the main app bundle lean — users who
   // never open a .canvas file never download the canvas code.
-  //
-  // Future: if canvas becomes a user-installable plugin, this shim is the
-  // single swap-point — replace the dynamic import with plugin resolution.
 
   import { onMount } from 'svelte';
   import type { Component } from 'svelte';

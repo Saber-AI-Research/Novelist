@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 /**
  * [contract] settingsStore — IPC-heavy paths (load, writeView, writeNewFile,
- * writePluginEnabled, resetPluginOverride, promoteToGlobal, migration).
+ * promoteToGlobal, migration).
  *
  * The existing `settings-store.test.ts` covers the `resolveNewFileDir`
  * helpers; this suite drives every branch that talks to IPC, mocking each
@@ -32,7 +32,6 @@ const DEFAULT_EFFECTIVE = {
     default_dir: null,
     last_used_dir: null,
   },
-  plugins: { enabled: {} },
   snapshot: { max_count: 100, min_interval_minutes: 60 },
   is_project_scoped: false,
   custom_order: [] as string[],
@@ -147,7 +146,7 @@ describe('[contract] settingsStore.load', () => {
       template: 'Chapter {N}',
       default_dir: '/proj/pinned',
       last_used_dir: '/proj/recent',
-    }), null, null);
+    }), null);
     expect(settingsStore.effective.new_file.default_dir).toBe('/proj/pinned');
     expect(settingsStore.effective.new_file.last_used_dir).toBe('/proj/recent');
   });
@@ -215,7 +214,6 @@ describe('[contract] settingsStore.load — migration from localStorage', () => 
       { sort_mode: 'name-desc', show_hidden_files: null, wrap_file_names: null, sidebar_font_size: null },
       null,
       null,
-      null,
     );
     // localStorage key is cleared after successful migration.
     expect(localStorage.getItem('novelist.sortMode./proj')).toBeNull();
@@ -250,7 +248,6 @@ describe('[contract] settingsStore.load — migration from localStorage', () => 
         detect_from_folder: false,
         auto_rename_from_h1: false,
       },
-      null,
       null,
     );
   });
@@ -327,7 +324,7 @@ describe('[contract] settingsStore.writeView', () => {
 
       await settingsStore.writeView(patch as any);
 
-      expect.soft(commands.writeGlobalSettings, label).toHaveBeenCalledWith(view, null, null, null);
+      expect.soft(commands.writeGlobalSettings, label).toHaveBeenCalledWith(view, null, null);
       expect.soft(commands.writeProjectSettings, label).not.toHaveBeenCalled();
       expect.soft(settingsStore.effective.view, label).toMatchObject(patch);
     }
@@ -368,7 +365,6 @@ describe('[contract] settingsStore.writeView', () => {
     await settingsStore.writeView({ sidebar_font_size: 17 });
     expect(commands.writeGlobalSettings).toHaveBeenCalledWith(
       expect.objectContaining({ sidebar_font_size: 17 }),
-      null,
       null,
       null,
     );
@@ -459,196 +455,9 @@ describe('[regression] snapshot settings scope ownership', () => {
     vi.mocked(commands.writeProjectSettings).mockResolvedValue({ status: 'ok', data: null });
     await settingsStore.writeSnapshot({ min_interval_minutes: 20 });
     expect(commands.writeProjectSettings).toHaveBeenLastCalledWith(
-      '/project-b', null, null, null, { max_count: 43, min_interval_minutes: 20 },
+      '/project-b', null, null, { max_count: 43, min_interval_minutes: 20 },
     );
     expect(settingsStore.effective.snapshot).toEqual({ max_count: 43, min_interval_minutes: 20 });
-  });
-});
-
-describe('[contract] settingsStore.writePluginEnabled', () => {
-  beforeEach(resetStore);
-
-  it('global mode: writes the full enabled map', async () => {
-    (commands.writeGlobalSettings as any).mockResolvedValue({ status: 'ok', data: null });
-
-    await settingsStore.writePluginEnabled('mindmap', true);
-
-    expect(commands.writeGlobalSettings).toHaveBeenCalledWith(null, null, {
-      enabled: { mindmap: true },
-    }, null);
-    expect(settingsStore.effective.plugins.enabled.mindmap).toBe(true);
-  });
-
-  it('global mode: returns + logs on error without mutation', async () => {
-    (commands.writeGlobalSettings as any).mockResolvedValue({
-      status: 'error',
-      error: 'x',
-    });
-    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-    await settingsStore.writePluginEnabled('mindmap', true);
-
-    expect(settingsStore.effective.plugins.enabled.mindmap).toBeUndefined();
-    expect(spy).toHaveBeenCalled();
-    spy.mockRestore();
-  });
-
-  it('project mode: stores an override when the new value differs from the global default', async () => {
-    (settingsStore as any).dirPath = '/proj';
-    settingsStore.effective = {
-      ...settingsStore.effective,
-      is_project_scoped: true,
-    };
-    (commands.getGlobalSettings as any).mockResolvedValue({
-      status: 'ok',
-      data: { plugins: { enabled: { mindmap: true } } },
-    });
-    (commands.readProjectConfig as any).mockResolvedValue({
-      status: 'ok',
-      data: { project: null, view: null, new_file: null, plugins: { enabled: {} } },
-    });
-    (commands.writeProjectSettings as any).mockResolvedValue({ status: 'ok', data: null });
-
-    await settingsStore.writePluginEnabled('mindmap', false);
-
-    expect(commands.writeProjectSettings).toHaveBeenCalledWith(
-      '/proj',
-      null,
-      null,
-      { enabled: { mindmap: false } },
-      null,
-    );
-  });
-
-  it('project mode: removes the override when the value equals the global default', async () => {
-    (settingsStore as any).dirPath = '/proj';
-    settingsStore.effective = {
-      ...settingsStore.effective,
-      is_project_scoped: true,
-    };
-    (commands.getGlobalSettings as any).mockResolvedValue({
-      status: 'ok',
-      data: { plugins: { enabled: { mindmap: true } } },
-    });
-    (commands.readProjectConfig as any).mockResolvedValue({
-      status: 'ok',
-      data: { project: null, view: null, new_file: null, plugins: { enabled: { mindmap: false } } },
-    });
-    (commands.writeProjectSettings as any).mockResolvedValue({ status: 'ok', data: null });
-
-    await settingsStore.writePluginEnabled('mindmap', true);
-
-    expect(commands.writeProjectSettings).toHaveBeenCalledWith(
-      '/proj',
-      null,
-      null,
-      { enabled: {} },
-      null,
-    );
-  });
-
-  it('project mode: defaults a missing global entry to true (so overriding to true removes it)', async () => {
-    (settingsStore as any).dirPath = '/proj';
-    settingsStore.effective = {
-      ...settingsStore.effective,
-      is_project_scoped: true,
-    };
-    (commands.getGlobalSettings as any).mockResolvedValue({
-      status: 'ok',
-      data: { plugins: { enabled: {} } },
-    });
-    (commands.readProjectConfig as any).mockResolvedValue({
-      status: 'ok',
-      data: { project: null, view: null, new_file: null, plugins: { enabled: { mindmap: false } } },
-    });
-    (commands.writeProjectSettings as any).mockResolvedValue({ status: 'ok', data: null });
-
-    await settingsStore.writePluginEnabled('mindmap', true);
-
-    // true equals the implicit default of true -> override removed.
-    expect(commands.writeProjectSettings).toHaveBeenCalledWith(
-      '/proj',
-      null,
-      null,
-      { enabled: {} },
-      null,
-    );
-  });
-});
-
-describe('[contract] settingsStore.resetPluginOverride', () => {
-  beforeEach(resetStore);
-
-  it('is a no-op when no project is open', async () => {
-    await settingsStore.resetPluginOverride('mindmap');
-    expect(commands.writeProjectSettings).not.toHaveBeenCalled();
-  });
-
-  it('is a no-op when the plugin has no override in the project config', async () => {
-    (settingsStore as any).dirPath = '/proj';
-    settingsStore.effective = {
-      ...settingsStore.effective,
-      is_project_scoped: true,
-    };
-    (commands.readProjectConfig as any).mockResolvedValue({
-      status: 'ok',
-      data: { project: null, view: null, new_file: null, plugins: { enabled: {} } },
-    });
-
-    await settingsStore.resetPluginOverride('mindmap');
-
-    expect(commands.writeProjectSettings).not.toHaveBeenCalled();
-  });
-
-  it('removes the override and reloads effective settings', async () => {
-    (settingsStore as any).dirPath = '/proj';
-    settingsStore.effective = {
-      ...settingsStore.effective,
-      is_project_scoped: true,
-    };
-    (commands.readProjectConfig as any).mockResolvedValue({
-      status: 'ok',
-      data: { project: null, view: null, new_file: null, plugins: { enabled: { mindmap: false } } },
-    });
-    (commands.writeProjectSettings as any).mockResolvedValue({ status: 'ok', data: null });
-    (commands.getEffectiveSettings as any).mockResolvedValue({
-      status: 'ok',
-      data: { ...DEFAULT_EFFECTIVE, plugins: { enabled: { mindmap: true } }, is_project_scoped: true },
-    });
-
-    await settingsStore.resetPluginOverride('mindmap');
-
-    expect(commands.writeProjectSettings).toHaveBeenCalledWith(
-      '/proj',
-      null,
-      null,
-      { enabled: {} },
-      null,
-    );
-    // After the reload, inherited global default shows through.
-    expect(settingsStore.effective.plugins.enabled.mindmap).toBe(true);
-  });
-
-  it('logs and returns on write error', async () => {
-    (settingsStore as any).dirPath = '/proj';
-    settingsStore.effective = {
-      ...settingsStore.effective,
-      is_project_scoped: true,
-    };
-    (commands.readProjectConfig as any).mockResolvedValue({
-      status: 'ok',
-      data: { project: null, view: null, new_file: null, plugins: { enabled: { mindmap: false } } },
-    });
-    (commands.writeProjectSettings as any).mockResolvedValue({
-      status: 'error',
-      error: 'permission',
-    });
-    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-    await settingsStore.resetPluginOverride('mindmap');
-
-    expect(spy).toHaveBeenCalled();
-    spy.mockRestore();
   });
 });
 
@@ -666,7 +475,6 @@ describe('[contract] settingsStore.promoteToGlobal', () => {
         default_dir: null,
         last_used_dir: null,
       },
-      plugins: { enabled: { mindmap: false } },
     };
     (commands.writeGlobalSettings as any).mockResolvedValue({ status: 'ok', data: null });
 
@@ -681,7 +489,6 @@ describe('[contract] settingsStore.promoteToGlobal', () => {
         default_dir: null,
         last_used_dir: null,
       },
-      { enabled: { mindmap: false } },
       null,
     );
   });

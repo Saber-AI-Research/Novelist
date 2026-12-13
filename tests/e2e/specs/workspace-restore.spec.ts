@@ -9,7 +9,6 @@ const PROJECT_CONFIG: ProjectConfig = {
   project: { name: 'Workspace Restore', type: 'novel', version: '1.0' },
   outline: { order: [] },
   writing: { daily_goal: 0, auto_save_minutes: 1 },
-  plugins: { enabled: {} },
 };
 
 test.describe('Project workspace restoration', () => {

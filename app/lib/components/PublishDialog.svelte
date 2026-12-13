@@ -293,6 +293,11 @@
     top: var(--novelist-vv-top, 0px);
     bottom: auto;
     height: var(--novelist-vv-height, 100%);
+    padding: var(--novelist-dialog-inset);
+  }
+  :global(html[data-mobile='true']) .modal {
+    max-width: 100%;
+    max-height: 100%;
   }
   @media (pointer: coarse) {
     .close-button { width: var(--novelist-touch-target); height: var(--novelist-touch-target); }

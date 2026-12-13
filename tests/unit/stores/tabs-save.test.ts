@@ -34,6 +34,7 @@ import {
   tabsStore,
   unregisterEditorView,
 } from '$lib/stores/tabs.svelte';
+import { platform } from '$lib/stores/platform.svelte';
 import { resolveUnsavedPrompt, unsavedPromptState } from '$lib/composables/unsaved-prompt.svelte';
 import { createTabsStructuredSaver } from '$lib/components/structured-file-tab-saver';
 
@@ -416,6 +417,28 @@ describe('[regression] closeTab', () => {
 
     expect(writtenTo('/p/kept.md')).toEqual(['draft']);
     expect(tabsStore.allTabs).toHaveLength(0);
+  });
+
+  it('[regression] mobile keeps a scratch tab open instead of asking for a save path', async () => {
+    const isMobile = vi.spyOn(platform, 'isMobile', 'get').mockReturnValue(true);
+    const operationError = vi.fn();
+    window.addEventListener('novelist-operation-error', operationError);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    saveDialog.mockClear();
+    tabsStore.openTab('/cache/novelist_scratch_1700000000000.md', '');
+    const tab = tabsStore.activeTab!;
+    type(tab.id, mountView(tab.id), '草稿');
+
+    const closing = tabsStore.closeTab(tab.id);
+    await answerPrompt('save');
+    await closing;
+
+    expect(saveDialog).not.toHaveBeenCalled();
+    expect(tabsStore.findTab(tab.id)?.isDirty).toBe(true);
+    expect(operationError).toHaveBeenCalledTimes(1);
+    window.removeEventListener('novelist-operation-error', operationError);
+    errorSpy.mockRestore();
+    isMobile.mockRestore();
   });
 
   it('removes the right tab when another tab closed while the prompt was open', async () => {

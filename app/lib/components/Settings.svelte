@@ -25,6 +25,7 @@
   import { makeTemplateContext, resolveBody } from '$lib/utils/template-tokens';
   import SettingsImageHostsPanel from './SettingsImageHostsPanel.svelte';
   import SettingsPublishPanel from './SettingsPublishPanel.svelte';
+  import { IconClose } from './icons';
   import SettingsSwitch from './SettingsSwitch.svelte';
   import SyncConflicts from './SyncConflicts.svelte';
   import CloudAccountPanel from '$lib/components/CloudAccountPanel.svelte';
@@ -53,10 +54,11 @@
     { id: 'theme', labelKey: 'settings.theme' },
     { id: 'shortcuts', labelKey: 'settings.shortcuts' },
     { id: 'templates', labelKey: 'settings.templates' },
-    { id: 'plugins', labelKey: 'settings.plugins' },
     { id: 'image-hosts', labelKey: 'settings.imageHosts' },
     { id: 'publish', labelKey: 'settings.publish' },
     { id: 'sync', labelKey: 'settings.sync' },
+    { id: 'ai-talk', labelKey: 'settings.aiTalk' },
+    { id: 'book-translation', labelKey: 'settings.bookTranslation' },
   ] as const;
 
   // `uiStore.openSettings(section)` may ask for a section; the $effect below
@@ -66,17 +68,19 @@
   /** Phone layout shows either the section list or one section page. */
   let phoneSectionOpen = $state(requestedSection !== null);
   let phoneLayout = $derived(platform.layout === 'phone');
+  // Narrowing the window (Split View, Stage Manager) keeps the section being
+  // read instead of dropping back to the section list.
+  let wasPhoneLayout = untrack(() => phoneLayout);
+  $effect.pre(() => {
+    if (phoneLayout && !wasPhoneLayout) phoneSectionOpen = true;
+    wasPhoneLayout = phoneLayout;
+  });
   let dialogEl = $state<HTMLDivElement | null>(null);
   let phoneBackButton = $state<HTMLButtonElement | null>(null);
 
   function sectionLabel(id: string): string {
     const core = CORE_SECTIONS.find((s) => s.id === id);
     if (core) return t(core.labelKey);
-    if (id.startsWith('plugin:')) {
-      const pluginId = id.slice('plugin:'.length);
-      const entry = pluginSettings.get(pluginId);
-      return entry?.labelKey ? t(entry.labelKey) : (entry?.label ?? pluginId);
-    }
     return t('settings.dialogLabel');
   }
 
@@ -117,37 +121,13 @@
     requestAnimationFrame(() => el.scrollIntoView({ block: 'nearest' }));
   });
 
-  let pluginSettingsComponents = $state<Record<string, import('svelte').Component>>({});
   let newFileShortcutLabel = $derived(formatShortcut(shortcutsStore.get('new-file')));
   let paletteShortcutExample = $derived(formatShortcut(shortcutsStore.get('command-palette')));
   let boldShortcutExample = $derived(formatShortcut(shortcutsStore.get('editor-bold')));
 
   // --- Settings search (v0.2.4) ---
   let searchQuery = $state('');
-  // Plugin-defined settings panels expose their own labels, so include them
-  // in the search index dynamically. Non-localized for now (plugin labels are
-  // raw strings already chosen by the plugin author).
-  let dynamicIndex = $derived.by<SearchableSetting[]>(() => {
-    const pluginEntries: SearchableSetting[] = pluginSettings.list().map(entry => {
-      const sectionId = `plugin:${entry.pluginId}`;
-      const label = entry.labelKey ? t(entry.labelKey) : (entry.label ?? entry.pluginId);
-      return {
-        id: sectionId,
-        sectionId,
-        sectionLabelKey: 'settings.plugins.section.pluginSettings',
-        labelKey: '__plugin__',
-        keywords: [label, entry.pluginId],
-      };
-    });
-    return [...SETTINGS_SEARCH_INDEX, ...pluginEntries];
-  });
-  let searchResults = $derived.by<SearchableSetting[]>(() =>
-    filterSettingsIndex(dynamicIndex, searchQuery, (k) =>
-      // The synthetic plugin label key is replaced by its first keyword
-      // (the plugin label) for matching purposes.
-      k === '__plugin__' ? '' : t(k),
-    ),
-  );
+  const searchResults = $derived(filterSettingsIndex(SETTINGS_SEARCH_INDEX, searchQuery, t));
   let groupedResults = $derived.by(() => groupBySection(searchResults));
 
   function jumpToResult(item: SearchableSetting) {
@@ -166,27 +146,9 @@
     }
   }
 
-  async function ensurePluginSettingsLoaded(pluginId: string) {
-    if (pluginSettingsComponents[pluginId]) return;
-    const entry = pluginSettings.get(pluginId);
-    if (!entry) return;
-    try {
-      const mod = await entry.load();
-      pluginSettingsComponents = { ...pluginSettingsComponents, [pluginId]: mod.default };
-    } catch (e) {
-      console.error(`[settings] failed to load ${pluginId} settings:`, e);
-    }
-  }
-
-  $effect(() => {
-    if (activeSection.startsWith('plugin:')) {
-      const id = activeSection.slice('plugin:'.length);
-      void ensurePluginSettingsLoaded(id);
-    }
-  });
-
   // Editor settings
   const fontOptions = [
+    { label: 'LXGW WenKai Screen', value: uiStore.editorDefaults.fontFamily },
     { label: 'LXGW WenKai', value: '"LXGW WenKai", "Noto Serif SC", Georgia, serif' },
     { label: 'Noto Serif SC', value: '"Noto Serif SC", Georgia, serif' },
     { label: 'System Serif', value: 'Georgia, "Times New Roman", serif' },
@@ -434,139 +396,6 @@
     applyNewFileTemplate();
   }
 
-  // Plugins
-  import type { PluginInfo } from '$lib/ipc/commands';
-  import PluginScaffoldDialog from '$lib/components/PluginScaffoldDialog.svelte';
-  import HelpTooltip from '$lib/components/HelpTooltip.svelte';
-  import { pluginSettings, requestOpenPanelSettings } from '$lib/stores/plugin-settings.svelte';
-  import { extensionStore } from '$lib/stores/extensions.svelte';
-  import { tabsStore } from '$lib/stores/tabs.svelte';
-  import { IconClose, IconGear } from './icons';
-  let plugins = $state<PluginInfo[]>([]);
-  let pluginsLoaded = $state(false);
-
-  // Synthetic entries for first-party native panels — they don't live on
-  // disk so listPlugins() doesn't see them, but Settings should still
-  // surface them with the same row UI (toggle + Configure).
-  // i18n: re-derive on locale change so the AI Talk name + description
-  // pick up the active language. Reading `i18n.locale` inside the $derived is
-  // what creates the dependency.
-  let nativePlugins = $derived<PluginInfo[]>(
-    (() => {
-      void i18n.locale; // track locale for reactivity
-      return [
-        {
-          id: 'ai-talk',
-          name: t('settings.plugins.aiTalk.name'),
-          version: '0.1.0',
-          description: t('settings.plugins.aiTalk.description'),
-          author: 'Novelist',
-          builtin: true,
-          enabled: true,
-          active: true,
-          icon: null,
-          ui: { type: 'panel', entry: 'native', label: t('settings.plugins.aiTalk.name'), file_extensions: null, width: null },
-          permissions: ['ai:http'],
-        },
-      ];
-    })()
-  );
-
-  let builtinPlugins = $derived([...nativePlugins, ...plugins.filter(p => p.builtin)]);
-  let communityPlugins = $derived(plugins.filter(p => !p.builtin));
-
-  async function loadPlugins() {
-    const result = await commands.listPlugins();
-    if (result.status === 'ok') {
-      plugins = result.data;
-    }
-    pluginsLoaded = true;
-  }
-
-  function openPluginSettings(pluginId: string) {
-    if (!pluginSettings.has(pluginId)) return;
-    openSection(`plugin:${pluginId}`);
-  }
-
-  async function togglePluginEnabled(plugin: PluginInfo) {
-    const newEnabled = !plugin.enabled;
-    // Legacy path handles plugin host load/unload + global persistence.
-    await commands.setPluginEnabled(plugin.id, newEnabled);
-    // Also mirror into the unified settings layer. When a project is open
-    // this records the delta in project.toml; otherwise it no-ops (global
-    // already handled above).
-    if (projectStore.dirPath) {
-      await settingsStore.writePluginEnabled(plugin.id, newEnabled);
-    }
-    if (plugin.ui?.requires_app_reload) {
-      extensionStore.recordPluginEnabledChange(plugin.id, newEnabled);
-    } else if (plugin.ui) {
-      await extensionStore.loadFromPlugins();
-    }
-    await loadPlugins();
-  }
-
-  let reloadingPluginId = $state<string | null>(null);
-  async function reloadPlugin(plugin: PluginInfo) {
-    if (!plugin.enabled || reloadingPluginId) return;
-    reloadingPluginId = plugin.id;
-    try {
-      await commands.reloadPlugin(plugin.id);
-      await loadPlugins();
-    } finally {
-      reloadingPluginId = null;
-    }
-  }
-
-  let pluginAddMenuOpen = $state(false);
-  let scaffoldDialogOpen = $state(false);
-  /** iOS loads bundled plugins only: no add/create entry points there. */
-  const pluginInstallAvailable = platform.can('plugin_install');
-  /** Mobile has no file manager to reveal plugin folders in. */
-  const revealAvailable = !platform.isMobile;
-
-  async function openPluginsFolder() {
-    pluginAddMenuOpen = false;
-    if (!revealAvailable) return;
-    const result = await commands.getPluginsDir();
-    if (result.status === 'ok') {
-      await commands.revealInFileManager(result.data);
-    }
-  }
-
-  /** Plugin "Reload app": relaunch() skips the window close prompt, so ask here. */
-  async function reloadApp() {
-    if (!await tabsStore.promptUnsavedBeforeExit()) return;
-    if (platform.isMobile) {
-      location.reload();
-      return;
-    }
-    const { relaunch } = await import('@tauri-apps/plugin-process');
-    await relaunch();
-  }
-
-  function openScaffoldDialog() {
-    pluginAddMenuOpen = false;
-    if (!pluginInstallAvailable) return;
-    scaffoldDialogOpen = true;
-  }
-
-  async function onPluginScaffolded(pluginPath: string) {
-    scaffoldDialogOpen = false;
-    await loadPlugins();
-    if (revealAvailable) await commands.revealInFileManager(pluginPath);
-  }
-
-  let copyBtnLabel = $state('');
-  $effect(() => { if (copyBtnLabel === '') copyBtnLabel = t('settings.plugins.copy'); });
-
-  async function copyPromptToClipboard(e: MouseEvent) {
-    e.stopPropagation();
-    await navigator.clipboard.writeText(t('settings.plugins.helpPrompt'));
-    copyBtnLabel = t('settings.plugins.copied');
-    setTimeout(() => { copyBtnLabel = t('settings.plugins.copy'); }, 1500);
-  }
-
   // Sync settings
   function emptySyncConfig(): SyncConfigMasked {
     return {
@@ -641,7 +470,6 @@
   const shownSyncConflicts = $derived(latestManualStatus?.conflicts ?? syncConflicts);
   const shownLastSyncTime = $derived(latestManualStatus?.last_sync ?? lastSyncTime);
   const shownAdoptableProjectId = $derived(latestManualStatus?.adoptable_project_id ?? adoptableProjectId);
-
 
   async function loadSyncConfig(projectDir: string) {
     syncLoadingFor = projectDir;
@@ -903,12 +731,6 @@
     }
   });
 
-  $effect(() => {
-    if (activeSection === 'plugins' && !pluginsLoaded) {
-      loadPlugins();
-    }
-  });
-
   // Reload the sync form for whichever project is open: Settings can stay
   // open across a project switch, and A's URL/username must not save into B.
   $effect(() => {
@@ -936,61 +758,7 @@
   });
 </script>
 
-<svelte:window onkeydown={handleKeydown} onclick={() => { pluginAddMenuOpen = false; }} />
-
-{#snippet pluginCard(plugin: PluginInfo)}
-  <div class="rounded p-3" style="background: var(--novelist-bg-secondary); border: 1px solid var(--novelist-border);">
-    <div class="flex items-center justify-between">
-      <div class="flex-1 min-w-0 mr-3">
-        <div class="flex items-center gap-2">
-          <span class="text-sm font-medium">{plugin.name}</span>
-          <span class="text-xs" style="color: var(--novelist-text-secondary);">v{plugin.version}</span>
-          {#if plugin.builtin}
-            <span class="text-xs px-1.5 py-0.5 rounded" style="background: color-mix(in srgb, var(--novelist-accent) 15%, transparent); color: var(--novelist-accent); font-size: 10px;">{t('settings.plugins.builtinBadge')}</span>
-          {/if}
-        </div>
-        {#if plugin.description}
-          <div class="text-xs mt-1" style="color: var(--novelist-text-secondary);">{plugin.description}</div>
-        {/if}
-        <div class="text-xs mt-1" style="color: var(--novelist-text-tertiary, var(--novelist-text-secondary)); opacity: 0.7;">
-          {#if plugin.author}{plugin.author} &middot; {/if}{plugin.permissions.join(', ')}
-        </div>
-      </div>
-      <div class="shrink-0 flex items-center gap-2">
-        {#if pluginSettings.has(plugin.id)}
-          <button
-            type="button"
-            class="w-6 h-6 flex items-center justify-center rounded text-xs cursor-pointer transition-opacity"
-            style="background: var(--novelist-bg-tertiary, rgba(127,127,127,0.1)); color: var(--novelist-text-secondary);"
-            title="Configure"
-            aria-label="Configure {plugin.name}"
-            data-testid="plugin-configure-{plugin.id}"
-            onclick={() => openPluginSettings(plugin.id)}
-          ><IconGear size={12} /></button>
-        {/if}
-        <button
-          type="button"
-          class="w-6 h-6 flex items-center justify-center rounded text-xs cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 transition-opacity"
-          style="background: var(--novelist-bg-tertiary, rgba(127,127,127,0.1)); color: var(--novelist-text-secondary);"
-          title={t('settings.plugins.reload')}
-          aria-label={t('settings.plugins.reload')}
-          data-testid="plugin-reload-{plugin.id}"
-          disabled={!plugin.enabled || reloadingPluginId === plugin.id || plugin.id === 'ai-talk' || plugin.ui?.requires_app_reload}
-          onclick={() => reloadPlugin(plugin)}
-        >
-          <span class="inline-block" style="transform: {reloadingPluginId === plugin.id ? 'rotate(360deg)' : 'none'}; transition: transform 0.6s;">↻</span>
-        </button>
-        <SettingsSwitch
-          checked={plugin.enabled}
-          disabled={plugin.id === 'ai-talk'}
-          title={plugin.id === 'ai-talk' ? t('settings.plugins.section.builtinAlwaysOn') : ''}
-          ariaLabel={plugin.name}
-          onCheckedChange={() => togglePluginEnabled(plugin)}
-        />
-      </div>
-    </div>
-  </div>
-{/snippet}
+<svelte:window onkeydown={handleKeydown} />
 
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -1080,26 +848,14 @@
           <button
             class="settings-nav-item text-left px-4 py-2 text-sm cursor-pointer"
             data-testid="settings-section-{section.id}"
+            aria-current={activeSection === section.id ? 'page' : undefined}
             style="background: {activeSection === section.id ? 'var(--novelist-sidebar-active)' : 'transparent'}; color: {activeSection === section.id ? 'var(--novelist-accent)' : 'var(--novelist-text)'}; border: none; font-weight: {activeSection === section.id ? '600' : '400'};"
             onclick={() => openSection(section.id)}
           >{t(section.labelKey)}{#if phoneLayout}<span class="settings-nav-chevron" aria-hidden="true">›</span>{/if}</button>
         {/each}
 
-        {#if pluginSettings.list().length > 0}
-          <div class="mt-2 px-4 py-1 text-[10px] uppercase tracking-wide" style="color: var(--novelist-text-secondary); opacity: 0.7;">{t('settings.plugins.section.pluginSettings')}</div>
-          {#each pluginSettings.list() as entry}
-            {@const sectionId = `plugin:${entry.pluginId}`}
-            {@const localizedLabel = entry.labelKey ? t(entry.labelKey) : (entry.label ?? entry.pluginId)}
-            <button
-              class="settings-nav-item text-left px-4 py-2 text-sm cursor-pointer"
-              data-testid="settings-section-{sectionId}"
-              style="background: {activeSection === sectionId ? 'var(--novelist-sidebar-active)' : 'transparent'}; color: {activeSection === sectionId ? 'var(--novelist-accent)' : 'var(--novelist-text)'}; border: none; font-weight: {activeSection === sectionId ? '600' : '400'};"
-              onclick={() => openSection(sectionId)}
-            >{localizedLabel}{#if phoneLayout}<span class="settings-nav-chevron" aria-hidden="true">›</span>{/if}</button>
-          {/each}
-        {/if}
       {:else}
-        <!-- Search results: flat list grouped by section -->
+        <!-- Search results grouped by section -->
         <div class="overflow-y-auto" data-testid="settings-search-results">
           {#if searchResults.length === 0}
             <div class="px-4 py-3 text-xs" style="color: var(--novelist-text-secondary);">
@@ -1116,7 +872,7 @@
                   data-testid="settings-search-result-{item.id}"
                   style="background: transparent; color: var(--novelist-text); border: none;"
                   onclick={() => jumpToResult(item)}
-                >{item.labelKey === '__plugin__' ? (item.keywords?.[0] ?? item.id) : t(item.labelKey)}</button>
+                >{t(item.labelKey)}</button>
               {/each}
             {/each}
           {/if}
@@ -1166,7 +922,7 @@
               <option value={10}>{t('settings.autoSave.10min')}</option>
             </select>
           </div>
-          <p class="settings-hint" data-testid="autosave-sync-hint">{t('settings.autoSave.syncHint')}</p>
+          <p class="text-xs leading-relaxed mb-2" style="color: var(--novelist-text-secondary)" data-testid="autosave-sync-hint">{t('settings.autoSave.syncHint')}</p>
           <div class="settings-row">
             <label for="settings-indent" class="settings-row-label">{t('settings.tabIndent')}</label>
             <select id="settings-indent" class="settings-control" value={settings.indentStyle} onchange={(e) => { const v = (e.target as HTMLSelectElement).value; uiStore.updateEditorSettings({ indentStyle: v === 'tab' ? 'tab' : Number(v) }); }}>
@@ -1183,6 +939,9 @@
           <div class="settings-row">
             <label for="settings-font" class="settings-row-label">{t('settings.font')}</label>
             <select id="settings-font" class="settings-control settings-control-wide" value={settings.fontFamily} onchange={(e) => uiStore.updateEditorSettings({ fontFamily: (e.target as HTMLSelectElement).value })}>
+              {#if !fontOptions.some(opt => opt.value === settings.fontFamily)}
+                <option value={settings.fontFamily}>{settings.fontFamily.split(',')[0].replace(/["']/g, '')}</option>
+              {/if}
               {#each fontOptions as opt}<option value={opt.value}>{opt.label}</option>{/each}
             </select>
           </div>
@@ -1642,7 +1401,7 @@
         <h3 class="text-xs font-semibold uppercase tracking-wide mb-4" style="color: var(--novelist-text-secondary);">{t('settings.templates')}</h3>
 
         {#if !templatesLoaded}
-          <p class="text-sm" style="color: var(--novelist-text-secondary);">{t('settings.plugins.loading')}</p>
+          <p class="text-sm" style="color: var(--novelist-text-secondary);">{t('settings.loading')}</p>
         {:else}
           <!-- User templates list -->
           {#if userTemplates.length > 0}
@@ -1714,132 +1473,25 @@
           </div>
         {/if}
 
-      {:else if activeSection === 'plugins'}
-        <div class="flex items-center justify-between mb-4" style="position: relative;">
-          <h3 class="text-xs font-semibold uppercase tracking-wide" style="color: var(--novelist-text-secondary);">{t('settings.plugins')}</h3>
-          {#if pluginInstallAvailable}
-            <button
-              class="plugin-add-btn"
-              data-testid="plugin-add-btn"
-              onclick={(e) => { e.stopPropagation(); pluginAddMenuOpen = !pluginAddMenuOpen; }}
-              title={t('settings.plugins.add')}
-              aria-label={t('settings.plugins.add')}
-            >
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8">
-                <path d="M8 3v10M3 8h10" />
-              </svg>
-            </button>
-            {#if pluginAddMenuOpen}
-              <!-- svelte-ignore a11y_click_events_have_key_events -->
-              <!-- svelte-ignore a11y_no_static_element_interactions -->
-              <div class="plugin-add-menu" data-testid="plugin-add-menu" onclick={(e) => e.stopPropagation()}>
-                {#if revealAvailable}
-                  <button class="plugin-add-menu-item" onclick={openPluginsFolder}>{t('settings.plugins.openFolder')}</button>
-                {/if}
-                <button class="plugin-add-menu-item" onclick={openScaffoldDialog}>{t('settings.plugins.createFromTemplate')}</button>
-              </div>
-            {/if}
-          {/if}
+      {:else if activeSection === 'ai-talk'}
+        <div class="flex items-center gap-3 mb-4">
+          <h3 class="text-sm font-semibold flex-1">{t('settings.aiTalk')}</h3>
+          <button
+            type="button"
+            class="text-xs px-2 py-1 rounded cursor-pointer"
+            style="border: 1px solid var(--novelist-border); color: var(--novelist-text);"
+            data-testid="open-in-panel-ai-talk"
+            onclick={() => { uiStore.activeRightPanel = 'ai-talk'; onClose(); }}
+          >{t('settings.openInPanel')}</button>
         </div>
-
-        {#if scaffoldDialogOpen}
-          <PluginScaffoldDialog
-            existingIds={plugins.map(p => p.id)}
-            onCancel={() => scaffoldDialogOpen = false}
-            onCreated={onPluginScaffolded}
-          />
-        {/if}
-
-        <div
-          class="rounded text-xs mb-3 px-2 py-1.5"
-          style="background: var(--novelist-bg-secondary); color: var(--novelist-text-secondary); border: 1px solid var(--novelist-border);"
-        >
-          {projectStore.dirPath
-            ? t('settings.plugins.scopeProject', { name: projectStore.name })
-            : t('settings.plugins.scopeGlobal')}
-        </div>
-
-        {#if extensionStore.appReloadRequired}
-          <div
-            class="rounded text-xs mb-3 px-3 py-2 flex items-center justify-between gap-3"
-            style="background: color-mix(in srgb, var(--novelist-accent) 10%, var(--novelist-bg)); color: var(--novelist-text); border: 1px solid color-mix(in srgb, var(--novelist-accent) 40%, var(--novelist-border));"
-            data-testid="plugin-app-reload-required"
-          >
-            <span>{t('settings.plugins.appReloadRequired')}</span>
-            <button
-              type="button"
-              class="shrink-0 rounded px-2.5 py-1 text-xs font-medium cursor-pointer"
-              style="background: var(--novelist-accent); color: var(--novelist-on-accent); border: none;"
-              onclick={reloadApp}
-            >{t('settings.plugins.reloadApp')}</button>
-          </div>
-        {/if}
-
-        {#if !pluginsLoaded}
-          <p class="text-sm" style="color: var(--novelist-text-secondary);">{t('settings.plugins.loading')}</p>
-        {:else}
-          {#if builtinPlugins.length > 0}
-            <div class="text-xs font-semibold mb-2" style="color: var(--novelist-text-tertiary, var(--novelist-text-secondary)); text-transform: uppercase; letter-spacing: 0.05em;">{t('settings.plugins.builtin')}</div>
-            <div class="space-y-2 mb-4">
-              {#each builtinPlugins as plugin}
-                {@render pluginCard(plugin)}
-              {/each}
-            </div>
-          {/if}
-
-          {#if communityPlugins.length > 0}
-            <div class="text-xs font-semibold mb-2" style="color: var(--novelist-text-tertiary, var(--novelist-text-secondary)); text-transform: uppercase; letter-spacing: 0.05em;">{t('settings.plugins.community')}</div>
-            <div class="space-y-2 mb-4">
-              {#each communityPlugins as plugin}
-                {@render pluginCard(plugin)}
-              {/each}
-            </div>
-          {/if}
-
-          {#if plugins.length === 0}
-            <div class="text-sm" style="color: var(--novelist-text-secondary);">
-              <p class="mb-3">{t('settings.plugins.noPlugins')}</p>
-            </div>
-          {/if}
-
-          {#if !platform.isMobile}
-          <div class="rounded p-3 mt-3" style="background: var(--novelist-bg-secondary); border: 1px solid var(--novelist-border);">
-            <div class="flex items-center">
-              <p class="text-xs font-medium">{t('settings.plugins.createPlugin')}</p>
-              <HelpTooltip label={t('settings.plugins.helpTitle')}>
-                {#snippet children()}
-                  <div class="help-body">
-                    <p class="help-title">{t('settings.plugins.helpTitle')}</p>
-
-                    <p class="help-small">{t('settings.plugins.helpIntro')}</p>
-                    <pre class="help-code">~/.novelist/plugins/&lt;id&gt;/</pre>
-
-                    <p class="help-small">{t('settings.plugins.helpNeeds')}</p>
-                    <ul class="help-list">
-                      <li>{t('settings.plugins.helpManifest')}</li>
-                      <li>{t('settings.plugins.helpIndex')}</li>
-                    </ul>
-
-                    <p class="help-small">{t('settings.plugins.helpLetClaude')}</p>
-                    <div class="help-prompt">
-                      <code>{t('settings.plugins.helpPrompt')}</code>
-                      <button
-                        class="help-copy-btn"
-                        data-testid="help-copy-btn"
-                        onclick={(e) => copyPromptToClipboard(e)}
-                      >{copyBtnLabel}</button>
-                    </div>
-                  </div>
-                {/snippet}
-              </HelpTooltip>
-            </div>
-            <p class="text-xs mt-1" style="color: var(--novelist-text-secondary);">
-              {t('settings.plugins.pluginPath')} <code style="background: var(--novelist-code-bg); padding: 1px 4px; border-radius: 3px;">~/.novelist/plugins/&lt;id&gt;/</code>
-            </p>
-            <p class="text-xs mt-1" style="color: var(--novelist-text-secondary);">{t('settings.plugins.aiSuggestion')}</p>
-          </div>
-          {/if}
-        {/if}
+        {#await import('$lib/components/ai-talk/AiTalkSettings.svelte') then { default: AiTalkSettings }}
+          <AiTalkSettings />
+        {/await}
+      {:else if activeSection === 'book-translation'}
+        <h3 class="text-sm font-semibold mb-4">{t('settings.bookTranslation')}</h3>
+        {#await import('$lib/components/BookTranslationSettings.svelte') then { default: BookTranslationSettings }}
+          <BookTranslationSettings />
+        {/await}
       {:else if activeSection === 'image-hosts'}
         <SettingsImageHostsPanel />
       {:else if activeSection === 'publish'}
@@ -1884,7 +1536,7 @@
           {#if syncConfigError}
             <p class="text-xs" role="alert" data-testid="sync-config-error" style="color: var(--novelist-error);">{syncConfigError}</p>
           {:else}
-            <p class="text-sm" style="color: var(--novelist-text-secondary);">{t('settings.plugins.loading')}</p>
+            <p class="text-sm" style="color: var(--novelist-text-secondary);">{t('settings.loading')}</p>
           {/if}
         {:else}
           <SyncConflicts
@@ -2000,8 +1652,6 @@
             </div>
           {/if}
 
-
-
           {#if shownAdoptableProjectId}
             <div class="rounded p-2 mb-2 text-xs flex items-center justify-between gap-3" data-testid="sync-adopt-notice" style="background: color-mix(in srgb, var(--novelist-accent) 10%, var(--novelist-bg)); border: 1px solid color-mix(in srgb, var(--novelist-accent) 40%, var(--novelist-border));">
               <span>{t('settings.sync.adoptPrompt')}</span>
@@ -2031,31 +1681,6 @@
         </div>
         {/if}
 
-      {:else if activeSection.startsWith('plugin:')}
-        {@const pluginId = activeSection.slice('plugin:'.length)}
-        {@const entry = pluginSettings.get(pluginId)}
-        {@const headerLabel = entry?.labelKey ? t(entry.labelKey) : (entry?.label ?? pluginId)}
-        <div class="flex items-center gap-3 mb-4">
-          <h3 class="text-xs font-semibold uppercase tracking-wide flex-1" style="color: var(--novelist-text-secondary);">
-            {headerLabel}
-          </h3>
-          {#if entry?.panelId}
-            <button
-              type="button"
-              class="text-xs px-2 py-1 rounded cursor-pointer"
-              style="border: 1px solid var(--novelist-border); background: var(--novelist-bg-secondary); color: var(--novelist-text);"
-              data-testid="open-in-panel-{pluginId}"
-              onclick={() => { if (entry?.panelId) { extensionStore.openPanel(entry.panelId); onClose(); } }}
-              title={t('settings.plugins.section.openInPanelTooltip')}
-            >{t('settings.plugins.section.openInPanel')}</button>
-          {/if}
-        </div>
-        {#if pluginSettingsComponents[pluginId]}
-          {@const Comp = pluginSettingsComponents[pluginId]}
-          <Comp />
-        {:else}
-          <div class="text-xs" style="color: var(--novelist-text-secondary);">{t('settings.plugins.section.loading')}</div>
-        {/if}
       {/if}
     </div>
     {/if}
@@ -2196,7 +1821,10 @@
 /* Tablets keep the two-column dialog, clamped to the visible viewport. */
 .settings-dialog-mobile:not(.settings-dialog-phone) {
   max-width: min(820px, calc(100vw - 32px));
-  height: min(640px, calc(var(--novelist-vv-height, 100dvh) - 32px));
+  height: min(640px, 100%);
+}
+:global(html[data-mobile='true']:not([data-layout='phone'])) .settings-overlay-touch {
+  padding: var(--novelist-dialog-inset);
 }
 .settings-dialog-mobile:not(.settings-dialog-phone) .settings-nav {
   width: 190px;
@@ -2266,7 +1894,7 @@
   border: none;
   border-radius: 0;
   box-shadow: none;
-  padding-top: env(safe-area-inset-top, 0px);
+  padding-top: var(--novelist-safe-top, 0px);
   padding-left: env(safe-area-inset-left, 0px);
   padding-right: env(safe-area-inset-right, 0px);
 }
@@ -2403,9 +2031,6 @@
     position: absolute;
     inset: -13px;
   }
-  .settings-dialog-touch .plugin-add-menu {
-    top: 48px;
-  }
 }
 
 .settings-group {
@@ -2468,91 +2093,6 @@
   background: var(--novelist-bg-secondary);
   color: var(--novelist-text);
 }
-.plugin-add-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  border: none;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--novelist-text-tertiary, var(--novelist-text-secondary));
-  cursor: pointer;
-  transition: background 100ms, color 100ms;
-}
-.plugin-add-btn:hover {
-  background: var(--novelist-sidebar-hover);
-  color: var(--novelist-accent);
-}
-.plugin-add-menu {
-  position: absolute;
-  top: 28px;
-  right: 0;
-  z-index: 30;
-  min-width: 180px;
-  padding: 4px;
-  border-radius: 8px;
-  background: var(--novelist-bg);
-  border: 1px solid var(--novelist-border);
-  box-shadow: 0 4px 16px rgba(0,0,0,0.12);
-}
-.plugin-add-menu-item {
-  display: block;
-  width: 100%;
-  padding: 6px 12px;
-  border: none;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--novelist-text);
-  font-size: 0.78rem;
-  text-align: left;
-  cursor: pointer;
-}
-.plugin-add-menu-item:hover { background: var(--novelist-sidebar-hover); }
-
-.help-body { max-width: 340px; }
-.help-title { font-weight: 600; margin-bottom: 6px; }
-.help-small {
-  font-size: 0.72rem;
-  color: var(--novelist-text-secondary);
-  margin-top: 8px;
-  margin-bottom: 2px;
-}
-.help-code {
-  margin: 0;
-  padding: 4px 6px;
-  background: var(--novelist-code-bg, var(--novelist-bg-secondary));
-  border-radius: 4px;
-  font-size: 0.72rem;
-  overflow-x: auto;
-}
-.help-list {
-  margin: 4px 0 0 16px;
-  padding: 0;
-  list-style: disc;
-}
-.help-list li { font-size: 0.72rem; margin: 2px 0; }
-.help-prompt {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 8px;
-  background: var(--novelist-code-bg, var(--novelist-bg-secondary));
-  border-radius: 4px;
-  font-size: 0.72rem;
-}
-.help-prompt code { flex: 1; font-family: inherit; }
-.help-copy-btn {
-  padding: 2px 8px;
-  border: 1px solid var(--novelist-border);
-  border-radius: 4px;
-  background: transparent;
-  color: var(--novelist-text);
-  font-size: 0.7rem;
-  cursor: pointer;
-}
-.help-copy-btn:hover { border-color: var(--novelist-accent); color: var(--novelist-accent); }
 .settings-config-transfer {
   display: flex;
   flex-wrap: wrap;

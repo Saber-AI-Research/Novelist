@@ -6,15 +6,7 @@
       {
         "title": "Novelist"
       }
-    ],
-    "security": {
-      "assetProtocol": {
-        "enable": true,
-        "scope": [
-          "$APPDATA/plugins/**"
-        ]
-      }
-    }
+    ]
   },
   "plugins": {
     "updater": null

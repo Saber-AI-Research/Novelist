@@ -185,6 +185,22 @@ describe('optional account configuration sync', () => {
     expect(b.fields()['preferences/theme']).toBe('sepia');
   });
 
+  it('leaves old enablement in the cloud without restoring or deleting it', async () => {
+    const key = generateRecoveryKey();
+    const retired = 'preferences/global/plugins/canvas';
+    const fields = { [retired]: false, 'preferences/theme': 'dark' };
+    const envelope = await encryptConfiguration({ schema: 2, fields, deleted: [], secretKeys: [] }, key, 'http://localhost:8787', 'user-1', 'cloud');
+    const remote: Remote = { revision: 1, envelope, writes: 0, offline: false };
+    const upgraded = device(remote);
+    await connect(upgraded, key, ['preferences'], 'cloud');
+    expect(upgraded.fields()).toEqual({ 'preferences/theme': 'dark' });
+    upgraded.edit('preferences/theme', 'light');
+    await upgraded.sync.sync();
+    const payload = await decryptConfiguration(remote.envelope!, key, 'http://localhost:8787', 'user-1', 'cloud') as { fields: Fields; deleted: string[] };
+    expect(payload.fields).toEqual({ [retired]: false, 'preferences/theme': 'light' });
+    expect(payload.deleted).not.toContain(retired);
+  });
+
   it('preserves tombstones across stale devices and new-device templates', async () => {
     const remote: Remote = { revision: 0, envelope: null, writes: 0, offline: false };
     const key = generateRecoveryKey();

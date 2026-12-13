@@ -76,7 +76,7 @@ use commands::image_host::{
 };
 use commands::library::{
     export_library_document, export_library_project, get_library_path, import_library_file,
-    import_library_project, list_library_projects, stage_import_file,
+    import_library_project, list_library_projects, stage_import_file, take_opened_documents,
 };
 use commands::literary_study::{
     create_literary_study_project, inspect_literary_source, read_literary_study_overview,
@@ -86,10 +86,6 @@ use commands::menu::refresh_menu;
 use commands::naming::{
     compute_document_key, delete_managed_name_state, read_managed_name_state,
     write_managed_name_state,
-};
-use commands::plugin::{
-    get_plugin_commands, get_plugins_dir, invoke_plugin_command, list_plugins, load_plugin,
-    reload_plugin, scaffold_plugin, set_plugin_document_state, set_plugin_enabled, unload_plugin,
 };
 use commands::portable::is_portable_mode;
 use commands::project::{detect_project, read_project_config};
@@ -141,9 +137,8 @@ use services::file_watcher::{
     stop_file_watcher, unregister_open_file, FileWatcherState,
 };
 use services::platform::get_platform_capabilities;
-use services::plugin_host::sandbox::PluginHostState;
 use specta::Type;
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "ios"))]
 use tauri::Emitter;
 use tauri::Manager;
 use tauri_specta::{collect_commands, Builder};
@@ -184,8 +179,9 @@ fn log_native_e2e_startup(message: &str) {
 }
 
 /// Files queued for opening before the frontend listener is ready.
-/// Populated by CLI args and macOS `RunEvent::Opened`; drained by the
-/// frontend via `get_pending_open_files` on mount.
+/// Populated by CLI args and `RunEvent::Opened` (macOS, iOS); drained by the
+/// frontend via `get_pending_open_files` (desktop) or `take_opened_documents`
+/// (mobile) on mount.
 pub struct PendingOpenFiles(Mutex<Vec<PendingFile>>);
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -421,16 +417,6 @@ macro_rules! app_commands {
             remove_recent_project,
             set_project_pinned,
             reorder_recent_projects,
-            list_plugins,
-            load_plugin,
-            unload_plugin,
-            reload_plugin,
-            get_plugin_commands,
-            invoke_plugin_command,
-            set_plugin_document_state,
-            set_plugin_enabled,
-            scaffold_plugin,
-            get_plugins_dir,
             is_portable_mode,
             read_draft_note,
             write_draft_note,
@@ -529,6 +515,7 @@ macro_rules! app_commands {
             set_projects_folder,
             list_folder_projects,
             stage_import_file,
+            take_opened_documents,
             import_library_file,
             import_library_project,
             export_library_project,
@@ -874,7 +861,6 @@ pub fn run() {
     app_builder
         .manage(FileWatcherState::new())
         .manage(WindowImageCapabilities::new())
-        .manage(PluginHostState::new())
         .manage(EncodingState::new())
         .manage(ExportState::new())
         .manage(PendingOpenFiles::new())
@@ -893,6 +879,21 @@ pub fn run() {
             // the mobile-support plugin (initialized before this hook).
             #[cfg(all(mobile, feature = "sync"))]
             crate::services::cloud::install_native_vault(app.handle());
+            // Earlier versions kept image-host and publishing credentials in
+            // settings.json, which is part of the device backup.
+            #[cfg(mobile)]
+            tauri::async_runtime::spawn(async {
+                let store = crate::services::settings_credentials::CredentialStore::current();
+                if let Err(error) =
+                    crate::commands::settings::migrate_plaintext_credentials(store).await
+                {
+                    tracing::warn!(
+                        target: "novelist::settings",
+                        %error,
+                        "could not move credentials to secure storage"
+                    );
+                }
+            });
 
             #[cfg(feature = "e2e-testing")]
             log_native_e2e_startup("setup.begin");
@@ -907,34 +908,8 @@ pub fn run() {
                 tracing::warn!(
                     target: "novelist::startup",
                     %error,
-                    "bundled plugins and templates are unavailable"
+                    "bundled templates are unavailable"
                 );
-            }
-
-            // Plugin iframes load through the asset protocol. The static
-            // config scope names the default desktop and mobile roots; extend
-            // it to the resolved data root wherever that can differ.
-            if cfg!(mobile) || crate::services::portable::is_portable() {
-                let plugins_dir = crate::services::portable::novelist_home().join("plugins");
-                if let Err(e) = std::fs::create_dir_all(&plugins_dir) {
-                    tracing::warn!(
-                        target: "novelist::portable",
-                        ?plugins_dir,
-                        error = %e,
-                        "failed to create plugins directory"
-                    );
-                }
-                if let Err(e) = app
-                    .asset_protocol_scope()
-                    .allow_directory(&plugins_dir, true)
-                {
-                    tracing::warn!(
-                        target: "novelist::portable",
-                        ?plugins_dir,
-                        error = %e,
-                        "failed to extend asset protocol scope for plugins"
-                    );
-                }
             }
 
             builder.mount_events(app);
@@ -1060,6 +1035,27 @@ pub fn run() {
                                 break;
                             }
                         }
+                    }
+                }
+            }
+            // iOS: "Open in Novelist" from the Files app or a share sheet. The
+            // frontend stages what is queued here through
+            // `take_opened_documents`, on this event or when it first mounts.
+            #[cfg(target_os = "ios")]
+            if let tauri::RunEvent::Opened { urls } = &event {
+                let pending = app.state::<PendingOpenFiles>();
+                let mut queued = false;
+                for path in urls.iter().filter_map(|url| url.to_file_path().ok()) {
+                    pending.push(PendingFile::from_path(path.to_string_lossy().into_owned()));
+                    queued = true;
+                }
+                if queued {
+                    if let Err(error) = app.emit("documents-opened", ()) {
+                        tracing::warn!(
+                            target: "novelist::library",
+                            %error,
+                            "could not announce an opened document"
+                        );
                     }
                 }
             }

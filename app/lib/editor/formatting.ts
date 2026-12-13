@@ -134,6 +134,30 @@ export function toggleWrap(view: EditorView, marker: string) {
   });
 }
 
+/** Starter table, also offered by the slash menu. `{cursor}` marks the caret. */
+export const TABLE_TEMPLATE = '| Column 1 | Column 2 | Column 3 |\n| --- | --- | --- |\n| {cursor} |  |  |';
+
+/**
+ * Insert a starter table as its own block after the current line (or on it
+ * when it is blank). Neighbouring text keeps a blank line so it can neither
+ * join the header nor become a table row.
+ */
+export function insertTable(view: EditorView) {
+  const { doc, selection } = view.state;
+  const line = doc.lineAt(selection.main.head);
+  const onBlankLine = line.text.trim() === '';
+  const previousHasText = line.number > 1 && doc.line(line.number - 1).text.trim() !== '';
+  const nextHasText = line.number < doc.lines && doc.line(line.number + 1).text.trim() !== '';
+  const before = onBlankLine ? (previousHasText ? '\n' : '') : '\n\n';
+  const from = onBlankLine ? line.from : line.to;
+  const insert = before + TABLE_TEMPLATE.replace('{cursor}', '') + (nextHasText ? '\n' : '');
+  view.dispatch({
+    changes: { from, to: line.to, insert },
+    selection: { anchor: from + before.length + TABLE_TEMPLATE.indexOf('{cursor}') },
+    scrollIntoView: true,
+  });
+}
+
 /**
  * Add or remove a line prefix (e.g. `#` for heading, `>` for blockquote).
  * When adding, strips any existing `#…` heading prefix first.

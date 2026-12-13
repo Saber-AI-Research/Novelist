@@ -1,8 +1,7 @@
 import { commands, type ConflictResolution, type SyncStatus } from '$lib/ipc/commands';
 import { projectStore } from '$lib/stores/project.svelte';
-import { tabsStore, getEditorView } from '$lib/stores/tabs.svelte';
+import { tabsStore } from '$lib/stores/tabs.svelte';
 import { uiStore } from '$lib/stores/ui.svelte';
-import { pluginDocumentSessions } from '$lib/services/plugin-document-sessions';
 import { flushProjectSwitch } from '$lib/services/project-switch-coordinator';
 import { t } from '$lib/i18n';
 import { syncedCleanly } from '$lib/services/cloud-sync-status';
@@ -12,7 +11,7 @@ import { projectSync, markSynced } from '$lib/stores/project-sync.svelte';
 class ExternalConflictPending extends Error {}
 
 async function flushSyncWrites(dir: string): Promise<void> {
-  if (tabsStore.panes.some(pane => pane.tabs.some(tab => getEditorView(tab.id)?.composing))) {
+  if (tabsStore.panes.some(pane => pane.tabs.some(tab => tabsStore.isTabImeComposing(tab.id)))) {
     throw new Error(t('sync.action.composing'));
   }
   if (tabsStore.panes.some(pane => pane.tabs.some(tab => tab.externalConflict))) {
@@ -27,35 +26,44 @@ async function flushSyncWrites(dir: string): Promise<void> {
     throw new Error(t('sync.action.saveFailed'));
   }
   await flushProjectSwitch(dir, dir);
-  await pluginDocumentSessions.settled();
 }
 
 /** Preserve the latest editor/draft bytes before either conflict version wins. */
 export async function resolveProjectSyncConflict(dir: string, path: string, resolution: ConflictResolution): Promise<string | null> {
   if (projectStore.dirPath !== dir || projectSync.busy) throw new Error(t('sync.action.incomplete'));
+  const generation = projectStore.generation;
+  const stillCurrent = () => projectStore.dirPath === dir && projectStore.generation === generation;
   projectSync.projectDir = dir;
   projectSync.busy = true;
   try {
     await flushSyncWrites(dir);
-    if (projectStore.dirPath !== dir) throw new Error(t('sync.action.incomplete'));
+    if (!stillCurrent()) throw new Error(t('sync.action.incomplete'));
     const result = await commands.resolveSyncConflict(dir, path, resolution);
     if (result.status === 'error') throw new Error(result.error);
-    if (
-      resolution === 'keep_remote'
-      && typeof commands.readFile === 'function'
-      && typeof tabsStore.findAllByPath === 'function'
-      && typeof tabsStore.reloadContent === 'function'
-    ) {
+    let deferredPath: string | undefined;
+    if (stillCurrent() && resolution === 'keep_remote') {
       const fullPath = `${dir.replace(/[/\\]+$/, '')}/${path}`;
-      const openTabs = tabsStore.findAllByPath(fullPath);
-      if (openTabs.length > 0) {
+      const before = tabsStore.findAllByPath(fullPath).map(tab => ({
+        id: tab.id, version: tab.version, content: tab.content,
+      }));
+      if (before.length > 0) {
         const disk = await commands.readFile(fullPath);
-        if (disk.status === 'ok') {
-          for (const tab of openTabs) tabsStore.reloadContent(tab.id, disk.data);
+        if (stillCurrent() && disk.status === 'ok') {
+          // Typing, an IME commit or another reload may have happened while
+          // the server or disk was busy. Reconcile through the watcher then.
+          const owners = tabsStore.findAllByPath(fullPath);
+          const changed = owners.some(tab => tab.isDirty || tab.externalConflict
+            || tabsStore.isTabImeComposing(tab.id)
+            || !before.some(old => old.id === tab.id && old.version === tab.version && old.content === tab.content));
+          if (changed) {
+            deferredPath = fullPath;
+          } else {
+            for (const tab of owners) tabsStore.reloadContent(tab.id, disk.data);
+          }
         }
       }
     }
-    if (projectStore.dirPath === dir) {
+    if (stillCurrent()) {
       const prev = projectSync.projectDir === dir ? projectSync.lastStatus : null;
       if (prev) {
         const prefix = `Sync ${path}:`;
@@ -76,7 +84,9 @@ export async function resolveProjectSyncConflict(dir: string, path: string, reso
       }
     }
     // Reconcile a downloaded winner even if the subsequent re-sync fails.
-    window.dispatchEvent(new CustomEvent('novelist-sync-completed'));
+    if (stillCurrent()) {
+      window.dispatchEvent(new CustomEvent('novelist-sync-completed', { detail: { projectDir: dir, deferredPath } }));
+    }
     return result.data;
   } finally {
     projectSync.busy = false;

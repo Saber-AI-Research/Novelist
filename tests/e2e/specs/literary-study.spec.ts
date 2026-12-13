@@ -12,7 +12,6 @@ const PROJECT_CONFIG: ProjectConfig = {
   },
   outline: { order: [] },
   writing: { daily_goal: 0, auto_save_minutes: 1 },
-  plugins: { enabled: { 'literary-commentary': true } },
 };
 
 const OVERVIEW: LiteraryStudyOverview = {
@@ -64,7 +63,7 @@ const OVERVIEW: LiteraryStudyOverview = {
 };
 
 test.describe('Literary commentary projects', () => {
-  test('offers literary commentary as a first-class project type before plugins load', async ({
+  test('offers literary commentary as a first-class project type', async ({
     app,
   }) => {
     await app.getByRole('button', { name: 'New Project', exact: true }).click();
@@ -122,7 +121,7 @@ test.describe('Literary commentary projects', () => {
     await expect(submit).toBeInViewport();
   });
 
-  test('auto-enables the editor and exposes progress plus book replacement in the side panel', async ({
+  test('exposes progress plus book replacement in the side panel', async ({
     app,
     mockState,
   }) => {
@@ -149,13 +148,7 @@ test.describe('Literary commentary projects', () => {
     await expect(app.getByTestId('app-layout')).toBeVisible();
     await expect(app.getByTestId('toggle-literary-study')).toBeVisible();
 
-    const enableCalls = (await mockState.getInvokeCalls()).filter(
-      (call) => call.command === 'set_plugin_enabled',
-    );
-    expect(enableCalls).toEqual([{
-      command: 'set_plugin_enabled',
-      args: { pluginId: 'literary-commentary', enabled: true },
-    }]);
+    expect((await mockState.getInvokeCalls()).filter(call => ['list_plugins', 'set_plugin_enabled'].includes(call.command))).toEqual([]);
 
     await app.getByTestId('toggle-literary-study').click();
     const panel = app.getByTestId('literary-study-panel');
@@ -207,7 +200,6 @@ test.describe('Literary commentary projects', () => {
         JSON.stringify({
           view: {},
           new_file: { last_used_dir: lastUsedDir },
-          plugins: { enabled: { 'literary-commentary': true } },
         }),
       );
     }, [PROJECT_DIR, staleDir] as const);

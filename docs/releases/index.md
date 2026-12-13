@@ -13,7 +13,7 @@ For the canonical chronological change list, use
 
 | Version | Date | Theme | Primary docs |
 |---|---:|---|---|
-| [v0.6.1](2026-10-24-v0.6.1.md) | 2026-10-24 | Review hardening: save integrity, plugin sandboxing, sync deletions, Book Translation. | [`plugin-system.md`](../design-docs/plugin-system.md), [`file-lifecycle.md`](../design-docs/file-lifecycle.md) |
+| [v0.6.1](2026-10-24-v0.6.1.md) | 2026-10-24 | Review hardening: save integrity, plugin sandboxing, sync deletions, Book Translation. | [`plugin-system.md`](https://github.com/Saber-AI-Research/Novelist/blob/v0.6.1/docs/design-docs/plugin-system.md), [`file-lifecycle.md`](../design-docs/file-lifecycle.md) |
 | [v0.4.1](2026-07-20-v0.4.1.md) | 2026-07-20 | Inline math editing and zoom-correct Block Type submenu positioning. | [`editor.md`](../design-docs/editor.md) |
 | [v0.4.0](2026-07-20-v0.4.0.md) | 2026-07-20 | Styled Copy, update-safe publishing, editor workflow reliability, and lifecycle hardening. | [`2026-07-20-styled-copy.md`](../product-specs/2026-07-20-styled-copy.md), [`2026-05-06-publish.md`](../product-specs/2026-05-06-publish.md), [`file-lifecycle.md`](../design-docs/file-lifecycle.md) |
 | [v0.2.6](2026-05-23-v0.2.6.md) | 2026-05-23 | Reliability hardening, portable distribution groundwork, and release prep. | [`file-lifecycle.md`](../design-docs/file-lifecycle.md) |

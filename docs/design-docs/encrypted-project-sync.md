@@ -12,7 +12,7 @@ into a different project type.
 
 The touch toolbar's Sync button replaces the explicit Save button; desktop
 editors expose the same action beside Upload/Share. Manual sync saves dirty tabs
-and flushes draft/plugin writes before starting the current project's WebDAV
+and flushes pending drafts before starting the current project's WebDAV
 sync. An unfinished IME composition or failed save stops the action. Unconfigured
 or disabled projects open Sync settings without uploading. Offline edits stay
 saved locally and can be retried; conflicts open Sync settings for resolution.

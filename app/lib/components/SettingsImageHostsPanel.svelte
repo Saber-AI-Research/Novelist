@@ -3,6 +3,7 @@
   import { commands, type HostConfig, type ImageHostSettings_Serialize, type ProviderConfig } from '$lib/ipc/commands';
   import { dispatchUpload, toProviderConfig } from '$lib/services/image-host';
   import { t } from '$lib/i18n';
+  import { describeCredentialError } from '$lib/utils/secure-storage-error';
   import SettingsSwitch from './SettingsSwitch.svelte';
 
   type ProviderId = ProviderConfig['provider'];
@@ -13,6 +14,8 @@
   let settings: ImageHostSettings_Serialize = $state({ hosts: [], active_host_id: undefined, auto_on_paste: false });
   let loading = $state(true);
   let saveError = $state<string | null>(null);
+  /** Saving replaces the whole list, so nothing is editable until it was read. */
+  let loadError = $state<string | null>(null);
   let testStatus = $state<Record<string, { kind: 'idle' | 'pending' | 'ok' | 'err'; message?: string }>>({});
 
   // Form state for the "Add host" / edit dialog.
@@ -34,12 +37,13 @@
   async function reload() {
     const r = await commands.getImageHostSettings();
     if (r.status === 'ok') settings = r.data;
+    else loadError = describeCredentialError(r.error);
   }
 
   async function persist() {
     saveError = null;
     const r = await commands.setImageHostSettings(settings);
-    if (r.status !== 'ok') saveError = r.error;
+    if (r.status !== 'ok') saveError = describeCredentialError(r.error);
   }
 
   function newHost(provider: ProviderId): HostConfig {
@@ -165,6 +169,8 @@
 
   {#if loading}
     <div class="text-sm" style="color: var(--novelist-text-secondary);">…</div>
+  {:else if loadError}
+    <div class="text-sm" role="alert" style="color: var(--novelist-error);">{t('settings.imageHosts.failedToLoad', { error: loadError })}</div>
   {:else}
     <div class="flex items-center justify-between mb-4">
       <label class="text-sm" for="auto-on-paste">{t('settings.imageHosts.autoOnPaste')}</label>

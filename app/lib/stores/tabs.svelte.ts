@@ -12,6 +12,7 @@ import {
 } from '$lib/utils/placeholder';
 import { extractFirstH1 } from '$lib/utils/h1';
 import { projectStore } from '$lib/stores/project.svelte';
+import { platform } from '$lib/stores/platform.svelte';
 import { t } from '$lib/i18n';
 import { pathBasename, pathDirname, pathStartsWithChild, pathsEqual } from '$lib/utils/path';
 import { sanitizeFilenameStem } from '$lib/utils/filename';
@@ -726,7 +727,7 @@ class TabsStore {
     }
 
     const tab = this.createTab(filePath, content, options, () => (
-      isScratchFile(filePath) ? nextScratchDisplayName() : pathBasename(filePath) || filePath
+      isScratchFile(filePath) ? nextScratchDisplayName(t('editor.untitled')) : pathBasename(filePath) || filePath
     ));
     pane.tabs.push(tab);
     pane.activeTabId = tab.id;
@@ -954,6 +955,12 @@ class TabsStore {
   private async saveScratchBeforeClose(id: string): Promise<boolean> {
     const before = this.findTab(id);
     if (!before) return false;
+    // Mobile has no save panel (the app cannot write where it would point) and
+    // does not create scratch files; keep the text open rather than lose it.
+    if (platform.isMobile) {
+      reportSaveFailure(before.fileName, t('dialog.saveFailedGeneric'));
+      return false;
+    }
     const savePath = await saveDialog({
       defaultPath: before.fileName,
       filters: [{ name: 'Text files', extensions: ['md', 'markdown', 'txt', 'json', 'jsonl', 'csv'] }],
@@ -1353,9 +1360,26 @@ class TabsStore {
     return this.findAllByPath(filePath).some(tab => tab.externalConflict === true);
   }
 
-  isTabImeComposing(id: string): boolean {
+  // Chapter textareas have a native pre-edit buffer just like CodeMirror.
+  // Keep it out of store content until commit, but guard reloads and sync.
+  private chapterInputs = new Map<string, HTMLTextAreaElement>();
+
+  beginChapterComposition(id: string, input: HTMLTextAreaElement) {
+    this.chapterInputs.set(id, input);
+    return () => {
+      if (this.chapterInputs.get(id) !== input) return;
+      this.chapterInputs.delete(id);
+      window.dispatchEvent(new CustomEvent('novelist-composition-end'));
+    };
+  }
+
+  composingInput(id: string): HTMLElement | undefined {
     const view = editorViews.get(id);
-    return view ? isImeComposing(view) : false;
+    return view && isImeComposing(view) ? view.contentDOM : this.chapterInputs.get(id);
+  }
+
+  isTabImeComposing(id: string): boolean {
+    return !!this.composingInput(id);
   }
 
   // Search ALL panes

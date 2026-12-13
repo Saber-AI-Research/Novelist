@@ -3,7 +3,7 @@
 Last updated: 2026-12-07
 
 Novelist is a local desktop app, so the main security concerns are file
-safety, plugin isolation, update integrity, sync boundaries, and command
+safety, update integrity, sync boundaries, and command
 surface discipline.
 
 ## Current Posture
@@ -11,7 +11,7 @@ surface discipline.
 - Filesystem access goes through Rust Tauri commands, not direct frontend
   filesystem APIs.
 - IPC bindings are typed and generated through tauri-specta.
-- Plugins run in a QuickJS sandbox with explicit permission tiers.
+- The app handles known file formats in built-in editors. It does not scan user folders for executable extensions.
 - Export is delegated to an external Pandoc binary.
 - Pandoc export accepts only fixed format arguments plus an exact backend-created,
   owner-only HTML stylesheet path; arbitrary filters, engines, response files,
@@ -79,10 +79,8 @@ surface discipline.
 - Do not add HTTP API calls or AI model integrations to the desktop kernel.
   The stdio MCP server (and a future local IPC endpoint that is off by
   default and owner-only) is not a network client and hosts no model.
-- Never expose sync, account, publishing, image hosting, plugin install,
+- Never expose sync, account, publishing, image hosting,
   settings writes or the updater through the MCP server.
-- Do not grant plugins filesystem or network access without a product and
-  security review.
 - Validate paths at Rust command boundaries.
 - Preserve atomic writes for user content and project metadata.
 - Keep secrets out of project files, logs, and generated docs.
@@ -95,9 +93,9 @@ surface discipline.
 
 ## Review Checklist
 
-- Does the change introduce a new command, file operation, plugin permission,
+- Does the change introduce a new command, file operation,
   external process, updater behavior, or network path?
 - Is the command covered by Rust tests or E2E tests?
 - Does the frontend rely on generated bindings rather than hand-written IPC?
-- Can an untrusted plugin reach files, shell, network, or project settings?
+- Can untrusted document content reach files, shell, network, or project settings?
 - Are errors explicit and recoverable for the writer?

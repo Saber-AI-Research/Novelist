@@ -22,7 +22,6 @@ vi.mock('$lib/stores/settings.svelte', () => ({
         default_dir: null,
         last_used_dir: null,
       },
-      plugins: { enabled: {} },
       is_project_scoped: false,
     },
     load: vi.fn().mockResolvedValue(undefined),

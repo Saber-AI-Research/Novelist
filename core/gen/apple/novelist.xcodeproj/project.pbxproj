@@ -57,7 +57,6 @@
 		447692203C60BFDAA376B14B /* ai_bridge.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = ai_bridge.rs; sourceTree = "<group>"; };
 		462D723389D271A596F1BFED /* writing_stats.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = writing_stats.rs; sourceTree = "<group>"; };
 		4661B61AD628E604D0EE8A9A /* smms.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = smms.rs; sourceTree = "<group>"; };
-		4CF6D5EE4F93BE1E5A21DA18 /* sandbox.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = sandbox.rs; sourceTree = "<group>"; };
 		500E6686EEEA776A9A772C29 /* assets */ = {isa = PBXFileReference; lastKnownFileType = folder; path = assets; sourceTree = SOURCE_ROOT; };
 		5023CB95ED1BE57EFAF72D7A /* settings.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = settings.rs; sourceTree = "<group>"; };
 		52F363EE4568A6E4848E5A3E /* library.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = library.rs; sourceTree = "<group>"; };
@@ -70,7 +69,6 @@
 		6801CB8EA68E49383B7EFE46 /* image_host.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = image_host.rs; sourceTree = "<group>"; };
 		6A245720326A51FE942789D8 /* wordpress.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = wordpress.rs; sourceTree = "<group>"; };
 		6E6A5DB47F4E65B2F94B1B0F /* sync.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = sync.rs; sourceTree = "<group>"; };
-		6FDFA15056F50AC192F109F3 /* mod.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = mod.rs; sourceTree = "<group>"; };
 		7023231FB1B381C9A4F7B2D5 /* portable.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = portable.rs; sourceTree = "<group>"; };
 		70A6819A86A2F72D49662775 /* project.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = project.rs; sourceTree = "<group>"; };
 		7C5F6571D0324E0DF084A09B /* sidecar.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = sidecar.rs; sourceTree = "<group>"; };
@@ -82,7 +80,6 @@
 		8C0FF56E7997B29B9806BDEF /* file_routing.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = file_routing.rs; sourceTree = "<group>"; };
 		8CF2FBE485885C764997EDCC /* file_watcher.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = file_watcher.rs; sourceTree = "<group>"; };
 		8D4FBAD21C5B0BD5EC1B1E2D /* logcat.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = logcat.rs; sourceTree = "<group>"; };
-		8FD655BA48E5B5F3AC56E20E /* plugin.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = plugin.rs; sourceTree = "<group>"; };
 		9083892175E549EF91F99519 /* stats.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = stats.rs; sourceTree = "<group>"; };
 		92A7DCD0AD6131C16251369F /* cloud.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = cloud.rs; sourceTree = "<group>"; };
 		98269A41FE94AE57A31DB309 /* pandoc_html.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = pandoc_html.rs; sourceTree = "<group>"; };
@@ -102,11 +99,9 @@
 		B57E0534C7A2CC4E0EB05692 /* e2e.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = e2e.rs; sourceTree = "<group>"; };
 		BB5FB393F1DE23B347C68FC5 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		BC8DC83F6288F76322580524 /* sidecar.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = sidecar.rs; sourceTree = "<group>"; };
-		BCF5C374C5D96A82F3C6F19F /* permissions.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = permissions.rs; sourceTree = "<group>"; };
 		C19564FC63333EFBB4E16DA1 /* types.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = types.rs; sourceTree = "<group>"; };
 		C66A2BEEB26EC9B02AE4479B /* LaunchScreen.storyboard */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; path = LaunchScreen.storyboard; sourceTree = "<group>"; };
 		C79D19085B84A2959FC4D2C3 /* lib.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = lib.rs; sourceTree = "<group>"; };
-		CA0F7E1C7BBBFA2D8362E361 /* plugin.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = plugin.rs; sourceTree = "<group>"; };
 		CE9126C8CBE7F0180BE6CE6B /* styled_copy.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = styled_copy.rs; sourceTree = "<group>"; };
 		D70DF076E9AF937FD3829500 /* types.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = types.rs; sourceTree = "<group>"; };
 		D8122EEFCFB00E7D35AF6536 /* rename_migration.rs */ = {isa = PBXFileReference; lastKnownFileType = text; path = rename_migration.rs; sourceTree = "<group>"; };
@@ -164,7 +159,6 @@
 				59DA8E19EF0318CA5D652D42 /* menu.rs */,
 				863FD6EABDE6CFD1575DB5BA /* mod.rs */,
 				070CA41A52D88D6826DA83F7 /* naming.rs */,
-				8FD655BA48E5B5F3AC56E20E /* plugin.rs */,
 				2CF6ED0FA262ADD39A031348 /* portable.rs */,
 				70A6819A86A2F72D49662775 /* project.rs */,
 				D87D9BEB50B1F55CDD00342C /* publish.rs */,
@@ -230,23 +224,12 @@
 			path = novelist_iOS;
 			sourceTree = "<group>";
 		};
-		5B097AD78695A9A4BDFFF085 /* plugin_host */ = {
-			isa = PBXGroup;
-			children = (
-				6FDFA15056F50AC192F109F3 /* mod.rs */,
-				BCF5C374C5D96A82F3C6F19F /* permissions.rs */,
-				4CF6D5EE4F93BE1E5A21DA18 /* sandbox.rs */,
-			);
-			path = plugin_host;
-			sourceTree = "<group>";
-		};
 		765778167A46909E21B4F8A4 /* models */ = {
 			isa = PBXGroup;
 			children = (
 				B4BE73E855D54C4BD526B45E /* file_state.rs */,
 				99F71C0E82A9DD50407317E8 /* image_host.rs */,
 				091EC3569DF890F1DF17B298 /* mod.rs */,
-				CA0F7E1C7BBBFA2D8362E361 /* plugin.rs */,
 				8369CA3AE52E72864DF4C976 /* project.rs */,
 				F5C62C4CD5BAB0F2EABCF776 /* publish.rs */,
 				217B543866FCAF178335394C /* settings.rs */,
@@ -359,7 +342,6 @@
 				58E62C3A39877290C7D05D85 /* webdav.rs */,
 				462D723389D271A596F1BFED /* writing_stats.rs */,
 				AFE06CD4C08B8A87091C42B0 /* image_host */,
-				5B097AD78695A9A4BDFFF085 /* plugin_host */,
 				BDC97DCF601FBFC984268ECE /* publish */,
 			);
 			path = services;
@@ -474,7 +456,6 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = novelist_iOS/novelist_iOS.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				DEVELOPMENT_TEAM = "UN5YR5JATX";
 				ENABLE_BITCODE = NO;
 				"EXCLUDED_ARCHS[sdk=iphoneos*]" = x86_64;
 				FRAMEWORK_SEARCH_PATHS = (
@@ -500,7 +481,7 @@
 					"$(TOOLCHAIN_DIR)/usr/lib/swift/$(PLATFORM_NAME)",
 					"$(TOOLCHAIN_DIR)/usr/lib/swift-5.0/$(PLATFORM_NAME)",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.chivier.novelist.ipaddev;
+				PRODUCT_BUNDLE_IDENTIFIER = com.novelist.app;
 				PRODUCT_NAME = "Novelist";
 				SDKROOT = iphoneos;
 				SUPPORTS_MACCATALYST = NO;
@@ -636,7 +617,6 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = novelist_iOS/novelist_iOS.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				DEVELOPMENT_TEAM = "UN5YR5JATX";
 				ENABLE_BITCODE = NO;
 				"EXCLUDED_ARCHS[sdk=iphoneos*]" = x86_64;
 				FRAMEWORK_SEARCH_PATHS = (
@@ -662,7 +642,7 @@
 					"$(TOOLCHAIN_DIR)/usr/lib/swift/$(PLATFORM_NAME)",
 					"$(TOOLCHAIN_DIR)/usr/lib/swift-5.0/$(PLATFORM_NAME)",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.chivier.novelist.ipaddev;
+				PRODUCT_BUNDLE_IDENTIFIER = com.novelist.app;
 				PRODUCT_NAME = "Novelist";
 				SDKROOT = iphoneos;
 				SUPPORTS_MACCATALYST = NO;

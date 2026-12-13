@@ -104,7 +104,7 @@ jobs:
       - name: Run E2E tests (browser mode, WebKit and Chromium)
         run: pnpm test:e2e:all-browsers
 
-      - name: Production build (plugins + Vite)
+      - name: Production build (Vite)
         run: pnpm build
 
       - name: Bundle size benchmark

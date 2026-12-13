@@ -51,4 +51,16 @@
   button:hover,
   button.active { background: var(--novelist-bg-secondary); }
   span { color: var(--novelist-text-secondary); }
+  @media (pointer: coarse) {
+    .menu {
+      max-height: 40vh;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+    }
+    button {
+      align-items: center;
+      min-height: var(--novelist-touch-target);
+      font-size: 14px;
+    }
+  }
 </style>

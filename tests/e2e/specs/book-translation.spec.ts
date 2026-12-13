@@ -13,7 +13,6 @@ const TRANSLATION_PROJECT_CONFIG: ProjectConfig = {
   },
   outline: { order: ['翻译内容/0001.novtrans', '翻译内容/0002.novtrans'] },
   writing: { daily_goal: 0, auto_save_minutes: 1 },
-  plugins: { enabled: { 'book-translation': false } },
 };
 
 const FIRST_CHAPTER = JSON.stringify({
@@ -198,7 +197,7 @@ test.describe('Book translation projects', () => {
     }
   });
 
-  test('enables the plugin and opens the first chapter of a translation project', async ({ app, mockState }) => {
+  test('opens the first chapter of a translation project', async ({ app, mockState }) => {
     const files = [
       { name: '翻译内容', path: `${TRANSLATION_PROJECT_DIR}/翻译内容`, is_dir: true, size: 0 },
       { name: '0001.novtrans', path: FIRST_CHAPTER_PATH, is_dir: false, size: FIRST_CHAPTER.length },
@@ -214,13 +213,6 @@ test.describe('Book translation projects', () => {
       if (typeof openProject !== 'function') throw new Error('openProject unavailable');
       return openProject(path);
     }, TRANSLATION_PROJECT_DIR);
-    await expect.poll(async () => (await mockState.getInvokeCalls())
-      .filter((call) => call.command === 'set_plugin_enabled'))
-      .toContainEqual({
-        command: 'set_plugin_enabled',
-        args: { pluginId: 'book-translation', enabled: true },
-      });
-
     await app.evaluate((path) => {
       const api = Reflect.get(window, '__test_api__');
       if (!api || typeof api !== 'object') throw new Error('Test API unavailable');
@@ -228,6 +220,16 @@ test.describe('Book translation projects', () => {
       if (typeof openFile !== 'function') throw new Error('openFile unavailable');
       return openFile(path);
     }, FIRST_CHAPTER_PATH);
-    await expect(app.getByTestId('tab-0001.novtrans')).toBeVisible();
+    await expect(app.getByTestId('book-translation-workspace')).toBeVisible();
+    await expect(app.getByTestId('book-translation-source-segment-0001')).toHaveText('Hello');
+    await expect(app.getByTestId('book-translation-source-segment-0002')).toHaveText('世界');
+    await expect(app.locator('iframe')).toHaveCount(0);
+    expect((await mockState.getInvokeCalls()).filter(call => ['list_plugins', 'set_plugin_enabled'].includes(call.command))).toEqual([]);
+    await app.getByTestId('book-translation-translation-segment-0001').fill('你好');
+    await app.keyboard.press('Meta+s');
+    await expect.poll(async () => JSON.parse((await mockState.getFileContent(FIRST_CHAPTER_PATH))!).segments[0].translation)
+      .toBe('你好');
+    await app.getByTestId('book-translation-google-segment-0001').click();
+    await expect(app.getByTestId('book-translation-editor')).toContainText('Google Cloud Translation');
   });
 });

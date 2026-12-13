@@ -3,10 +3,11 @@
 //! Each platform's public `publish(config, input)` async fn talks to
 //! the platform's REST API directly using `reqwest`. They share
 //! `types.rs` (request/response/error shapes) and `pandoc_html.rs`
-//! (Markdown → HTML conversion).
+//! (Markdown → HTML conversion; `builtin_html.rs` where Pandoc cannot run).
 
 pub mod types;
 
+pub mod builtin_html;
 pub mod pandoc_html;
 pub mod styled_copy_pandoc;
 

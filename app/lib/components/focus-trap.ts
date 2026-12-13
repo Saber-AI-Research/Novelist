@@ -42,15 +42,26 @@ export function focusTrap(node: HTMLElement): { destroy(): void } {
     }
   }
 
+  // Arrow keys move the document's selection, not the focused element's. A
+  // caret left in the editor behind the dialog would pull focus back there,
+  // so an external keyboard could edit text the dialog covers.
+  function releaseOutsideCaret() {
+    const selection = document.getSelection();
+    if (selection?.anchorNode && !node.contains(selection.anchorNode)) selection.removeAllRanges();
+  }
+
   node.addEventListener('keydown', onKeydown);
+  node.addEventListener('focusin', releaseOutsideCaret);
   queueMicrotask(() => {
-    if (!node.isConnected || node.contains(document.activeElement)) return;
-    (focusableIn(node)[0] ?? node).focus();
+    if (!node.isConnected) return;
+    if (node.contains(document.activeElement)) releaseOutsideCaret();
+    else (focusableIn(node)[0] ?? node).focus();
   });
 
   return {
     destroy() {
       node.removeEventListener('keydown', onKeydown);
+      node.removeEventListener('focusin', releaseOutsideCaret);
       // Restore focus only if it would otherwise be lost with the dialog;
       // never pull it away from something the close action focused.
       const active = document.activeElement;

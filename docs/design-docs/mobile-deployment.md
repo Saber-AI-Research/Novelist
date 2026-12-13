@@ -14,7 +14,7 @@ the signed release starts on Android hardware and imports an exported CJK
 project. Native account/sync/share/background-save behavior was exercised on
 the device with real Rust IPC and a real WebDAV server. iOS device and
 simulator Rust checks, the simulator app build and the iPhone + iPad simulator
-smoke (real IPC: create project, CJK edit and save, literary plugin iframe,
+smoke (real IPC: create project, CJK edit and save, built-in literary editor,
 Keychain account across relaunch, WebDAV sync) pass in Mobile CI. No
 TestFlight upload or Beta App Review approval is claimed.
 
@@ -28,7 +28,6 @@ TestFlight upload or Beta App Review approval is claimed.
 | Devices | iPhone and iPad (`TARGETED_DEVICE_FAMILY = 1,2`), arm64 + Metal | Phones and tablets with `arm64-v8a` or `x86_64`; 32-bit-only (`armeabi-v7a`) devices cannot install |
 | Orientation | iPhone: portrait + both landscapes; iPad: all four | Follows the device; the activity is resizable (split screen, freeform windows) |
 | Editing | Full editor on phone and tablet | Full editor on phone and tablet |
-| Plugins | Bundled plugins only | Bundled plugins + marketplace |
 | Updates | TestFlight app; each build expires after 90 days | Install the newer APK over the old one |
 
 The desktop app keeps `com.novelist.desktop`, its updater and `latest.json`.
@@ -58,7 +57,7 @@ All entry points are `scripts/mobile.mjs` (run `node scripts/mobile.mjs --help`)
 
 | Command | Purpose | Secrets |
 |---|---|---|
-| `pnpm mobile:<android\|ios>:doctor` | Validate SDK/NDK/JDK/libclang or Xcode/SDKs/simulator runtime and Rust targets; list which release inputs are set (names only) | none |
+| `pnpm mobile:<android\|ios>:doctor` | Validate SDK/NDK/JDK or Xcode/SDKs/simulator runtime and Rust targets; list which release inputs are set (names only) | none |
 | `pnpm mobile:<android\|ios>:init` | `rustup target add` for the platform, verify the committed native project (`ios init --regenerate-xcodeproj` reruns xcodegen on `core/gen/apple/project.yml`) | none |
 | `pnpm mobile:<android\|ios>:dev [-- <device/flags>]` | `tauri <platform> dev` with the validated environment | none |
 | `pnpm mobile:<android\|ios>:check` | `cargo clippy --locked --lib -D warnings`, one cargo run per target (Tauri plugin build scripts share an output directory, so concurrent targets collide): `aarch64-linux-android` then `x86_64-linux-android`, or `aarch64-apple-ios` then `aarch64-apple-ios-sim`; default features only, never `--all-features` (that would also compile the `e2e-testing` Playwright bridge and the dev-only codegen) | none |
@@ -73,10 +72,7 @@ All entry points are `scripts/mobile.mjs` (run `node scripts/mobile.mjs --help`)
 Requirements:
 
 - **Android:** `ANDROID_HOME` (SDK with `platforms;android-36`, build-tools
-  35.0.0/36.0.0, NDK), `JAVA_HOME` with JDK 17+, libclang for rquickjs's
-  bindgen (Xcode Command Line Tools on macOS, `libclang-dev` on Linux, or
-  `LIBCLANG_PATH`). The script derives the NDK compiler and
-  `BINDGEN_EXTRA_CLANG_ARGS_<target>=--sysroot=<ndk sysroot>` variables.
+  35.0.0/36.0.0, NDK), `JAVA_HOME` with JDK 17+. The script derives the compiler from the NDK.
 - **NDK pin:** tauri-cli 2.10.1 ignores `NDK_HOME` and builds with the
   lexicographically newest directory in `$ANDROID_HOME/ndk`. The scripts fail
   when `NDK_HOME` disagrees with that choice. CI installs NDK
@@ -95,25 +91,25 @@ Requirements:
   platform and a simulator runtime (`xcodebuild -downloadPlatform iOS`).
   App Store Connect only accepts uploads built with Xcode 26 or later
   (since 2026-04-28), so `publish` and `upload` refuse older Xcode.
-  rquickjs passes the Rust triple (`aarch64-apple-ios-sim`) to bindgen and
-  clang 17+ rejects it, so the scripts append the clang spelling
-  (`--target=arm64-apple-ios16.0-simulator`, `arm64-apple-ios16.0` for
-  devices) plus the SDK `--sysroot` through `BINDGEN_EXTRA_CLANG_ARGS_<target>`;
-  clang uses the last `--target`. Cargo runs inside the Xcode "Build Rust
-  Code" phase, and tauri-cli starts xcodebuild with a cleared environment, so
-  that phase calls `node scripts/mobile.mjs ios xcode-script …`: it derives
-  the target and sysroot from the platform and SDK root Xcode passes, then
-  runs `pnpm tauri ios xcode-script` with the arguments unchanged.
+  The Xcode build phase validates the platform and SDK before forwarding arguments to `pnpm tauri ios xcode-script`.
 - `tauri ios build` rewrites tracked files under `core/gen/apple` (bundle id,
   team, signing style, merged `Info.plist`). The scripts warn when that
   happens; never commit a team ID or signing identity from a local publish.
+  The committed project always carries `com.novelist.app` and no team
+  (`tests/unit/ios-project.test.mjs`). For a personal-team device build, set
+  your own team and bundle ID in Xcode and keep that change out of commits.
 - App icons: the iOS app icon set and the Android launcher/adaptive icons in
   `core/gen` are generated from `core/icons/mobile-source/` (full-bleed logo,
   transparent adaptive foreground, `#1e293b` background). Regenerate with
   `pnpm tauri icon core/icons/mobile-source/icon-manifest.json -o <tmp>` and
-  copy only `<tmp>/android/*` into `core/gen/android/app/src/main/res/` and
-  `<tmp>/ios/*.png` into the `AppIcon.appiconset`; the desktop icons in
-  `core/icons` keep their own padded artwork.
+  copy only `<tmp>/android/*` into `core/gen/android/app/src/main/res/`. Install
+  the iOS set with `node scripts/ios-icons.mjs <tmp>/ios`, not by copying:
+  `tauri icon` writes RGBA files and App Store Connect rejects an app icon with
+  an alpha channel (ITMS-90717), so the script flattens them to opaque RGB.
+  The desktop icons in `core/icons` keep their own padded artwork.
+- `core/Info.ios.plist` is merged into the generated `Info.plist` at build time;
+  `core/gen/apple/project.yml` repeats its keys for `xcodegen`. Change all three
+  together (the same test compares them).
 - Android `MainActivity` declares every user-triggerable `configChanges`
   (including `fontScale` and `density`): the Tauri WebView crashes
   (RenderThread SIGSEGV) if the activity is recreated. System Back calls
@@ -160,7 +156,7 @@ and `core/gen/apple/build/arm64-sim/`.
 
 ### Mobile CI (`.github/workflows/mobile-ci.yml`)
 
-Runs on pull requests that touch app, core, plugin, build or mobile-script
+Runs on pull requests that touch app, core, build or mobile-script
 files, and manually. No secrets.
 
 - **Android** (`ubuntu-24.04`): pin SDK/NDK, `android doctor`, clippy for both
@@ -378,9 +374,17 @@ and is not expired, and that the profile is an unexpired App Store profile for
 - **Builds expire 90 days** after upload. Upload a new build before testers'
   builds expire; the public link keeps working for new builds added to the
   group.
-- **Export compliance:** `Info.plist` sets `ITSAppUsesNonExemptEncryption =
-  false` (the app only uses HTTPS and OS-provided storage encryption). This is
-  the publisher's declaration; revisit it before adding other cryptography.
+- **Export compliance:** `Info.plist` does not set
+  `ITSAppUsesNonExemptEncryption`, so App Store Connect asks for each build
+  ("Missing Compliance") before testers can get it. Besides HTTPS and the
+  Keychain, the app encrypts data itself for the optional settings sync and
+  encrypted project sync: AES-256-GCM, with Argon2 for the sync password
+  (`core/src/services/account_config.rs`, `project_encryption.rs`). That is
+  standard cryptography outside the operating system's, which Apple's
+  questionnaire does not treat like HTTPS. The answer is the publisher's legal
+  declaration. Once it is decided, record it here and set the key in all three
+  plist sources (with `ITSEncryptionExportComplianceCode` if Apple issues one)
+  to stop the per-build question.
 - **Privacy manifest:** `PrivacyInfo.xcprivacy` declares the required-reason
   APIs (file timestamps `C617.1`, system boot time `35F9.1`, the app's own
   UserDefaults `CA92.1`), no tracking and no data collected by the
@@ -461,6 +465,12 @@ check a download with `apksigner verify --print-certs`.
   iOS that is `Documents/Projects`, visible in the Files app (On My
   iPhone/iPad → Novelist → Projects); settings, credentials and sync state stay
   in private app data. On Android everything is app-private.
+- **Opening files from other apps (iOS):** Markdown, plain text, EPUB and
+  project `.zip` files offer Novelist in the Files app and in share sheets. A
+  chapter that is already in the library opens in its project. Any other file is
+  copied in: text goes into the open project, or waits until one is opened; an
+  archive becomes a project; an EPUB starts the book import. The original file
+  is never changed.
 - **Uninstalling deletes local projects.** iOS deletes the app container;
   Android deletes app data and, with `allowBackup=false`, keeps no cloud
   backup. Before uninstalling, switching between debug and release builds, or
@@ -476,6 +486,11 @@ check a download with `apksigner verify --print-certs`.
   server-side (Files → Versions, Deleted files).
 - **Moving to a new device:** install Novelist, connect the cloud account, then
   Library → Download from Cloud; or import a `.zip` export.
+- **Image-host and publishing credentials** are in the same keychain/keystore
+  as the sync password, one entry each; `settings.json` keeps only the
+  non-secret fields, because iOS includes that file in device backups. Versions
+  that stored them in the file are migrated at the next start. The entries are
+  `ThisDeviceOnly`: after restoring a backup to another device, enter them again.
 - **Credentials:** the app password is stored only on the device. Disconnecting
   the cloud account deletes it there and turns sync off; it deletes no local or
   remote files. A lost device is cut off by revoking its app password on the

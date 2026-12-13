@@ -2,6 +2,7 @@
   import { uiStore, type ProseFocusMode, type PageSurfaceMode, type ParagraphStyleMode, type ProseTextAlign } from '$lib/stores/ui.svelte';
   import { bookMetaStore } from '$lib/stores/book-meta.svelte';
   import { builtinThemes, loadCustomThemes } from '$lib/themes';
+  import { commandRegistry } from '$lib/stores/commands.svelte';
   import { t } from '$lib/i18n';
 
   type InspectorSection = 'writing-surface' | 'theme' | null;
@@ -16,6 +17,12 @@
   }
 
   let openSection = $state<InspectorSection>(loadInitialSection());
+
+  /** On touch the sidebar is a drawer over the panel it just opened. */
+  function openStats() {
+    commandRegistry.execute('toggle-stats');
+    uiStore.closeSidebarDrawer();
+  }
 
   function toggleSection(section: Exclude<InspectorSection, null>) {
     openSection = openSection === section ? null : section;
@@ -416,7 +423,7 @@
         title={t('command.toggleStats')}
         aria-label={t('command.toggleStats')}
         aria-pressed={uiStore.statsVisible}
-        onclick={() => uiStore.toggleStats()}
+        onclick={openStats}
       >
         <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
           <path d="M3.5 12V8.5M8 12V4.5M12.5 12V6.5" />
@@ -686,12 +693,54 @@
   @media (pointer: coarse) {
     .drawer-header,
     .theme-swatch-pill,
-    .daily-icon-btn {
-      min-height: 40px;
+    .surface-row {
+      min-height: var(--novelist-touch-target);
     }
-    .surface-seg-btn {
-      width: 34px;
-      height: 34px;
+    .drawer-header,
+    .surface-label-wrap,
+    .theme-swatch-pill,
+    .daily-footer {
+      font-size: 14px;
+    }
+    .surface-caption,
+    .surface-group-label {
+      font-size: 13px;
+    }
+    /* Rows with more segments than a narrow sidebar holds wrap below their label. */
+    .surface-row {
+      flex-wrap: wrap;
+    }
+    .surface-seg-group {
+      gap: 0;
+      margin-left: auto;
+    }
+    .surface-seg-btn,
+    .daily-icon-btn {
+      width: var(--novelist-touch-target);
+      height: var(--novelist-touch-target);
+    }
+    .surface-seg-btn svg,
+    .daily-icon-btn svg {
+      width: 18px;
+      height: 18px;
+    }
+    .daily-footer {
+      padding-block: 0;
+      padding-right: 4px;
+    }
+    /* The whole row height drags; the visible track stays thin. */
+    .surface-slider {
+      height: var(--novelist-touch-target);
+      max-width: 180px;
+      border-radius: 0;
+      background-position: center;
+      background-repeat: no-repeat;
+      background-size: 100% 4px;
+      touch-action: pan-y;
+    }
+    .surface-slider::-webkit-slider-thumb {
+      width: 24px;
+      height: 24px;
     }
   }
 </style>

@@ -19,8 +19,8 @@ self-hosted, WordPress.com, and Medium) are a separate feature with
 
 - Image preprocessing: no compression, resizing, or format conversion.
   Files upload byte-identical.
-- Image-host plugins: providers are built-in only. The plugin contract
-  for third-party hosts is not in scope.
+- Loading third-party provider code. The built-in HTTP adapter supports
+  custom endpoints.
 - Concurrent batch uploads: sequential, one image at a time.
 - Re-upload migration tools: there is no "move all images to a different
   host" feature.
@@ -67,9 +67,10 @@ Per-project settings overlay:
     // hosts[] and credentials are ignored at the project tier
 ```
 
-Credentials are stored plaintext in the global settings JSON. This
-choice is deliberate; the operating system's disk encryption is the
-trust boundary. To prevent accidental git commits, no credential field
+On desktop, credentials are stored plaintext in the global settings JSON.
+This choice is deliberate; the operating system's disk encryption is the
+trust boundary. On iOS and Android that file is included in device backups, so
+credentials are stored in the system keychain/keystore instead. To prevent accidental git commits, no credential field
 is ever written to per-project settings files.
 
 ## User Behaviors

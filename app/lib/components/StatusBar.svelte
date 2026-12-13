@@ -1,6 +1,7 @@
 <script lang="ts">
   import { projectStore } from '$lib/stores/project.svelte';
   import { tabsStore } from '$lib/stores/tabs.svelte';
+  import { isStructuredFile } from '$lib/utils/file-types';
   import { t } from '$lib/i18n';
   import { agentBridgeStore } from '$lib/stores/agent-bridge.svelte';
 
@@ -12,9 +13,7 @@
 
   let { wordCount = 0, cursorLine = 1, cursorCol = 1 }: Props = $props();
 
-  let dailyGoal = $derived(projectStore.config?.writing?.daily_goal ?? 2000);
-  let goalPercent = $derived(dailyGoal > 0 ? Math.min(100, Math.round((wordCount / dailyGoal) * 100)) : 0);
-
+  let hasText = $derived(!!tabsStore.activeTab && !isStructuredFile(tabsStore.activeTab.filePath));
   let activeFileName = $derived(tabsStore.activeTab?.fileName ?? '');
 
   let fileSize = $derived.by(() => {
@@ -33,10 +32,8 @@
   data-testid="status-bar"
   style="background: var(--novelist-editor-chrome-bg, var(--novelist-desk-bg, var(--novelist-bg))); color: var(--novelist-text-tertiary); font-size: 0.65rem; letter-spacing: 0.01em;"
 >
-  <span data-testid="status-word-count">{t('status.words', { count: wordCount })}</span>
-  {#if goalPercent > 0}
-    <span class="opacity-50">·</span>
-    <span>{t('status.goalProgress', { percent: goalPercent, goal: dailyGoal })}</span>
+  {#if hasText}
+    <span data-testid="status-word-count">{t('status.words', { count: wordCount })}</span>
   {/if}
 
   <span class="ml-auto flex items-center gap-2">
@@ -48,7 +45,7 @@
         title={t('status.agentDisconnect')}
         onclick={() => agentBridgeStore.disconnect()}
       >{t('status.agentConnected', { names: agentBridgeStore.status.clients.join(', ') })}</button>
-      <span class="opacity-50">·</span>
+      {#if activeFileName}<span class="opacity-50">·</span>{/if}
     {/if}
     {#if activeFileName}
       <span data-testid="status-file-name">{activeFileName}</span>
@@ -56,9 +53,11 @@
         <span class="opacity-50">·</span>
         <span>{fileSize}</span>
       {/if}
-      <span class="status-cursor-sep opacity-50">·</span>
     {/if}
-    <span class="status-cursor" data-testid="status-cursor-pos">{t('status.lineCol', { line: cursorLine, col: cursorCol })}</span>
+    {#if hasText}
+      <span class="status-cursor-sep opacity-50">·</span>
+      <span class="status-cursor" data-testid="status-cursor-pos">{t('status.lineCol', { line: cursorLine, col: cursorCol })}</span>
+    {/if}
   </span>
 </div>
 

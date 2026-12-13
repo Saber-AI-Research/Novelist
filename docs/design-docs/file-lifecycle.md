@@ -76,8 +76,8 @@ cannot dismiss another file's pending dialog.
 
 Each tab also retains `baseContent`: the last disk text accepted at open,
 explicit reload or successful save, distinct from its live draft. Text,
-kanban/canvas and plugin document saves share `tabsStore.saveTab`; structured
-and plugin saves keep their existing no-auto-rename behavior. Normal writes
+board and chapter saves share `tabsStore.saveTab`; structured
+saves keep their existing no-auto-rename behavior. Normal writes
 use `write_file_if_unchanged` with that baseline, so a change already on disk
 is protected even before notify/poll delivery. A mismatch retains the draft,
 marks every same-path tab conflicted and opens the existing version-choice
@@ -87,12 +87,11 @@ reopen a deferred dialog on every attempt.
 The native command resolves the canonical destination and holds the normal
 text-write lock, compares decoded disk text, stages an atomic replacement,
 then checks the original disk bytes again before registering suppression and
-renaming. A missing file is a conflict rather than implicit recreation. An
+renaming. A confirmed deletion during a dirty save recreates the document from the local draft. An
 equal version is accepted without rewriting. Explicit Keep Mine and Save As
 remain deliberate overwrite paths. Successful completion advances each
 owner's accepted baseline, preserves edits typed in flight, and does not
-replace a newer explicit reload. Plugin snapshot/token validation stays in
-place around the shared save.
+replace a newer explicit reload. Chapter editors share content across panes before the delayed disk write.
 
 This is optimistic checking, not a universal filesystem compare-and-swap:
 an uncooperative OS writer can still race the final check/rename gap. Pending
@@ -394,7 +393,7 @@ already exists in the destination is opened instead of downloaded twice.
 
 Both sync settings entries render the same `SyncConflicts` choices. Before a
 frontend choice calls the native resolver, `resolveProjectSyncConflict` saves
-dirty tabs and flushes draft/plugin writes using the manual-sync barrier.
+dirty tabs and flushes draft and structured writes using the manual-sync barrier.
 Unfinished IME or failed saves stop the choice. The frontend then reconciles
 the editor and re-syncs; retryable errors remain beside the choices.
 
@@ -425,7 +424,7 @@ Naming action changes the state to `detached`; ordinary files are never
 enrolled by inference.
 
 Automatic enrollment is limited to Markdown documents (`.md` and `.markdown`).
-Canvas, kanban, text, JSON, and plugin-created non-Markdown files remain
+Canvas, kanban, text, JSON, and other non-Markdown files remain
 unmanaged even when the current new-file template contains `{title}`. Creation
 captures the source template before creating the file, writes the managed-name
 sidecar after the final path exists, then reads the same sidecar back and
@@ -701,14 +700,11 @@ mode at startup (`core/src/services/portable.rs`).
 In portable mode:
 
 - `services::portable::novelist_home()` returns `<exe_dir>/data/` instead of
-  `~/.novelist/`. All user data (settings, plugins, recent projects, writing
+  `~/.novelist/`. All user data (settings, recent projects, writing
   stats, sync, snapshots, templates) flows through this helper.
 - The Tauri updater plugin is not registered (`core/src/lib.rs` `run()`), and
   the "Check for updates" command shows an info dialog instead of triggering
   a check.
-- The asset protocol scope is extended at runtime to allow loading plugins
-  from `<exe_dir>/data/plugins/**`, since the static `tauri.conf.json` scope
-  only covers `$HOME/.novelist/plugins/**`.
 - Startup panics with a clear error if `<exe_dir>/data/` cannot be created or
   written — we never silently fall back to `%APPDATA%`.
 
@@ -723,7 +719,7 @@ runs first in `setup` and fails with the offending directory instead of
 falling back to `$HOME`:
 
 - `novelist_home()` is the private app data directory (settings, credentials,
-  plugin data, snapshots, sync config and baselines, writing stats). It is
+  snapshots, sync config and baselines, writing stats). It is
   never visible in the Files app.
 - The project library is `Documents/Projects` on iOS (the only folder exposed
   through Files) and `<app data>/Projects` on Android.

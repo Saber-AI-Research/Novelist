@@ -19,8 +19,9 @@ pub struct ProjectConfig {
         rename = "new_file"
     )]
     pub new_file: NewFileConfig,
-    /// Per-plugin enable flags (deltas from the global default map).
-    #[serde(default, skip_serializing_if = "is_default_plugins")]
+    // Round-trip legacy settings for older clients sharing this folder.
+    #[serde(default, skip_serializing_if = "PluginsConfig::is_empty")]
+    #[specta(skip)]
     pub plugins: PluginsConfig,
     /// Snapshot retention overrides. `None` inherits the global policy
     /// wholesale; a present table overrides global field-by-field.
@@ -38,9 +39,6 @@ fn is_default_view(v: &ViewConfig) -> bool {
 }
 fn is_default_new_file(v: &NewFileConfig) -> bool {
     v == &NewFileConfig::default()
-}
-fn is_default_plugins(v: &PluginsConfig) -> bool {
-    v.enabled.is_empty()
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, Type)]

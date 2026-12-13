@@ -87,7 +87,7 @@ pnpm test:rust -- ai_bridge               # SSE 流与取消
 | 构建脚本 | `scripts/mobile.mjs`（`android doctor/check/build/publish/verify`）、`scripts/app-version.mjs` |
 | CI | `.github/workflows/mobile-ci.yml`（android job：Clippy 双 ABI、debug APK）、`mobile-release.yml`（签名 universal APK、签名校验） |
 | 原生工程 | `core/gen/android/`（`build.gradle.kts`、`app/`、`gradle.properties`、`tauri.settings.gradle`、`AndroidManifest.xml`） |
-| Tauri 配置 | `core/tauri.android.conf.json`（`com.novelist.app`、minSdk 26、`$APPDATA/plugins/**` asset scope、updater 关闭） |
+| Tauri 配置 | `core/tauri.android.conf.json`（`com.novelist.app`、minSdk 26、updater 关闭） |
 | Rust 平台层 | `core/src/services/{platform,portable,bundled_resources,file_watcher,cloud}.rs`、`core/src/commands/{sync,window,menu,publish,styled_copy}.rs` 中的 `cfg(mobile)`/`cfg(target_os = "android")` 分支、`core/src/lib.rs` 入口 |
 | 文档 | `docs/design-docs/mobile-deployment.md`、`2026-10-28-mobile-platform.md` M0/M2/M5 |
 
@@ -108,7 +108,7 @@ pnpm test:rust -- ai_bridge               # SSE 流与取消
 - [ ] A10 IME：Gboard + 搜狗（M0 未勾选）输入段落、`「」`/`【】`、中文标点、组字中点格式栏不破坏组字；键盘弹出时编辑区缩短、工具栏可见（inset 逻辑）。
 - [ ] A11 文件与分享：ZIP 导入（系统 picker `content://` 暂存）、导出到系统分享面板、取消分享不留垃圾文件。
 - [ ] A12 网络：WebDAV 同步在 rustls 下连自签名/HTTP 服务器的行为与错误提示；AI Talk SSE 在移动网络切换 Wi-Fi ↔ 蜂窝时取消/重连。
-- [ ] A13 插件：Android 允许 marketplace 安装（iOS 不允许）——安装、asset scope 加载、卸载、升级后插件仍可用；评注 iframe 真机加载。
+- [ ] A13 在 Android 打开已有的批注与翻译章节，输入中文、保存、关闭并重开，检查内容和光标位置。损坏的章节应保留原文件。
 - [ ] A14 包体与内存：确认 `mermaid`、`katex`、`@xyflow/svelte` 懒加载（M3 未勾选）；记录 APK 大小、冷启动时间、常驻内存，写入本文"实测表"。
 
 **执行方式**
@@ -143,7 +143,7 @@ adb install -r <new.apk>           # 在装有上一 beta 的真机上覆盖安�
 | 平台外壳 | `app/lib/stores/platform.svelte.ts`、`app/App.svelte`、`MobileToolbar.svelte`、`MobilePanelBar.svelte`、`FormatToolbar.svelte`、`Welcome.svelte`、`Sidebar.svelte`/`FileTreeNode.svelte`、`TabBar.svelte`、`ZenMode.svelte` |
 | 触控交互 | `app/lib/actions/long-press.ts`、`app/lib/editor/wysiwyg.ts` 移动分支、`composables/app-events.svelte.ts`、`app-lifecycle.svelte.ts`、`close-tab.svelte.ts` |
 | 对话框/面板 | `NewProjectDialog`、`Settings`、`CloudAccountPanel`、`ExportDialog`、`PublishDialog`、`EditorShareMenu`、`Outline`、`CommandPalette` |
-| 插件触控 | `canvas/*`、`kanban/KanbanImpl.svelte`、`MindmapOverlay.svelte`、`LiteraryImportDialog`、`TranslationImportDialog` |
+| 编辑工具触控 | `canvas/*`、`kanban/KanbanImpl.svelte`、`MindmapOverlay.svelte`、`LiteraryImportDialog`、`TranslationImportDialog` |
 | 服务 | `services/mobile-files.ts`、`services/share.ts`、`services/project-workspace-state.ts`、`services/autosave.ts` |
 | 测试 | `tests/e2e/specs/mobile/{mobile-shell,ai-talk-settings,canvas-note-picker}.spec.ts`（iphone / ipad / ipad-landscape / android-phone 四个 project） |
 
@@ -155,7 +155,7 @@ adb install -r <new.apk>           # 在装有上一 beta 的真机上覆盖安�
 - [ ] J4 用 AI Talk：手机全屏 sheet / 平板侧面板，附上选区提问 → 接受建议 → 关闭 sheet 回到编辑且光标位置不丢；发送中锁屏再回来。
 - [ ] J5 同步：登录 WebDAV（Keychain/Keystore 保存）→ 首次同步 → 桌面改一段 → 手机前台重扫后自动更新；冲突时对话框在小屏可操作。
 - [ ] J6 导入/导出/分享：从微信/文件 App 导入 `.md`/`.zip`；导出项目 zip 走系统分享；分享单章 HTML。
-- [ ] J7 插件：canvas 拖动/缩放/连线、kanban 拖卡、mindmap、文学评注触控操作栏、书籍翻译窄屏布局——每个能完成一个最小任务。
+- [ ] J7 编辑工具：canvas 拖动/缩放/连线、kanban 拖卡、mindmap、文学评注触控操作栏、书籍翻译窄屏布局——每个能完成一个最小任务。
 - [ ] J8 设置：找到并修改字体大小、主题、自动保存、AI 连接，手机上滚动与分组清晰；不展示桌面专属项（`isMobile` 过滤的命令/设置）。
 - [ ] J9 异常：断网写作、后台被杀、存储空间低、超大文件（>1 MB 单章）打开与滚动（tall-doc 模式在触控下的表现）。
 

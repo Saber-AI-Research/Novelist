@@ -2,12 +2,10 @@
 
 ## Two-tier overlay: global defaults + per-project
 
-Modelled on VSCode's `.vscode/settings.json` and Obsidian's `.obsidian/`:
-
 - **Global defaults**: `~/.novelist/settings.json` (`GlobalSettings` in
   `core/src/models/settings.rs`). Scratch/no-project mode reads this only.
 - **Per-project overlay**: `<project>/.novelist/project.toml`'s
-  `[view] / [new_file] / [plugins]` sections (added to `ProjectConfig`).
+  `[view] / [new_file] / [snapshot]` sections (added to `ProjectConfig`).
   Field-level override — project values win when present; unset fields
   fall through to global; unset globals fall through to baked-in defaults.
 
@@ -16,10 +14,9 @@ Modelled on VSCode's `.vscode/settings.json` and Obsidian's `.obsidian/`:
 - `get_effective_settings(dir_path?)` — returns the merged
   `EffectiveSettings` (all fields concrete, plus
   `is_project_scoped: bool`).
-- `get_global_settings()` — raw global-only, used by the frontend to
-  compute plugin deltas.
-- `write_global_settings(view?, new_file?, plugins?)` /
-  `write_project_settings(dir, view?, new_file?, plugins?)` — patch one
+- `get_global_settings()` — global preferences without the project overlay.
+- `write_global_settings(view?, new_file?, snapshot?)` /
+  `write_project_settings(dir, view?, new_file?, snapshot?)` — patch one
   section at a time; others unchanged.
 
 All global mutations (section patches, Publish channels, image hosts and Pandoc
@@ -29,6 +26,16 @@ from defaults; malformed existing data is not overwritten. Project writes use
 `acquire_project_settings_guard`, also held by literary replacement and snapshot
 capture/restore. Started filesystem workers retain their guards if the caller
 is cancelled. Read-only helpers remain lock-free to avoid reentrant locking.
+
+Image-host and Publish credentials live in the file on desktop (owner-only mode).
+On mobile the file is part of the device backup, so
+`core/src/services/settings_credentials.rs` moves each credential to its own
+keychain/keystore entry and leaves the field blank. `read_global_settings()`
+returns the file as it is; code that uses a credential calls
+`read_global_settings_with_credentials()`, which fails when the vault does,
+so a locked vault never looks like a cleared credential. Setters for those two
+sections go through `replace_credential_section()`. A new provider must be added
+to the exhaustive match in `credentials()`.
 
 Frontend snapshot-setting responses use the same generation/scope checks as
 other sections; a late project A response cannot overwrite project B's state.
@@ -41,12 +48,14 @@ open/close; routes writes to the current scope. `newFileSettings` and
 `projectStore.showHiddenFiles` is a getter that feeds
 `listDirectory(path, show_hidden)`.
 
-### Plugin deltas
+### Previous releases
 
-Project's `[plugins].enabled` stores only entries that differ from the
-global default. `settingsStore.writePluginEnabled` handles the delta math
-automatically (delete-override-equals-global,
-insert-override-otherwise).
+Older project and global settings may contain a `plugins.enabled` table.
+Rust preserves nonempty legacy flags when writing a settings patch. They
+have no effective settings, commands or UI. The account sync client leaves
+old enablement keys outside its comparison and restore scope. A device
+upgrading to this release therefore leaves older devices' cloud values
+untouched. Local extension directories are neither scanned nor removed.
 
 ### Seamless migration
 

@@ -854,7 +854,7 @@
       cancelEditMessage();
       return;
     }
-    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey || (!e.shiftKey && !e.altKey && !platform.isMobile))) {
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey || (!e.shiftKey && !e.altKey && platform.isHardwareEnter(e)))) {
       e.preventDefault();
       submitEditMessage();
     }

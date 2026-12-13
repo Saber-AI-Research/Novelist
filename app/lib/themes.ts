@@ -222,7 +222,7 @@ function accentForeground(color: string): string {
 /**
  * Apply theme CSS variables to :root.
  */
-export function applyTheme(theme: Theme) {
+export function applyTheme(theme: Theme, followsSystem = false) {
   const root = document.documentElement;
   for (const [key, value] of Object.entries(theme.vars)) {
     root.style.setProperty(key, value);
@@ -271,17 +271,18 @@ export function applyTheme(theme: Theme) {
   // Set color-scheme for scrollbar theming
   root.style.setProperty('color-scheme', theme.dark ? 'dark' : 'light');
 
-  // Sync the NSWindow's appearance on macOS so the system-drawn title-bar
-  // chrome (top-edge highlight, traffic-light styling) matches the content.
-  // Without this, a dark theme leaves a bright 1px line at the very top of
-  // the window because macOS is still drawing light-mode chrome. Best-effort
+  // Sync the native window's appearance so system-drawn chrome matches the
+  // content: the macOS title bar (a dark theme otherwise leaves a bright 1px
+  // line at the very top) and the iPad/iPhone status bar, keyboard and sheets.
+  // The "system" theme must not force one: the webview would report the forced
+  // appearance as the system's and never switch again. Best-effort
   // via raw invoke — the typed wrapper only appears in commands.ts after the
   // next tauri-specta codegen run, and calling directly keeps this file free
   // of a circular import through the IPC layer.
-  void invokeSetWindowAppearance(theme.dark);
+  void invokeSetWindowAppearance(followsSystem ? null : theme.dark);
 }
 
-async function invokeSetWindowAppearance(dark: boolean): Promise<void> {
+async function invokeSetWindowAppearance(dark: boolean | null): Promise<void> {
   try {
     const { invoke } = await import('@tauri-apps/api/core');
     await invoke('set_window_appearance', { dark });

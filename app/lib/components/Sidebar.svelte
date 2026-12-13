@@ -13,7 +13,7 @@
   import { fileMetaStore } from '$lib/stores/file-meta.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { bookMetaStore } from '$lib/stores/book-meta.svelte';
-  import { extensionStore } from '$lib/stores/extensions.svelte';
+  import { isOpenablePath as isTextFile } from '$lib/utils/file-types';
   import { formatShortcut, shortcutsStore } from '$lib/stores/shortcuts.svelte';
   import { t } from '$lib/i18n';
   import FileTreeNode from '$lib/components/FileTreeNode.svelte';
@@ -200,13 +200,6 @@
   function startNewProject() {
     switcherOpen = false;
     commandRegistry.execute('new-project');
-  }
-
-  const textExtensions = ['.md', '.markdown', '.txt', '.canvas', '.kanban', '.json', '.jsonl', '.csv', '.novtrans'];
-
-  function isTextFile(name: string): boolean {
-    return textExtensions.some(ext => name.toLowerCase().endsWith(ext))
-      || extensionStore.getFileHandler(name) !== null;
   }
 
   function isCanvasFile(name: string): boolean {
@@ -480,20 +473,10 @@
     if (newNode && enrollment !== 'failed') startRename(newNode);
   }
 
-  /**
-   * File-handler plugins registered via extension manifest (e.g. canvas, kanban).
-   * Each entry yields a "New {label}" item in the sidebar right-click menus,
-   * creating an empty file with the plugin's primary registered extension.
-   */
-  const pluginFileCreators = $derived.by(() => {
-    return extensionStore.fileHandlers
-      .filter(h => h.creatable !== false && h.fileExtensions && h.fileExtensions.length > 0)
-      .map(h => ({
-        pluginId: h.pluginId,
-        label: h.label,
-        ext: h.fileExtensions![0],
-      }));
-  });
+  const boardTypes = [
+    { id: 'canvas', labelKey: 'sidebar.canvas', ext: '.canvas' },
+    { id: 'kanban', labelKey: 'sidebar.kanban', ext: '.kanban' },
+  ] as const;
 
   async function expandAllAt(targetDir: string) {
     closeContextMenu();
@@ -1104,13 +1087,13 @@
         data-testid="sidebar-view-new-file"
         onclick={() => createFileAt(projectStore.dirPath!)}
       >{t('sidebar.menu.newFile')}</button>
-      {#each pluginFileCreators as creator (creator.pluginId)}
+      {#each boardTypes as creator (creator.id)}
         <button
           role="menuitem"
           class="context-menu-item"
-          data-testid="sidebar-view-new-{creator.pluginId}"
+          data-testid="sidebar-view-new-{creator.id}"
           onclick={() => createFileAt(projectStore.dirPath!, creator.ext)}
-        >{t('sidebar.menu.newFileOfType', { type: creator.label })}</button>
+        >{t('sidebar.menu.newFileOfType', { type: t(creator.labelKey) })}</button>
       {/each}
       <button
         role="menuitem"
@@ -1161,13 +1144,13 @@
     {:else}
       {#if contextMenu.entry.is_dir}
         <button role="menuitem" class="context-menu-item" data-testid="context-menu-new-file" onclick={() => createFileAt(contextMenu!.entry.path)}>{t('sidebar.menu.newFileHere')}</button>
-        {#each pluginFileCreators as creator (creator.pluginId)}
+        {#each boardTypes as creator (creator.id)}
           <button
             role="menuitem"
             class="context-menu-item"
-            data-testid="context-menu-new-{creator.pluginId}"
+            data-testid="context-menu-new-{creator.id}"
             onclick={() => createFileAt(contextMenu!.entry.path, creator.ext)}
-          >{t('sidebar.menu.newFileOfTypeHere', { type: creator.label })}</button>
+          >{t('sidebar.menu.newFileOfTypeHere', { type: t(creator.labelKey) })}</button>
         {/each}
         <button role="menuitem" class="context-menu-item" data-testid="context-menu-new-folder" onclick={() => createFolderAt(contextMenu!.entry.path)}>{t('sidebar.menu.newFolderHere')}</button>
         <div class="context-menu-separator"></div>

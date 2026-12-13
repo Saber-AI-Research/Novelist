@@ -58,12 +58,17 @@ pub struct NewFileConfig {
     pub last_used_dir: Option<String>,
 }
 
-/// Per-plugin enable flags. Project-level map stores only entries that
-/// differ from the global default.
+// Preserve settings written by older releases without activating or syncing them.
 #[derive(Debug, Default, Clone, Serialize, Deserialize, Type, PartialEq)]
 pub struct PluginsConfig {
     #[serde(default)]
     pub enabled: HashMap<String, bool>,
+}
+
+impl PluginsConfig {
+    pub fn is_empty(&self) -> bool {
+        self.enabled.is_empty()
+    }
 }
 
 /// Local snapshot retention policy. `None` on a field means "inherit"
@@ -83,7 +88,8 @@ pub struct GlobalSettings {
     pub view: ViewConfig,
     #[serde(default)]
     pub new_file: NewFileConfig,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "PluginsConfig::is_empty")]
+    #[specta(skip)]
     pub plugins: PluginsConfig,
     /// Snapshot retention policy (count cap + minimum spacing between kept
     /// snapshots). Project settings may override field-by-field.
@@ -130,11 +136,6 @@ pub struct ResolvedNewFile {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq)]
-pub struct ResolvedPlugins {
-    pub enabled: HashMap<String, bool>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Type, PartialEq)]
 pub struct ResolvedSnapshot {
     pub max_count: u32,
     pub min_interval_minutes: u32,
@@ -144,7 +145,6 @@ pub struct ResolvedSnapshot {
 pub struct EffectiveSettings {
     pub view: ResolvedView,
     pub new_file: ResolvedNewFile,
-    pub plugins: ResolvedPlugins,
     pub snapshot: ResolvedSnapshot,
     /// True when a project is open — lets the UI show project-vs-global affordances.
     pub is_project_scoped: bool,
@@ -163,7 +163,6 @@ pub fn resolve(
     global: &GlobalSettings,
     project_view: Option<&ViewConfig>,
     project_new_file: Option<&NewFileConfig>,
-    project_plugins: Option<&PluginsConfig>,
     project_snapshot: Option<&SnapshotConfig>,
 ) -> EffectiveSettings {
     let view = ResolvedView {
@@ -210,18 +209,9 @@ pub fn resolve(
             .or_else(|| global.new_file.last_used_dir.clone()),
     };
 
-    // Plugins: project deltas merge on top of global map.
-    let mut enabled = global.plugins.enabled.clone();
-    if let Some(p) = project_plugins {
-        for (k, v) in &p.enabled {
-            enabled.insert(k.clone(), *v);
-        }
-    }
-
     EffectiveSettings {
         view,
         new_file,
-        plugins: ResolvedPlugins { enabled },
         snapshot: ResolvedSnapshot {
             max_count: project_snapshot
                 .and_then(|s| s.max_count)
@@ -242,7 +232,6 @@ pub fn resolve(
         },
         is_project_scoped: project_view.is_some()
             || project_new_file.is_some()
-            || project_plugins.is_some()
             || project_snapshot.is_some(),
         custom_order: Vec::new(),
     }
@@ -255,7 +244,7 @@ mod tests {
     #[test]
     fn empty_global_falls_back_to_defaults() {
         let global = GlobalSettings::default();
-        let eff = resolve(&global, None, None, None, None);
+        let eff = resolve(&global, None, None, None);
         assert_eq!(eff.view.sort_mode, DEFAULT_SORT_MODE);
         assert_eq!(eff.view.show_hidden_files, DEFAULT_SHOW_HIDDEN);
         assert_eq!(eff.view.wrap_file_names, DEFAULT_WRAP_FILE_NAMES);
@@ -263,7 +252,6 @@ mod tests {
         assert_eq!(eff.new_file.template, DEFAULT_TEMPLATE);
         assert!(eff.new_file.detect_from_folder);
         assert!(eff.new_file.auto_rename_from_h1);
-        assert!(eff.plugins.enabled.is_empty());
         assert!(!eff.is_project_scoped);
     }
 
@@ -290,7 +278,7 @@ mod tests {
             pandoc_path: None,
             projects_folder: None,
         };
-        let eff = resolve(&global, None, None, None, None);
+        let eff = resolve(&global, None, None, None);
         assert_eq!(eff.view.sort_mode, "name-asc");
         assert!(eff.view.show_hidden_files);
         assert!(eff.view.wrap_file_names);
@@ -318,7 +306,7 @@ mod tests {
             wrap_file_names: Some(true),
             sidebar_font_size: Some(17),
         };
-        let eff = resolve(&global, Some(&project_view), None, None, None);
+        let eff = resolve(&global, Some(&project_view), None, None);
         assert_eq!(eff.view.sort_mode, "name-asc");
         assert!(eff.view.show_hidden_files);
         assert!(eff.view.wrap_file_names);
@@ -344,15 +332,11 @@ mod tests {
         };
 
         assert_eq!(
-            resolve(&too_small, None, None, None, None)
-                .view
-                .sidebar_font_size,
+            resolve(&too_small, None, None, None).view.sidebar_font_size,
             MIN_SIDEBAR_FONT_SIZE
         );
         assert_eq!(
-            resolve(&too_large, None, None, None, None)
-                .view
-                .sidebar_font_size,
+            resolve(&too_large, None, None, None).view.sidebar_font_size,
             MAX_SIDEBAR_FONT_SIZE
         );
     }
@@ -369,7 +353,7 @@ mod tests {
         };
 
         // No project overlay — fall through to global.
-        let eff = resolve(&global, None, None, None, None);
+        let eff = resolve(&global, None, None, None);
         assert_eq!(eff.new_file.default_dir.as_deref(), Some("/glob/pin"));
         assert_eq!(eff.new_file.last_used_dir.as_deref(), Some("/glob/last"));
 
@@ -378,7 +362,7 @@ mod tests {
             last_used_dir: Some("/proj/chapters".into()),
             ..Default::default()
         };
-        let eff = resolve(&global, None, Some(&proj), None, None);
+        let eff = resolve(&global, None, Some(&proj), None);
         assert_eq!(eff.new_file.default_dir.as_deref(), Some("/glob/pin"));
         assert_eq!(
             eff.new_file.last_used_dir.as_deref(),
@@ -387,27 +371,17 @@ mod tests {
     }
 
     #[test]
-    fn plugins_project_delta_merges_with_global_map() {
-        let mut global_map = HashMap::new();
-        global_map.insert("canvas".to_string(), true);
-        global_map.insert("mindmap".to_string(), true);
-        global_map.insert("kanban".to_string(), true);
-        let global = GlobalSettings {
-            plugins: PluginsConfig {
-                enabled: global_map,
-            },
-            ..Default::default()
-        };
-        let mut project_map = HashMap::new();
-        project_map.insert("mindmap".to_string(), false); // disable in this project
-        let project_plugins = PluginsConfig {
-            enabled: project_map,
-        };
-
-        let eff = resolve(&global, None, None, Some(&project_plugins), None);
-        assert_eq!(eff.plugins.enabled.get("canvas"), Some(&true));
-        assert_eq!(eff.plugins.enabled.get("mindmap"), Some(&false));
-        assert_eq!(eff.plugins.enabled.get("kanban"), Some(&true));
+    fn legacy_flags_are_preserved_only_on_disk() {
+        let old = r#"{"plugins":{"enabled":{"canvas":false}}}"#;
+        let global: GlobalSettings = serde_json::from_str(old).unwrap();
+        assert_eq!(global.plugins.enabled.get("canvas"), Some(&false));
+        let resolved = resolve(&global, None, None, None);
+        assert!(serde_json::to_value(resolved)
+            .unwrap()
+            .get("plugins")
+            .is_none());
+        let empty = serde_json::to_value(GlobalSettings::default()).unwrap();
+        assert!(empty.get("plugins").is_none());
     }
 
     #[test]
@@ -480,7 +454,7 @@ mod tests {
     #[test]
     fn snapshot_resolves_to_baked_defaults_when_unset() {
         let global = GlobalSettings::default();
-        let eff = resolve(&global, None, None, None, None);
+        let eff = resolve(&global, None, None, None);
         assert_eq!(eff.snapshot.max_count, DEFAULT_SNAPSHOT_MAX_COUNT);
         assert_eq!(
             eff.snapshot.min_interval_minutes,
@@ -497,7 +471,7 @@ mod tests {
             },
             ..Default::default()
         };
-        let eff = resolve(&global, None, None, None, None);
+        let eff = resolve(&global, None, None, None);
         assert_eq!(eff.snapshot.max_count, 50);
         assert_eq!(eff.snapshot.min_interval_minutes, 30);
     }
@@ -515,7 +489,7 @@ mod tests {
             max_count: Some(10),
             min_interval_minutes: None,
         };
-        let eff = resolve(&global, None, None, None, Some(&project_snap));
+        let eff = resolve(&global, None, None, Some(&project_snap));
         assert_eq!(eff.snapshot.max_count, 10);
         assert_eq!(eff.snapshot.min_interval_minutes, 30); // inherited from global
         assert!(eff.is_project_scoped);
@@ -530,7 +504,7 @@ mod tests {
             },
             ..Default::default()
         };
-        let eff = resolve(&global, None, None, None, None);
+        let eff = resolve(&global, None, None, None);
         assert_eq!(eff.snapshot.min_interval_minutes, 0);
     }
 }

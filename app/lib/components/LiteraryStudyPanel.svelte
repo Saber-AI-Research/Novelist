@@ -49,17 +49,19 @@
 
   onMount(() => {
     let timer: number | null = null;
-    const handleSaved = () => {
+    const handleSaved = (event: Event) => {
+      const path = (event as CustomEvent<{ filePath?: string }>).detail?.filePath;
+      if (!path?.toLowerCase().endsWith('.litstudy')) return;
       if (timer !== null) window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         timer = null;
         if (projectStore.dirPath) void loadOverview(projectStore.dirPath);
       }, 250);
     };
-    window.addEventListener('novelist:literary-study-saved', handleSaved);
+    window.addEventListener('novelist-file-saved', handleSaved);
     return () => {
       if (timer !== null) window.clearTimeout(timer);
-      window.removeEventListener('novelist:literary-study-saved', handleSaved);
+      window.removeEventListener('novelist-file-saved', handleSaved);
     };
   });
 
@@ -467,5 +469,23 @@
   }
   @keyframes spin {
     to { transform: rotate(360deg); }
+  }
+  @media (pointer: coarse) {
+    .icon-button {
+      width: var(--novelist-touch-target);
+      height: var(--novelist-touch-target);
+    }
+    .primary-command, .secondary-command, .chapter-list button {
+      min-height: var(--novelist-touch-target);
+    }
+    .chapter-toolbar label {
+      height: var(--novelist-touch-target);
+    }
+    .primary-command, .secondary-command, .chapter-copy strong {
+      font-size: 0.82rem;
+    }
+    p, .progress-label span, .stats span, .chapter-toolbar > span, .chapter-index, .chapter-copy small {
+      font-size: 0.72rem;
+    }
   }
 </style>

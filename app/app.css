@@ -147,6 +147,27 @@ html[data-mobile='true'] body {
   text-size-adjust: 100%;
   -webkit-tap-highlight-color: transparent;
 }
+/* Safe areas for surfaces laid over the visual viewport. With the keyboard up
+   their lower edge is the keyboard, so the home indicator no longer counts. */
+html[data-mobile='true'] {
+  --novelist-safe-top: env(safe-area-inset-top, 0px);
+  --novelist-safe-right: env(safe-area-inset-right, 0px);
+  --novelist-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --novelist-safe-left: env(safe-area-inset-left, 0px);
+  --novelist-dialog-inset:
+    max(16px, var(--novelist-safe-top))
+    max(16px, var(--novelist-safe-right))
+    max(16px, var(--novelist-safe-bottom))
+    max(16px, var(--novelist-safe-left));
+}
+html[data-mobile='true'][data-keyboard='open'] {
+  --novelist-safe-bottom: 0px;
+}
+/* iPadOS draws the multitasking control (•••) over the top centre of every
+   window, including Slide Over and Stage Manager ones that report no inset. */
+html[data-os='ios'][data-tablet-device='true'] {
+  --novelist-safe-top: max(24px, env(safe-area-inset-top, 0px));
+}
 /* iOS keeps the layout viewport full height under the on-screen keyboard
    and only shrinks/scrolls the visual viewport; pin the app to the visible
    area so bottom bars and composers sit right above the keyboard. Android
@@ -169,7 +190,8 @@ html[data-layout='phone'] .cm-editor .cm-content {
   padding-left: 1rem;
   padding-right: 1rem;
 }
-html[data-layout='phone'][data-keyboard='open'] [data-testid='status-bar'] {
+html[data-layout='phone'][data-keyboard='open'] [data-testid='status-bar'],
+html[data-keyboard-cramped='true'] [data-testid='status-bar'] {
   display: none;
 }
 /* Phone screens are read at arm's length: user-chosen editor and sidebar
@@ -185,6 +207,15 @@ html[data-mobile='true']:not([data-layout='phone']) body,
 html[data-mobile='true']:not([data-layout='phone']) #app {
   font-size: 17px;
   --novelist-touch-text-scale: 1.125;
+}
+/* The same iPad keeps that size in a half-screen window. Slide Over and
+   one-third splits are phone-narrow, where 17px would leave too few words. */
+@media (min-width: 500px) {
+  html[data-tablet-device='true'],
+  html[data-tablet-device='true'] body,
+  html[data-tablet-device='true'] #app {
+    font-size: 17px;
+  }
 }
 html[data-mobile='true'][data-layout='phone'] [data-testid='status-bar'] {
   font-size: 12px !important;
@@ -400,6 +431,17 @@ html[data-mobile='true'][data-layout='phone'] .cm-editor .cm-gutters {
   height: 24px;
   padding: 0;
   font-size: 14px;
+}
+
+@media (pointer: coarse) {
+  .novelist-btn {
+    min-height: var(--novelist-touch-target, 44px);
+    font-size: 14px;
+  }
+  .novelist-btn.icon-btn {
+    width: var(--novelist-touch-target, 44px);
+    height: var(--novelist-touch-target, 44px);
+  }
 }
 
 /* --- Ishmael-inspired Writing Surface: elevated sheet + prose alignment --- */

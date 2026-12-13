@@ -350,14 +350,14 @@
 
     {#if !isMobile}
       <div class="welcome-actions">
+        <button class="new-file-btn" data-testid="welcome-new-file" onclick={onNewFile}>
+          {t('welcome.newFile')}
+        </button>
         {#if onNewProject}
-          <button class="new-file-btn" onclick={onNewProject}>
+          <button class="open-btn" data-testid="welcome-new-project" onclick={onNewProject}>
             {t('welcome.newProject')}
           </button>
         {/if}
-        <button class="open-btn" data-testid="welcome-new-file" onclick={onNewFile}>
-          {t('welcome.newFile')}
-        </button>
         <button class="open-btn" data-testid="welcome-open-file" onclick={onOpenFile}>
           {t('welcome.openFile')}
         </button>
@@ -380,7 +380,7 @@
   }
 
   .welcome-card {
-    width: 480px;
+    width: min(520px, calc(100% - 32px));
     max-height: 80vh;
     display: flex;
     flex-direction: column;
@@ -560,12 +560,13 @@
 
   .welcome-actions {
     display: flex;
+    flex-wrap: wrap;
     justify-content: center;
     gap: 0.75rem;
   }
 
   .new-file-btn {
-    padding: 0.5rem 1.5rem;
+    padding: 0.6rem 1rem;
     background: var(--novelist-accent);
     color: var(--novelist-on-accent);
     border: none;
@@ -574,10 +575,14 @@
     cursor: pointer;
     transition: opacity 0.1s;
   }
-  .new-file-btn:hover { opacity: 0.85; }
+  .new-file-btn:hover { opacity: 0.9; }
+  .welcome-actions button:focus-visible {
+    outline: 2px solid var(--novelist-accent);
+    outline-offset: 3px;
+  }
 
   .open-btn {
-    padding: 0.5rem 1.5rem;
+    padding: 0.6rem 1rem;
     background: transparent;
     color: var(--novelist-text-secondary);
     border: 1px solid var(--novelist-border);

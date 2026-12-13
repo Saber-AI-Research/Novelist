@@ -18,8 +18,7 @@
 
 - 不在应用内重建 agent harness（之前已经用户同意移除）。
 - 不提供远程 / HTTP 传输，不支持移动端（iOS/Android 无法启动子进程）。
-- 不暴露同步、账号、发布、图床、插件安装、设置写入、更新器。
-- 不替代插件系统；QuickJS 插件权限模型不变。
+- 不暴露同步、账号、发布、图床、设置写入、更新器。
 
 ## 2. 为什么不让 agent 直接改文件
 
@@ -249,7 +248,7 @@ agent 的检查点会挤掉用户自己的快照，还会触发网络上传。
 
 分类上属于 **Infrastructure**（`feature-boundaries.md`）。文档联动：
 `SECURITY.md` 增加 agent 接口一节并明确「本地 IPC 端点不属于网络客户端」；
-`Novelist-homepage` 的 `/docs/` 增加各客户端的接入配置片段。marketplace 与 backend 不受影响。
+`Novelist-homepage` 的 `/docs/` 增加各客户端的接入配置片段。账号服务不受影响。
 
 ## 8. 分阶段与验证
 

@@ -32,7 +32,6 @@
   const loadStatsPanel = () => import('$lib/components/StatsPanel.svelte');
   const loadTemplatePanel = () => import('$lib/components/TemplatePanel.svelte');
   const loadLiteraryStudyPanel = () => import('$lib/components/LiteraryStudyPanel.svelte');
-  const loadPluginPanel = () => import('$lib/components/PluginPanel.svelte');
   const loadAiTalkPanel = () => import('$lib/components/AiTalkPanel.svelte');
   const loadUpdateProgressModal = () => import('$lib/components/UpdateProgressModal.svelte');
   const loadUpdateAvailableBanner = () => import('$lib/components/UpdateAvailableBanner.svelte');
@@ -45,22 +44,15 @@
   import { OPEN_MOVE_PALETTE_EVENT, type OpenMovePaletteDetail } from '$lib/components/move-file-palette';
   import { platform } from '$lib/stores/platform.svelte';
   import { pickAndStageFile } from '$lib/services/mobile-files';
+  import { createOpenedDocuments, type StagedDocument } from '$lib/services/opened-documents';
   import { dismissTopBackLayer } from '$lib/services/back-layers';
   import { focusOpenedEditor } from '$lib/editor/focus-after-open';
   import { updaterState } from '$lib/stores/updater-state.svelte';
   import { consumeWindowSeed } from '$lib/services/cli-open';
-  import {
-    ensureLiteraryPluginReady,
-    isLiteraryStudyProject,
-  } from '$lib/services/literary-study';
-  import {
-    ensureBookTranslationPluginReady,
-    isBookTranslationProject,
-  } from '$lib/services/book-translation';
+  import { isLiteraryStudyProject } from '$lib/services/literary-study';
   import { ProjectOpenOwner } from '$lib/services/project-open-owner';
   import { ProjectWatcherOwner } from '$lib/services/project-watcher-owner';
   import type { TemplateFileSummary } from '$lib/ipc/commands';
-  import { extensionStore } from '$lib/stores/extensions.svelte';
   import { uiStore, type RightPanel } from '$lib/stores/ui.svelte';
   import { projectStore } from '$lib/stores/project.svelte';
   import { tabsStore, getEditorView } from '$lib/stores/tabs.svelte';
@@ -72,11 +64,14 @@
   import { rootScale } from '$lib/editor/root-scale';
   import * as fmt from '$lib/editor/formatting';
   import { makeResizeHandler } from '$lib/utils/resize-drag';
+  import { layoutRightPanels } from '$lib/utils/panel-layout';
+  import { clampToViewport } from '$lib/actions/clamp-to-viewport';
   import { handleTitlebarDrag } from '$lib/utils/window-drag';
   import { useWindowTitle } from '$lib/composables/window-title.svelte';
   import { promptGoToLine } from '$lib/utils/go-to-line';
-  import { pathBasename, pathDirname, pathJoin, pathStartsWithChild } from '$lib/utils/path';
-  import { normalizeSafeProjectRelativePath } from '$lib/services/plugin-file-protocol';
+  import { pathBasename, pathDirname } from '$lib/utils/path';
+  import { isStructuredFile, OPENABLE_EXTENSIONS } from '$lib/utils/file-types';
+  import { openProjectChapter } from '$lib/services/chapters';
   import { isScratchFile } from '$lib/utils/scratch';
   import { BLOCK_TRANSFORM_COMMANDS, registerAppCommands } from '$lib/app-commands';
   import { wireAppEvents } from '$lib/composables/app-events.svelte';
@@ -149,6 +144,8 @@
   let translationImportDialogOpen = $state(false);
   let literaryImportDialogOpen = $state(false);
   let literaryImportMode = $state<'create' | 'replace'>('create');
+  /** An EPUB another app handed over; preselected when the dialog opens. */
+  let literaryImportSource = $state<StagedDocument | null>(null);
   let operationError = $state<string | null>(null);
   // Opening the template dialog from outside TemplatePanel (e.g. from the
   // command palette) — the panel consumes this object then calls back to clear.
@@ -170,7 +167,7 @@
   }
 
   // Divider `i` sits between columns i-1 and i and redistributes width between
-  // them. Returns a fresh mousedown handler bound to that divider index.
+  // them. Returns a fresh pointerdown handler bound to that divider index.
   function startDividerDrag(i: number) {
     return makeResizeHandler({
       shouldStart: () => tabsStore.panes.length > 1,
@@ -208,13 +205,13 @@
     onMove: (ev, s) => uiStore.setSidebarWidth(s.w + (ev.clientX - s.x)),
   });
 
-  const isAiTalkRightPanel = () => !uiStore.activeRightPanel && extensionStore.activePanelId === 'ai-talk';
+  const isAiTalkRightPanel = () => uiStore.activeRightPanel === 'ai-talk';
 
   const startRightPanelDrag = makeResizeHandler({
     setDragging: (v) => { isDraggingRightPanel = v; },
     init: (e) => ({
       x: e.clientX,
-      w: effectiveRightPanelWidth,
+      w: panelChainVisible ? rightPanels.panelWidth : rightPanels.outlineWidth,
       aiTalk: isAiTalkRightPanel(),
     }),
     // Dragging left increases width (right panel grows leftward)
@@ -232,16 +229,6 @@
     uiStore.tabDragActive = false;
   }
 
-  // Whether any right panel content (not just toggle tabs) is visible
-  let rightPanelContentVisible = $derived(
-    uiStore.outlineVisible ||
-    uiStore.draftVisible ||
-    uiStore.snapshotVisible ||
-    uiStore.statsVisible ||
-    uiStore.templateVisible ||
-    uiStore.literaryVisible ||
-    !!extensionStore.activePanelId
-  );
   let literaryProjectOpen = $derived(isLiteraryStudyProject(projectStore.config));
 
   $effect(() => {
@@ -250,41 +237,54 @@
     }
   });
 
-  const EDITOR_MIN_WIDTH = 560;
-  let activeExtensionPanel = $derived(
-    extensionStore.activePanelId
-      ? extensionStore.panels.find(p => p.pluginId === extensionStore.activePanelId)
-      : undefined,
-  );
-  let effectiveRightPanelWidth = $derived.by(() => {
-    const desired = !uiStore.activeRightPanel && activeExtensionPanel?.pluginId === 'ai-talk'
-      ? uiStore.aiTalkPanelWidth
-      : uiStore.rightPanelWidth;
-    if (platform.layout !== 'tablet') return desired;
-    const sidebarWidth = !uiStore.sidebarIsDrawer && uiStore.sidebarVisible ? uiStore.sidebarWidth : 0;
-    const maxDocked = platform.viewportWidth - sidebarWidth - EDITOR_MIN_WIDTH;
-    return maxDocked >= 280 ? Math.min(desired, maxDocked) : desired;
-  });
-  // --- Touch shell: right-panel sheet + horizontal panel bar ---------------
-  // Phone: every right panel (AI Talk included) is a full sheet. Tablet:
-  // a panel docks only while the editor keeps a useful width; otherwise it
-  // overlays as a side sheet. Desktop layout keeps the docked column.
-  let rightPanelAsSheet = $derived.by(() => {
-    if (platform.layout === 'desktop') return false;
-    if (platform.layout === 'phone') return true;
-    const sidebarWidth = !uiStore.sidebarIsDrawer && uiStore.sidebarVisible ? uiStore.sidebarWidth : 0;
-    return platform.viewportWidth - sidebarWidth - effectiveRightPanelWidth < EDITOR_MIN_WIDTH;
-  });
-  // Mirrors the desktop column's priority chain (draft › … › extension).
   let panelChainVisible = $derived(
     (uiStore.draftVisible && !!tabsStore.activeTab)
     || uiStore.snapshotVisible
     || (uiStore.statsVisible && !!(projectStore.dirPath ?? tabsStore.activeTab))
     || uiStore.templateVisible
     || (uiStore.literaryVisible && literaryProjectOpen)
-    || activeExtensionPanel?.pluginId === 'ai-talk'
-    || (!!activeExtensionPanel && !!tabsStore.activeTab),
+    || isAiTalkRightPanel(),
   );
+  const rightPanelContentVisible = $derived(uiStore.outlineVisible || panelChainVisible);
+  // --- Touch shell: right-panel sheet + horizontal panel bar ---------------
+  // Phone: every right panel (AI Talk included) is a full sheet. Tablet:
+  // panels dock only while the editor keeps a useful width; otherwise they
+  // overlay as a side sheet. Desktop layout keeps the docked column.
+  let rightPanels = $derived(layoutRightPanels({
+    layout: platform.layout,
+    viewportWidth: platform.viewportWidth,
+    sidebarWidth: !uiStore.sidebarIsDrawer && uiStore.sidebarVisible ? uiStore.sidebarWidth : 0,
+    outlineOpen: uiStore.outlineVisible,
+    panelOpen: panelChainVisible,
+    outlineWidth: uiStore.rightPanelWidth,
+    panelWidth: isAiTalkRightPanel()
+      ? uiStore.aiTalkPanelWidth
+      : uiStore.rightPanelWidth,
+  }));
+  let rightPanelAsSheet = $derived(rightPanels.asSheet);
+  // Without room for both, the other panel covers a still-open outline (a
+  // narrower window must not forget that the outline was open).
+  let outlineDocked = $derived(uiStore.outlineVisible && (rightPanels.fitsBoth || !panelChainVisible));
+  // Opening one of the two where only one fits replaces the other, whichever
+  // path opened it (panel bar, shortcut, command palette, sidebar button).
+  let outlineWasOpen = false;
+  let panelWasOpen = false;
+  $effect(() => {
+    const outlineOpen = uiStore.outlineVisible;
+    const panelOpen = panelChainVisible;
+    const fitsBoth = rightPanels.fitsBoth;
+    untrack(() => {
+      if (outlineOpen && panelOpen && !fitsBoth) {
+        if (!outlineWasOpen) {
+          uiStore.activeRightPanel = null;
+        } else if (!panelWasOpen) {
+          uiStore.outlineVisible = false;
+        }
+      }
+      outlineWasOpen = uiStore.outlineVisible;
+      panelWasOpen = panelChainVisible;
+    });
+  });
   let sheetPanel = $derived<'chain' | 'outline' | null>(
     !rightPanelAsSheet ? null
       : panelChainVisible ? 'chain'
@@ -298,13 +298,12 @@
     if (uiStore.statsVisible) return t('mobile.panel.stats');
     if (uiStore.templateVisible) return t('mobile.panel.templates');
     if (uiStore.literaryVisible && literaryProjectOpen) return t('literaryPanel.title');
-    return activeExtensionPanel?.label ?? '';
+    return isAiTalkRightPanel() ? t('settings.aiTalk') : '';
   });
 
   function closePanelSheet() {
     uiStore.outlineVisible = false;
     uiStore.activeRightPanel = null;
-    extensionStore.activePanelId = null;
   }
   // In sheet mode one panel replaces another; docked layouts keep the
   // desktop rail semantics (outline coexists with one other panel).
@@ -316,23 +315,12 @@
   }
   function toggleTouchBuiltin(panel: Exclude<RightPanel, null>) {
     if (!rightPanelAsSheet) {
-      extensionStore.activePanelId = null;
       uiStore.toggleRightPanel(panel);
       return;
     }
     const wasOpen = uiStore.activeRightPanel === panel;
     closePanelSheet();
     if (!wasOpen) uiStore.activeRightPanel = panel;
-  }
-  function toggleTouchExtension(pluginId: string) {
-    if (!rightPanelAsSheet) {
-      uiStore.activeRightPanel = null;
-      extensionStore.togglePanel(pluginId);
-      return;
-    }
-    const wasOpen = extensionStore.activePanelId === pluginId;
-    closePanelSheet();
-    if (!wasOpen) extensionStore.openPanel(pluginId);
   }
   /**
    * Android system Back (MainActivity calls `window.__novelistBack()`): close
@@ -351,7 +339,7 @@
       return true;
     }
     if (mindmapOverlayOpen) { mindmapOverlayOpen = false; return true; }
-    if (sheetPanel || (rightPanelAsSheet && extensionStore.activePanelId)) { closePanelSheet(); return true; }
+    if (sheetPanel) { closePanelSheet(); return true; }
     if (uiStore.sidebarDrawerOpen) { uiStore.closeSidebarDrawer(); return true; }
     if (uiStore.zenMode) { uiStore.toggleZen(); return true; }
     return false;
@@ -373,13 +361,7 @@
     ...(literaryProjectOpen
       ? [{ key: 'literary', label: t('literaryPanel.shortTitle'), testId: 'toggle-literary-study', active: uiStore.literaryVisible, onSelect: () => toggleTouchBuiltin('literary') }]
       : []),
-    ...extensionStore.panels.filter(p => p.pluginId !== 'mindmap').map((panel) => ({
-      key: `panel-${panel.pluginId}`,
-      label: panel.label,
-      testId: `panel-toggle-${panel.pluginId}`,
-      active: extensionStore.activePanelId === panel.pluginId,
-      onSelect: () => toggleTouchExtension(panel.pluginId),
-    })),
+    { key: 'ai-talk', label: t('settings.aiTalk'), testId: 'panel-toggle-ai-talk', active: isAiTalkRightPanel(), onSelect: () => toggleTouchBuiltin('ai-talk') },
     { key: 'mindmap', label: t('mobile.panel.mindmap'), testId: 'mobile-panel-mindmap', active: mindmapOverlayOpen, onSelect: () => { mindmapOverlayOpen = !mindmapOverlayOpen; } },
   ].map((entry) => ({
     ...entry,
@@ -391,9 +373,12 @@
   let showFormatBar = $derived(
     platform.touchShell && !!activeEditorRef && (editorFocused || platform.layout !== 'phone'),
   );
-  // Phones hide the panel bar while typing so the editor keeps its rows.
+  // Phones hide the panel bar while typing so the editor keeps its rows, and
+  // so does a landscape iPad once its keyboard takes half the screen.
   let showPanelBar = $derived(
-    platform.touchShell && !(platform.layout === 'phone' && (editorFocused || platform.keyboardOpen)),
+    platform.touchShell
+      && !platform.keyboardCramped
+      && !(platform.layout === 'phone' && (editorFocused || platform.keyboardOpen)),
   );
 
   // Opening a file from the drawer returns to the editor.
@@ -494,6 +479,12 @@
   }
 
   async function openProjectFromPath(dirPath: string) {
+    await switchToProject(dirPath);
+    // Documents opened from another app wait here for a project to land in.
+    if (projectStore.dirPath === dirPath) void openedDocuments.projectOpened();
+  }
+
+  async function switchToProject(dirPath: string) {
     const token = projectOpenOwner.begin(dirPath, projectStore.dirPath, projectStore.generation);
     if (!token) return;
     const isCurrent = () => projectOpenOwner.isCurrent(token);
@@ -529,22 +520,6 @@
         const configResult = await commands.detectProject(dirPath);
         if (!isCurrent() || configResult.status !== 'ok') return;
         const config = configResult.data;
-        if (isLiteraryStudyProject(config)) {
-          const pluginError = await ensureLiteraryPluginReady();
-          if (!isCurrent()) return;
-          if (pluginError) {
-            showOperationError(pluginError);
-            return;
-          }
-        }
-        if (isBookTranslationProject(config)) {
-          const pluginError = await ensureBookTranslationPluginReady();
-          if (!isCurrent()) return;
-          if (pluginError) {
-            showOperationError(pluginError);
-            return;
-          }
-        }
 
         // Load the per-project settings overlay BEFORE the initial listDirectory
         // so the user's saved `show_hidden_files` preference applies to the first
@@ -683,18 +658,7 @@
   }
 
   async function openLiteraryChapter(relativePath: string) {
-    const projectPath = projectStore.dirPath;
-    const normalized = normalizeSafeProjectRelativePath(relativePath);
-    if (!projectPath || !normalized) return;
-    const targetPath = pathJoin(projectPath, normalized);
-    if (targetPath !== projectPath && !pathStartsWithChild(targetPath, projectPath)) return;
-    const result = await commands.readFile(targetPath);
-    if (result.status !== 'ok') {
-      showOperationError(result.error);
-      return;
-    }
-    tabsStore.openTab(targetPath, result.data);
-    await commands.registerOpenFile(targetPath);
+    await openProjectChapter(relativePath);
   }
 
   async function prepareLiteraryBookReplacement(): Promise<boolean> {
@@ -786,7 +750,7 @@
     if (platform.isMobile) return;
     const selected = await open({
       multiple: false,
-      filters: [{ name: 'Text files', extensions: ['md', 'markdown', 'txt', 'json', 'jsonl', 'csv', 'canvas', 'kanban', 'litstudy', 'novtrans'] }],
+      filters: [{ name: 'Text files', extensions: [...OPENABLE_EXTENSIONS] }],
     });
     if (!selected) return;
     await openSingleFile(selected as string);
@@ -799,17 +763,35 @@
     try {
       const staged = await pickAndStageFile('.md,.markdown,.txt,text/markdown,text/plain');
       if (!staged || projectStore.dirPath !== projectDir) return;
-      const imported = await commands.importLibraryFile(staged.path, projectDir);
-      if (imported.status === 'error') {
-        showOperationError(imported.error);
-        return;
-      }
-      await projectStore.refreshFolder(projectDir);
-      if (projectStore.dirPath === projectDir) await openSingleFile(imported.data);
+      await importStagedFile(staged.path, projectDir);
     } catch (error) {
       showOperationError(t('mobile.importFailed', { error: (error as Error)?.message ?? String(error) }));
     }
   }
+
+  async function importStagedFile(stagedPath: string, projectDir: string): Promise<void> {
+    const imported = await commands.importLibraryFile(stagedPath, projectDir);
+    if (imported.status === 'error') {
+      showOperationError(imported.error);
+      return;
+    }
+    await projectStore.refreshFolder(projectDir);
+    if (projectStore.dirPath === projectDir) await openSingleFile(imported.data);
+  }
+
+  /** Mobile "Open in Novelist" from the Files app and share sheets. */
+  const openedDocuments = createOpenedDocuments({
+    currentProject: () => projectStore.dirPath,
+    openProject: (dir) => openProjectFromPath(dir),
+    openFile: (path) => openSingleFile(path),
+    importIntoProject: importStagedFile,
+    importBook: (source) => {
+      literaryImportMode = 'create';
+      literaryImportSource = source;
+      literaryImportDialogOpen = true;
+    },
+    notify: (message) => { operationError = message; },
+  });
 
   /** Open the active file's containing folder as a project. */
   async function handleOpenContainingFolder() {
@@ -975,7 +957,14 @@
   }
 
   function saveActiveFile() {
-    void activeEditorRef?.saveCurrentFile();
+    const tab = tabsStore.activeTab;
+    if (!tab) return;
+    if (!isStructuredFile(tab.filePath)) return activeEditorRef?.saveCurrentFile();
+    if (tab.isDirty) {
+      return tabsStore.saveTab(tab.id, { autoRename: false }).then(result => {
+        if (result.status === 'error') showOperationError(result.error);
+      });
+    }
   }
 
   const handleKeydown = createKeydownHandler({
@@ -1025,7 +1014,7 @@
         toggleZen: () => uiStore.toggleZen(),
         toggleSplit: () => tabsStore.toggleSplit(),
         toggleSettings: () => uiStore.toggleSettings(),
-        save: () => activeEditorRef?.saveCurrentFile(),
+        save: saveActiveFile,
         newFile: () => { projectStore.dirPath ? handleNewFile() : handleNewScratchFile(); },
         openProject: (path: string) => openProjectFromPath(path),
         openFile: (path: string) => openSingleFile(path),
@@ -1121,7 +1110,7 @@
     startupMark('frontend.app.onMount.end');
     // Wait one frame so "first-paint" reflects the actual paint after mount.
     // After painting, wire the non-critical event bridges + kick off
-    // deferred startup work (plugin scan, recent-projects refresh, updater).
+    // deferred startup work (recent-projects refresh, updater).
     const scheduleFirstFrame = (callback: FrameRequestCallback) => {
       if ((window as typeof window & { __PW_ACTIVE__?: boolean }).__PW_ACTIVE__) {
         window.setTimeout(() => callback(performance.now()), 0);
@@ -1144,18 +1133,6 @@
       // Load recent projects for Cmd+Number switching.
       runStartupTask('refreshRecentProjects', () => refreshRecentProjects());
 
-      // Load UI extensions from installed plugins. Deferred to idle so the
-      // plugin disk scan (ensure_bundled_plugins + manifest parsing) runs
-      // outside of the first-paint window. Built-in AI panels are hardcoded
-      // into extensionStore so the toggle-tabs render without the scan.
-      const scheduleIdle: (cb: () => void) => void =
-        typeof (globalThis as any).requestIdleCallback === 'function'
-          ? (cb) => (globalThis as any).requestIdleCallback(cb, { timeout: 2000 })
-          : (cb) => setTimeout(cb, 200);
-      scheduleIdle(() => {
-        runStartupTask('extensionStore.loadFromPlugins', () => extensionStore.loadFromPlugins());
-      });
-
       // Async event listeners — consolidated in $lib/composables/app-events.
       unlistenAppEvents = wireAppEvents({
         onConflict: (path) => {
@@ -1168,6 +1145,7 @@
           ref?.jumpToAbsoluteLine(line);
         },
         onOpenProjectInThisWindow: (dirPath) => openProjectFromPath(dirPath),
+        onDocumentsOpened: () => openedDocuments.receive(),
       });
 
       // Spawned-window seed: this window may have been launched by the
@@ -1232,8 +1210,9 @@
   onclick={closeEditorCtxMenu}
   oncontextmenu={(e: MouseEvent) => {
     // Mobile: long-press/selection callouts (copy, paste, look up, dictation)
-    // stay native; formatting lives in the touch format bar instead.
-    if (platform.isMobile) return;
+    // stay native; formatting lives in the touch format bar instead. A
+    // trackpad's secondary click gets the same menu as on the desktop.
+    if (platform.isMobile && !platform.mousePointer) return;
     const target = e.target as HTMLElement | null;
     if (!target) { e.preventDefault(); return; }
     // Inside the editor: show a styled custom menu (matches the app theme)
@@ -1284,6 +1263,7 @@
     tabindex="-1"
     class="context-menu"
     data-testid="editor-context-menu"
+    use:clampToViewport={{ enabled: platform.isMobile, x: editorCtxMenu.x, y: editorCtxMenu.y }}
     style="left: {editorCtxMenu.x}px; top: {editorCtxMenu.y}px;"
     onclick={(e) => e.stopPropagation()}
     oncontextmenu={(e) => e.preventDefault()}
@@ -1366,9 +1346,8 @@
   {/await}
 {/snippet}
 
-<!-- Right-panel priority chain (draft › snapshot › stats › template ›
-     literary › extension), shared by the docked column and the touch sheet. -->
-{#snippet panelChain(width: string, closeOnNavigate: boolean)}
+<!-- The docked column and touch sheet render the same active panel. -->
+{#snippet panelChain(width: string)}
   {#if uiStore.draftVisible && tabsStore.activeTab}
     <div style="width: {width};">
       {#await loadDraftNote() then { default: DraftNote }}
@@ -1409,24 +1388,12 @@
         />
       {/await}
     </div>
-  {:else if extensionStore.activePanelId}
-    {@const activePanel = extensionStore.panels.find(p => p.pluginId === extensionStore.activePanelId)}
-    {#if activePanel?.pluginId === 'ai-talk'}
-      <div style="width: {width};">
-        {#await loadAiTalkPanel() then { default: AiTalkPanel }}
-          <ErrorBoundary><AiTalkPanel /></ErrorBoundary>
-        {/await}
-      </div>
-    {:else if activePanel && tabsStore.activeTab}
-      <div style="width: {width};">
-        {#await loadPluginPanel() then { default: PluginPanel }}
-          <PluginPanel
-            extension={activePanel}
-            onNavigate={(from) => { activeEditorRef?.scrollToPosition(from); if (closeOnNavigate) closePanelSheet(); }}
-          />
-        {/await}
-      </div>
-    {/if}
+  {:else if isAiTalkRightPanel()}
+    <div style="width: {width};">
+      {#await loadAiTalkPanel() then { default: AiTalkPanel }}
+        <ErrorBoundary><AiTalkPanel /></ErrorBoundary>
+      {/await}
+    </div>
   {/if}
 {/snippet}
 
@@ -1506,7 +1473,7 @@
             <path d="M10 4L6 8l4 4" />
           </svg>
         </button>
-        <div class="panel-resize-handle" onmousedown={startLeftSidebarDrag}></div>
+        <div class="panel-resize-handle" data-testid="sidebar-resize-handle" onpointerdown={startLeftSidebarDrag}></div>
       </div>
     {:else if projectStore.isOpen}
       <button
@@ -1532,7 +1499,7 @@
           {#if !platform.singlePane || pane.id === tabsStore.activePaneId}
           {#if i > 0 && !platform.singlePane}
             <!-- svelte-ignore a11y_no_static_element_interactions -->
-            <div class="split-divider" onmousedown={startDividerDrag(i)}></div>
+            <div class="split-divider" onpointerdown={startDividerDrag(i)}></div>
           {/if}
           <div class="flex flex-col min-w-0" style="flex: {platform.singlePane ? 1 : paneFlex(i)} 1 0%;">
             <EditorPane
@@ -1559,15 +1526,15 @@
       <!-- Resize handle for right panel -->
       {#if rightPanelContentVisible}
         <!-- svelte-ignore a11y_no_static_element_interactions -->
-        <div class="panel-resize-handle" onmousedown={startRightPanelDrag}></div>
+        <div class="panel-resize-handle" data-testid="right-panel-resize-handle" onpointerdown={startRightPanelDrag}></div>
       {/if}
       <!-- Panel content -->
-      {#if uiStore.outlineVisible}
-        <div class="overflow-y-auto" style="width: {uiStore.rightPanelWidth}px; border-right: 1px solid var(--novelist-border-subtle, var(--novelist-border));">
+      {#if outlineDocked}
+        <div class="overflow-y-auto" data-testid="outline-docked" style="width: {rightPanels.outlineWidth}px; border-right: 1px solid var(--novelist-border-subtle, var(--novelist-border));">
           {@render outlinePanel(false)}
         </div>
       {/if}
-      {@render panelChain(`${effectiveRightPanelWidth}px`, false)}
+      {@render panelChain(`${rightPanels.panelWidth}px`)}
       {#if !platform.touchShell}
       <!-- Vertical toggle tabs -->
       <div
@@ -1589,7 +1556,7 @@
           class="rail-tab"
           class:rail-tab-active={uiStore.draftVisible}
           aria-pressed={uiStore.draftVisible}
-          onclick={() => { extensionStore.closePanel(); uiStore.toggleDraft(); }}
+          onclick={() => { uiStore.toggleDraft(); }}
           title="{t('command.toggleDraft')} ({formatShortcut(shortcutsStore.get('toggle-draft'))})"
         >
           {t('draft.title')}
@@ -1599,7 +1566,7 @@
           class="rail-tab"
           class:rail-tab-active={uiStore.snapshotVisible}
           aria-pressed={uiStore.snapshotVisible}
-          onclick={() => { extensionStore.closePanel(); uiStore.toggleSnapshot(); }}
+          onclick={() => { uiStore.toggleSnapshot(); }}
           title="{t('command.toggleSnapshot')} ({formatShortcut(shortcutsStore.get('toggle-snapshot'))})"
         >
           {t('snapshot.title')}
@@ -1609,7 +1576,7 @@
           class="rail-tab"
           class:rail-tab-active={uiStore.statsVisible}
           aria-pressed={uiStore.statsVisible}
-          onclick={() => { extensionStore.closePanel(); uiStore.toggleStats(); }}
+          onclick={() => { uiStore.toggleStats(); }}
           title="{t('command.toggleStats')} ({formatShortcut(shortcutsStore.get('toggle-stats'))})"
         >
           {t('stats.title')}
@@ -1620,7 +1587,7 @@
           class:rail-tab-active={uiStore.templateVisible}
           aria-pressed={uiStore.templateVisible}
           data-testid="toggle-template"
-          onclick={() => { extensionStore.closePanel(); uiStore.toggleTemplate(); }}
+          onclick={() => { uiStore.toggleTemplate(); }}
           title="{t('command.toggleTemplate')} ({formatShortcut(shortcutsStore.get('toggle-template'))})"
         >
           {t('template.title')}
@@ -1633,7 +1600,6 @@
             aria-pressed={uiStore.literaryVisible}
             data-testid="toggle-literary-study"
             onclick={() => {
-              extensionStore.activePanelId = null;
               uiStore.toggleLiterary();
             }}
             title={t('literaryPanel.title')}
@@ -1641,27 +1607,15 @@
             {t('literaryPanel.shortTitle')}
           </button>
         {/if}
-        {#each extensionStore.panels.filter(p => p.pluginId !== 'mindmap') as panel}
-          {@const isPanelActive = !uiStore.activeRightPanel && extensionStore.activePanelId === panel.pluginId}
-          <button
-            type="button"
-            class="rail-tab"
-            class:rail-tab-active={isPanelActive}
-            aria-pressed={isPanelActive}
-            data-testid="panel-toggle-{panel.pluginId}"
-            onclick={() => {
-              if (uiStore.activeRightPanel !== null && extensionStore.activePanelId === panel.pluginId) {
-                uiStore.activeRightPanel = null;
-              } else {
-                uiStore.activeRightPanel = null;
-                extensionStore.togglePanel(panel.pluginId);
-              }
-            }}
-            title={t('command.togglePanel', { name: panel.label })}
-          >
-            {panel.label}
-          </button>
-        {/each}
+        <button
+          type="button"
+          class="rail-tab"
+          class:rail-tab-active={isAiTalkRightPanel()}
+          aria-pressed={isAiTalkRightPanel()}
+          data-testid="panel-toggle-ai-talk"
+          onclick={() => uiStore.toggleRightPanel('ai-talk')}
+          title={t('command.togglePanel', { name: t('settings.aiTalk') })}
+        >{t('settings.aiTalk')}</button>
       </div>
       {/if}
     </div>
@@ -1717,7 +1671,7 @@
           {#if sheetPanel === 'outline'}
             <div class="panel-sheet-scroll">{@render outlinePanel(platform.layout === 'phone')}</div>
           {:else}
-            {@render panelChain('100%', platform.layout === 'phone')}
+            {@render panelChain('100%')}
           {/if}
         </div>
       </section>
@@ -1823,14 +1777,17 @@
 
 {#if literaryImportDialogOpen}
   {#await loadLiteraryImportDialog() then { default: LiteraryImportDialog }}
+    {#key literaryImportSource}
     <LiteraryImportDialog
-      onClose={() => { literaryImportDialogOpen = false; }}
+      onClose={() => { literaryImportDialogOpen = false; literaryImportSource = null; }}
       mode={literaryImportMode}
+      initialSource={literaryImportSource}
       projectPath={projectStore.dirPath}
       beforeReplace={prepareLiteraryBookReplacement}
       onProjectCreated={handleLiteraryProjectCreated}
       onBookReplaced={handleLiteraryBookReplaced}
     />
+    {/key}
   {/await}
 {/if}
 
@@ -1942,6 +1899,7 @@
     flex-shrink: 0;
     width: 5px;
     cursor: col-resize;
+    touch-action: none;
     background: var(--novelist-border-subtle, var(--novelist-border));
     transition: background 150ms;
   }
@@ -1950,14 +1908,46 @@
   }
 
   .panel-resize-handle {
+    position: relative;
     flex-shrink: 0;
     width: 4px;
     cursor: col-resize;
+    touch-action: none;
     background: var(--novelist-border-subtle, var(--novelist-border));
     transition: background 150ms;
   }
   .panel-resize-handle:hover {
     background: var(--novelist-accent);
+  }
+
+  /* Touch: the line stays 4px, its grab area reaches 12px into both
+     neighbours, and a grip shows that it can be dragged. */
+  @media (pointer: coarse) {
+    .panel-resize-handle::before {
+      content: '';
+      position: absolute;
+      inset: 0 -12px;
+      z-index: 60;
+    }
+    .panel-resize-handle::after {
+      content: '';
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      z-index: 60;
+      width: 5px;
+      height: 36px;
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--novelist-text-secondary) 55%, transparent);
+      transform: translate(-50%, -50%);
+      pointer-events: none;
+    }
+  }
+  /* The touch toolbar owns the sidebar toggle; the 12px hover tab would only
+     swallow presses meant for the resize grip. */
+  .app-shell-touch .sidebar-toggle-handle,
+  .app-shell-touch .sidebar-reopen-handle {
+    display: none;
   }
 
   .sidebar-edge {
@@ -2162,7 +2152,7 @@
   }
 
   :global(html[data-mobile='true']) .operation-error-toast {
-    top: calc(env(safe-area-inset-top, 0px) + 52px);
+    top: calc(var(--novelist-safe-top, 0px) + 52px);
     right: max(12px, env(safe-area-inset-right, 0px));
     bottom: auto;
     width: min(420px, calc(100vw - 24px));

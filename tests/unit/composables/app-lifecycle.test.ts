@@ -51,12 +51,12 @@ vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: hoisted.getCurrentW
 
 vi.mock('$lib/stores/tabs.svelte', () => ({
   tabsStore: {
+    composingInput: () => undefined,
     get dirtyTabs() { return hoisted.tabsState.dirtyTabs; },
     get activeTab() { return hoisted.tabsState.activeTab; },
     saveAllDirty: () => hoisted.tabsState.saveAllDirty(),
     markSaved: (id: string) => hoisted.tabsState.markSaved(id),
   },
-  getEditorView: () => undefined,
 }));
 
 vi.mock('$lib/stores/project.svelte', async () => {
@@ -855,7 +855,7 @@ describe('[contract] useAppLifecycle — mobile persistence', () => {
   const MOBILE = {
     os: 'ios', is_mobile: true, native_menu: false, multi_window: false, pick_directory: false,
     external_processes: false, self_update: false, cli_shim: false, agent_bridge: false, file_watcher: false,
-    plugin_install: false, export_formats: [],
+    export_formats: [],
   } as const;
 
   async function onMobile() {

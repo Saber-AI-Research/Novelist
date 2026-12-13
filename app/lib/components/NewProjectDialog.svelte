@@ -39,9 +39,11 @@
   }
   let { onClose, onProjectCreated, onLiteraryImport, onBookTranslationImport }: Props = $props();
 
-  let templates = $state<TemplateInfo[]>([LITERARY_TEMPLATE, BOOK_TRANSLATION_TEMPLATE]);
-  let selectedTemplate = $state<TemplateInfo | null>(LITERARY_TEMPLATE);
-  let projectName = $state('My Project');
+  // Always offer a clean writing project, even while user templates are loading.
+  const blank: TemplateInfo = { id: 'blank', name: 'Blank', description: '', category: 'general', builtin: true };
+  let templates = $state<TemplateInfo[]>([blank, LITERARY_TEMPLATE, BOOK_TRANSLATION_TEMPLATE]);
+  let selectedTemplate = $state<TemplateInfo>(blank);
+  let projectName = $state(t('newProject.namePlaceholder'));
   let parentDir = $state('');
   /** Mobile projects always live in the sandbox library (no directory picker). */
   const useLibrary = platform.isMobile;
@@ -64,8 +66,13 @@
 
   let filteredTemplates = $derived.by(() => {
     if (!selectedCategory) return templates;
-    return templates.filter(t => t.category === selectedCategory);
+    return templates.filter(t => (t.category || 'other') === selectedCategory);
   });
+
+  function chooseCategory(category: string | null) {
+    selectedCategory = category;
+    if (!filteredTemplates.some(template => template.id === selectedTemplate.id)) selectedTemplate = filteredTemplates[0] ?? blank;
+  }
 
   // Template icons (simple SVG paths)
   function templateIcon(id: string): string {
@@ -82,6 +89,8 @@
   }
 
   onMount(async () => {
+    nameInput?.focus();
+    nameInput?.select();
     const [parentResult, templatesResult] = await Promise.allSettled([
       useLibrary ? libraryParentDir() : homeDir().then((home) => `${home.replace(/[\\/]$/, '')}/Documents`),
       commands.listTemplates(),
@@ -97,18 +106,11 @@
       ? templatesResult.value.data.filter((template) =>
         template.id !== LITERARY_TEMPLATE_ID && template.id !== BOOK_TRANSLATION_TEMPLATE_ID)
       : [];
-    const selectedId = selectedTemplate?.id;
+    if (!available.some(template => template.id === 'blank')) available.unshift(blank);
     templates = [...available, LITERARY_TEMPLATE, BOOK_TRANSLATION_TEMPLATE];
-    selectedTemplate = templates.find((template) => template.id === selectedId)
-      ?? templates[0]
-      ?? null;
-
-    requestAnimationFrame(() => {
-      if (nameInput) {
-        nameInput.focus();
-        nameInput.select();
-      }
-    });
+    if (selectedCategory && !categories.has(selectedCategory)) selectedCategory = null;
+    selectedTemplate = filteredTemplates.find(template => template.id === selectedTemplate.id)
+      ?? filteredTemplates[0] ?? blank;
   });
 
   async function libraryParentDir(): Promise<string> {
@@ -126,7 +128,7 @@
   }
 
   async function handleCreate() {
-    if (!selectedTemplate || creating) return;
+    if (creating) return;
     if (selectedTemplate.id === LITERARY_TEMPLATE_ID) {
       onLiteraryImport();
       return;
@@ -203,14 +205,16 @@
         <button
           class="category-item"
           class:category-active={selectedCategory === null}
-          onclick={() => selectedCategory = null}
+          aria-pressed={selectedCategory === null}
+          onclick={() => chooseCategory(null)}
         >{t('newProject.allTemplates')}</button>
         {#each [...categories.keys()] as cat}
           <button
             class="category-item"
             class:category-active={selectedCategory === cat}
             data-testid="new-project-category-{cat}"
-            onclick={() => selectedCategory = cat}
+            aria-pressed={selectedCategory === cat}
+            onclick={() => chooseCategory(cat)}
           >{categoryLabel(cat)}</button>
         {/each}
       </div>
@@ -221,8 +225,9 @@
           {#each filteredTemplates as tpl}
             <button
               class="template-card"
-              class:template-selected={selectedTemplate?.id === tpl.id}
+              class:template-selected={selectedTemplate.id === tpl.id}
               data-testid="new-project-template-{tpl.id}"
+              aria-pressed={selectedTemplate.id === tpl.id}
               onclick={() => selectedTemplate = tpl}
               ondblclick={handleCreate}
             >
@@ -245,17 +250,15 @@
           {/each}
         </div>
 
-        {#if selectedTemplate}
-          <div class="template-description">
-            {templateDescription(selectedTemplate)}
-          </div>
-        {/if}
+        <div class="template-description">
+          {templateDescription(selectedTemplate)}
+        </div>
       </div>
     </div>
 
     <!-- Bottom: Project config -->
     <div class="dialog-footer">
-      {#if selectedTemplate?.id !== LITERARY_TEMPLATE_ID && selectedTemplate?.id !== BOOK_TRANSLATION_TEMPLATE_ID}
+      {#if selectedTemplate.id !== LITERARY_TEMPLATE_ID && selectedTemplate.id !== BOOK_TRANSLATION_TEMPLATE_ID}
         <div class="footer-fields">
         <div class="field-row">
           <label class="field-label" for="np-name">{t('newProject.name')}</label>
@@ -295,13 +298,13 @@
         <button
           class="btn-create"
           onclick={handleCreate}
-          disabled={creating || !selectedTemplate || (![LITERARY_TEMPLATE_ID, BOOK_TRANSLATION_TEMPLATE_ID].includes(selectedTemplate.id) && (!projectName.trim() || !parentDir.trim()))}
+          disabled={creating || (![LITERARY_TEMPLATE_ID, BOOK_TRANSLATION_TEMPLATE_ID].includes(selectedTemplate.id) && (!projectName.trim() || !parentDir.trim()))}
         >
           {creating
             ? t('newProject.creating')
-            : selectedTemplate?.id === LITERARY_TEMPLATE_ID
+            : selectedTemplate.id === LITERARY_TEMPLATE_ID
               ? t('literaryImport.continue')
-              : selectedTemplate?.id === BOOK_TRANSLATION_TEMPLATE_ID
+              : selectedTemplate.id === BOOK_TRANSLATION_TEMPLATE_ID
                 ? t('translationImport.continue')
                 : t('newProject.create')}
         </button>
@@ -606,9 +609,12 @@
     bottom: auto;
     height: var(--novelist-vv-height, 100dvh);
   }
+  :global(html[data-layout='tablet']) .dialog-backdrop {
+    padding: var(--novelist-dialog-inset);
+  }
   :global(html[data-layout='tablet']) .dialog {
-    width: min(680px, calc(100vw - 32px));
-    max-height: calc(var(--novelist-vv-height, 100vh) - 32px);
+    width: min(680px, 100%);
+    max-height: 100%;
   }
 
   /* Phone: full-screen sheet; the category column becomes a chip strip. */
@@ -617,7 +623,7 @@
     height: 100%;
     max-height: none;
     box-sizing: border-box;
-    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    padding: var(--novelist-safe-top, 0px) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
     border: 0;
     border-radius: 0;
     box-shadow: none;

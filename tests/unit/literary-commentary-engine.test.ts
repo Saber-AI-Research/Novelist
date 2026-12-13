@@ -16,7 +16,7 @@ import {
   renderedText,
   resolveCaret,
   type LiteraryStudyFile,
-} from '../../plugins/literary-commentary/src/engine';
+} from '$lib/components/chapters/engine';
 
 function study(source = '最终，绝对'): LiteraryStudyFile {
   return normalizeStudyFile({
@@ -242,6 +242,14 @@ describe('literary commentary engine', () => {
     expect(backedUp.stats.correct).toBe(1);
   });
 
+  it('rejects unknown annotations and schemas instead of silently dropping text on edit', () => {
+    const note = { id: 'one', kind: 'comment', text: '保留这条评注', sourceOffset: 0, order: 0 };
+    const chapter = study('甲');
+    expect(() => normalizeStudyFile({ ...chapter, schemaVersion: 2 })).toThrow();
+    expect(() => normalizeStudyFile({ ...chapter, insertions: [note, note] })).toThrow();
+    expect(() => normalizeStudyFile({ ...chapter, insertions: [{ ...note, kind: 'future' }] })).toThrow();
+  });
+
   it('normalizes a corrupt cursor away from the middle of a surrogate pair', () => {
     const normalized = normalizeStudyFile({
       ...study('甲😀乙'),
@@ -253,7 +261,7 @@ describe('literary commentary engine', () => {
 });
 
 /**
- * Comment triggers: the bracket keys reach the plugin as 【, 「, ［ or [
+ * Comment triggers: the bracket keys reach the editor as 【, 「, ［ or [
  * depending on the IME's punctuation mode (macOS Pinyin calls ［ and [ 中括号).
  * Square brackets used to be ordinary text, so pressing the 中括号 key in
  * half-width or English mode wrote a red mistake instead of opening a comment.

@@ -1,4 +1,4 @@
-import { commands, type ViewConfig, type NewFileConfig, type PluginsConfig, type SnapshotConfig } from '$lib/ipc/commands';
+import { commands, type ViewConfig, type NewFileConfig, type SnapshotConfig } from '$lib/ipc/commands';
 import { aiTalkSettings, type AiTalkSettings, type AiTalkProviderProfile, type AiTalkCredentialStorage } from '$lib/components/ai-talk/settings.svelte';
 import { promptPresets, BUILTIN_PRESETS, type PromptPreset } from '$lib/components/ai-talk/presets.svelte';
 import { uiStore } from '$lib/stores/ui.svelte';
@@ -90,7 +90,6 @@ function knownField(key: string): boolean {
   if (VIEW_FIELDS.some((field) => key === `preferences/global/view/${field}`)) return true;
   if (NEW_FILE_FIELDS.some((field) => key === `preferences/global/new_file/${field}`)) return true;
   if (SNAPSHOT_FIELDS.some((field) => key === `preferences/global/snapshot/${field}`)) return true;
-  if (/^preferences\/global\/plugins\/[^/]+$/u.test(key)) return true;
   if (/^shortcuts\/[^/]+$/u.test(key)) return true;
   if (/^ai\/profiles\/[^/]+\/(present|label|baseUrl|apiKey|model|temperature|custom)$/u.test(key)) return true;
   if (/^ai\/prompts\/[^/]+\/(present|name|systemPrompt|icon|temperature|model)$/u.test(key)) return true;
@@ -126,7 +125,6 @@ function validateFields(fields: Fields, categories: Category[], includeSecrets: 
       if (field === 'sort_mode' ? !string(value, 64) || !SORT_MODES.includes(value) : field === 'sidebar_font_size' ? !number(value, 12, 18) || !Number.isInteger(value) : typeof value !== 'boolean') invalid();
     } else if (key.includes('/global/new_file/')) { if (key.endsWith('/template') ? !string(value, 4096) : typeof value !== 'boolean') invalid(); }
     else if (key.includes('/global/snapshot/')) { if (!number(value, 0, 4_294_967_295) || !Number.isInteger(value)) invalid(); }
-    else if (key.includes('/global/plugins/')) { decodeId(key.split('/').at(-1)!); if (typeof value !== 'boolean') invalid(); }
     else if (/^ai\/(profiles|prompts)\//u.test(key)) {
       const [, group, encoded, field] = key.split('/'); decodeId(encoded);
       if (field === 'present' ? value !== true : field === 'temperature' ? !number(value, 0, 2) : field === 'custom' ? typeof value !== 'boolean' : field === 'baseUrl' ? !validAiUrl(value) : !string(value, field === 'apiKey' ? 8192 : 65_536)) invalid();
@@ -187,7 +185,6 @@ async function capture(categories: Category[], includeSecrets: boolean): Promise
     for (const [section, names] of [['view', VIEW_FIELDS], ['new_file', NEW_FILE_FIELDS], ['snapshot', SNAPSHOT_FIELDS]] as const) {
       for (const field of names) { const value = (result.data[section] as Record<string, JsonValue>)[field]; if (value !== undefined && value !== null) fields[`preferences/global/${section}/${field}`] = value; }
     }
-    for (const [id, enabled] of Object.entries(result.data.plugins.enabled ?? {})) fields[`preferences/global/plugins/${idPart(id)}`] = enabled;
   }
   if (categories.includes('shortcuts')) {
     for (const [id, binding] of Object.entries(shortcutsStore.overrides)) {
@@ -253,7 +250,7 @@ export function captureConfiguration(categories: Category[], includeSecrets: boo
   return exclusive(async () => { await recover(); return capture(categories, includeSecrets); });
 }
 
-type GlobalSections = { view: ViewConfig | null; new_file: NewFileConfig | null; plugins: PluginsConfig | null; snapshot: SnapshotConfig | null };
+type GlobalSections = { view: ViewConfig | null; new_file: NewFileConfig | null; snapshot: SnapshotConfig | null };
 type AiStorage = AiTalkCredentialStorage;
 type Undo = {
   version: 1;
@@ -266,7 +263,7 @@ type Undo = {
 };
 
 async function writeGlobal(sections: GlobalSections): Promise<void> {
-  const result = await commands.writeGlobalSettings(sections.view, sections.new_file, sections.plugins, sections.snapshot);
+  const result = await commands.writeGlobalSettings(sections.view, sections.new_file, sections.snapshot);
   if (result.status !== 'ok') throw new Error('settings_restore_failed');
 }
 async function rollback(undo: Undo): Promise<void> {
@@ -338,17 +335,16 @@ export function applyConfiguration(fields: Fields, categories: Category[], inclu
       const result = await commands.getGlobalSettings();
       if (result.status !== 'ok') throw new Error('settings_capture_failed');
       const raw = result.data;
-      undo.preferences = { global: { view: clone(raw.view), new_file: clone(raw.new_file), plugins: clone(raw.plugins), snapshot: clone(raw.snapshot) }, editor: clone(uiStore.editorSettings), theme: uiStore.themeId, language: i18n.locale };
+      undo.preferences = { global: { view: clone(raw.view), new_file: clone(raw.new_file), snapshot: clone(raw.snapshot) }, editor: clone(uiStore.editorSettings), theme: uiStore.themeId, language: i18n.locale };
       const view = Object.fromEntries(VIEW_FIELDS.map((field) => [field, incoming[`preferences/global/view/${field}`] ?? null])) as NonNullable<GlobalSections['view']>;
       const newFile = { ...raw.new_file, ...Object.fromEntries(NEW_FILE_FIELDS.map((field) => [field, incoming[`preferences/global/new_file/${field}`] ?? null])) } as NonNullable<GlobalSections['new_file']>;
       const snapshot = Object.fromEntries(SNAPSHOT_FIELDS.map((field) => [field, incoming[`preferences/global/snapshot/${field}`] ?? null])) as NonNullable<GlobalSections['snapshot']>;
-      const enabled = Object.fromEntries(Object.entries(incoming).filter(([key]) => key.startsWith('preferences/global/plugins/')).map(([key, value]) => [decodeId(key.split('/').at(-1)!), value as boolean]));
       const editor = { ...uiStore.editorDefaults, ...Object.fromEntries(EDITOR_FIELDS.filter((field) => own(incoming, `preferences/editor/${field}`)).map((field) => [field, incoming[`preferences/editor/${field}`]])) };
       const theme = (incoming['preferences/theme'] ?? 'system') as string;
       const language = (incoming['preferences/language'] ?? 'en') as string;
       if (theme !== 'system' && !getThemeById(theme)) { await preserve('preferences/theme', theme, false); fallbacks['preferences/theme'] = uiStore.themeId; }
       if (!['en', 'zh-CN'].includes(language)) { await preserve('preferences/language', language, false); fallbacks['preferences/language'] = i18n.locale; }
-      preferences = { global: { view, new_file: newFile, plugins: { enabled }, snapshot }, editor, theme: theme === 'system' || getThemeById(theme) ? theme : uiStore.themeId, language: language === 'en' || language === 'zh-CN' ? language : i18n.locale };
+      preferences = { global: { view, new_file: newFile, snapshot }, editor, theme: theme === 'system' || getThemeById(theme) ? theme : uiStore.themeId, language: language === 'en' || language === 'zh-CN' ? language : i18n.locale };
     }
 
     let shortcuts: Record<string, string> | undefined;
@@ -460,5 +456,5 @@ export function fieldLabel(key: string): string {
   const field = key.split('/').at(-1)!;
   if (field === 'remote_directory') return `${prefix} · Application folder`;
   const names: Record<string, string> = { apiKey: 'API key', baseUrl: 'Provider URL', systemPrompt: 'System prompt', activeProfileId: 'Active connection', includeCurrentFile: 'Include current file', includeSelection: 'Include selection', password: 'Password', endpoint: 'Server URL', username: 'Username', present: key.includes('/prompts/') ? 'Prompt' : 'Connection', label: 'Connection name', model: 'Model', temperature: 'Temperature', custom: 'Custom connection', name: 'Prompt name', icon: 'Prompt icon', theme: 'Theme', language: 'Language', fontFamily: 'Editor font', fontSize: 'Font size', lineHeight: 'Line height', maxWidth: 'Editor width', autoSaveMinutes: 'Autosave interval', indentStyle: 'Indentation', highlightMatches: 'Highlight matches', renderImages: 'Show images', sort_mode: 'File sorting', show_hidden_files: 'Show hidden files', wrap_file_names: 'Wrap file names', sidebar_font_size: 'Sidebar font size', template: 'New-file template', detect_from_folder: 'Detect chapter numbering', auto_rename_from_h1: 'Rename from heading', max_count: 'Snapshot count', min_interval_minutes: 'Snapshot interval' };
-  return `${prefix} · ${names[field] ?? (key.includes('/plugins/') ? 'Plugin preference' : key.includes('/hiddenPrompts/') ? 'Hidden built-in prompt' : 'Saved setting')}`;
+  return `${prefix} · ${names[field] ?? (key.includes('/hiddenPrompts/') ? 'Hidden built-in prompt' : 'Saved setting')}`;
 }

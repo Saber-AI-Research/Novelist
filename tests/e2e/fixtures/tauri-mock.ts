@@ -26,7 +26,6 @@ export function mockPlatformCapabilities(platform: MockPlatform) {
     cli_shim: !mobile,
     agent_bridge: !mobile,
     file_watcher: !mobile,
-    plugin_install: platform !== 'ios',
     export_formats: mobile ? ['markdown', 'html'] : ['html', 'pdf', 'docx', 'epub'],
   };
 }
@@ -223,6 +222,7 @@ export function buildTauriMockScript(config: TauriMockConfig): string {
       const platformCapabilities = ${JSON.stringify(mockPlatformCapabilities(config.platform ?? 'macos'))};
       const libraryRoot = ${JSON.stringify(config.projectDir.slice(0, config.projectDir.lastIndexOf('/')) || '/')};
       const stagedImports = {};
+      const openedDocuments = [];
       const importedLibraryProjects = [];
       const sharedFiles = [];
       let shareError = null;
@@ -288,9 +288,9 @@ export function buildTauriMockScript(config: TauriMockConfig): string {
       function readMockGlobal() {
         try {
           const raw = localStorage.getItem(MOCK_GLOBAL_SETTINGS_KEY);
-          return raw ? JSON.parse(raw) : { view: {}, new_file: {}, plugins: { enabled: {} } };
+          return raw ? JSON.parse(raw) : { view: {}, new_file: {} };
         } catch {
-          return { view: {}, new_file: {}, plugins: { enabled: {} } };
+          return { view: {}, new_file: {} };
         }
       }
       function writeMockGlobal(s) {
@@ -347,12 +347,10 @@ export function buildTauriMockScript(config: TauriMockConfig): string {
 
       function resolveMockEffective(dir) {
         const g = readMockGlobal();
-        const p = dir ? (readMockProject(dir) || { view: {}, new_file: {}, plugins: { enabled: {} } }) : null;
+        const p = dir ? (readMockProject(dir) || { view: {}, new_file: {} }) : null;
         const pickSyncedView = (k, d) => (p && p.view && p.view[k] != null) ? p.view[k] : (g.view && g.view[k] != null ? g.view[k] : d);
         const pickLocalView = (k, d) => (g.view && g.view[k] != null) ? g.view[k] : d;
         const pickNF = (k, d) => (p && p.new_file && p.new_file[k] != null) ? p.new_file[k] : (g.new_file && g.new_file[k] != null ? g.new_file[k] : d);
-        const enabled = { ...(g.plugins?.enabled || {}) };
-        if (p && p.plugins?.enabled) Object.assign(enabled, p.plugins.enabled);
         const baseOutline = (projectConfig && typeof projectConfig === 'object' && Array.isArray(projectConfig.outline?.order))
           ? projectConfig.outline.order
           : [];
@@ -372,7 +370,6 @@ export function buildTauriMockScript(config: TauriMockConfig): string {
             default_dir: pickNF('default_dir', null),
             last_used_dir: pickNF('last_used_dir', null),
           },
-          plugins: { enabled },
           snapshot: {
             max_count: snapshotMaxCount,
             min_interval_minutes: snapshotMinIntervalMinutes,
@@ -414,48 +411,6 @@ export function buildTauriMockScript(config: TauriMockConfig): string {
         localStorage.setItem(namingStorageKey(project, newPath), JSON.stringify(state));
         return true;
       }
-      const scaffoldedPlugins = [
-        // Pre-registered built-in plugins so file-handler routing works in tests.
-        {
-          id: 'kanban', name: 'Kanban', version: '0.1.0',
-          description: 'Trello-style kanban board editor',
-          author: 'Novelist Team', enabled: true, builtin: true,
-          path: '/mock/home/.novelist/plugins/kanban',
-          permissions: ['read', 'write', 'ui'],
-          ui: { type: 'file-handler', entry: 'index.html', label: 'Kanban', file_extensions: ['.kanban'] },
-        },
-        {
-          id: 'literary-commentary', name: 'Literary Commentary', version: '0.2.5',
-          description: 'Transcription and inline literary commentary',
-          author: 'Novelist Team', enabled: false, builtin: true,
-          path: '/mock/home/.novelist/plugins/literary-commentary',
-          permissions: ['read', 'write', 'ui'],
-          ui: {
-            type: 'file-handler',
-            entry: 'index.html',
-            label: 'Literary Commentary',
-            file_extensions: ['.litstudy'],
-            creatable: false,
-            requires_app_reload: false,
-          },
-        },
-        {
-          id: 'book-translation', name: 'Book Translation', version: '0.1.0',
-          description: 'Translate imported books with aligned references',
-          author: 'Novelist Team', enabled: false, builtin: true,
-          path: '/mock/home/.novelist/plugins/book-translation',
-          permissions: ['read', 'write', 'ui', 'ai:http'],
-          ui: {
-            type: 'file-handler',
-            entry: 'index.html',
-            label: 'Book Translation',
-            file_extensions: ['.novtrans'],
-            creatable: false,
-            requires_app_reload: false,
-          },
-        },
-      ];
-      const builtinScaffoldedPluginCount = scaffoldedPlugins.length;
 
       function ensureMtime(entry) {
         if (entry && typeof entry.mtime !== 'number') entry.mtime = Date.now();
@@ -734,7 +689,7 @@ export function buildTauriMockScript(config: TauriMockConfig): string {
             return p;
           }
           case 'create_scratch_file': {
-            const p = '/tmp/scratch-' + Date.now() + '.md';
+            const p = '/tmp/novelist_scratch_' + Date.now() + '.md';
             fileContents[p] = '';
             return p;
           }
@@ -906,6 +861,7 @@ export function buildTauriMockScript(config: TauriMockConfig): string {
             stagedImports[staged] = { name: safeName, bytes, text: new TextDecoder().decode(bytes) };
             return staged;
           }
+          case 'take_opened_documents': return openedDocuments.splice(0);
           case 'import_library_project': {
             const staged = stagedImports[args.archivePath];
             if (!staged) throw new Error('archive is not a staged import: ' + args.archivePath);
@@ -1203,26 +1159,6 @@ export function buildTauriMockScript(config: TauriMockConfig): string {
            case 'publish_to_wordpress_self_hosted': return nextPublishResult('wordpress_self_hosted', args.input);
           case 'publish_to_wordpress_com': return nextPublishResult('wordpress_com', args.input);
           case 'publish_to_medium': return nextPublishResult('medium', args.input);
-          case 'list_plugins': return scaffoldedPlugins.slice();
-          case 'set_plugin_enabled': {
-            const plugin = scaffoldedPlugins.find(candidate => candidate.id === args.pluginId);
-            if (!plugin) throw new Error('Plugin not found: ' + args.pluginId);
-            plugin.enabled = !!args.enabled;
-            return null;
-          }
-          case 'get_plugin_commands': return [];
-          case 'scaffold_plugin': {
-            const id = args.id;
-            const name = args.displayName || id;
-            const p = '/mock/home/.novelist/plugins/' + id;
-            scaffoldedPlugins.push({
-              id, name, version: '0.1.0', description: '', author: '',
-              enabled: false, builtin: false, path: p, permissions: [],
-            });
-            return p;
-          }
-          case 'get_plugins_dir': return '/mock/home/.novelist/plugins';
-          case 'load_plugin': case 'unload_plugin': case 'reload_plugin': case 'set_plugin_document_state': return null;
           case 'inspect_literary_source': return {
             title: literaryOverview.title,
             author: literaryOverview.author,
@@ -1649,22 +1585,20 @@ export function buildTauriMockScript(config: TauriMockConfig): string {
             const current = readMockGlobal();
             if (args.view != null) current.view = args.view;
             if (args.newFile != null) current.new_file = args.newFile;
-            if (args.plugins != null) current.plugins = args.plugins;
             if (args.snapshot != null) applySnapshotPatch(args.snapshot);
             writeMockGlobal(current);
             return null;
           }
           case 'write_project_settings': {
-            const current = readMockProject(args.dirPath) || { view: {}, new_file: {}, plugins: { enabled: {} } };
+            const current = readMockProject(args.dirPath) || { view: {}, new_file: {} };
             if (args.view != null) current.view = args.view;
             if (args.newFile != null) current.new_file = args.newFile;
-            if (args.plugins != null) current.plugins = args.plugins;
             if (args.snapshot != null) applySnapshotPatch(args.snapshot);
             writeMockProject(args.dirPath, current);
             return null;
           }
           case 'write_directory_view': {
-            const current = readMockProject(args.dirPath) || { view: {}, new_file: {}, plugins: { enabled: {} } };
+            const current = readMockProject(args.dirPath) || { view: {}, new_file: {} };
             current.view = current.view || {};
             if (args.sortMode != null) current.view.sort_mode = args.sortMode;
             if (args.showHiddenFiles != null) current.view.show_hidden_files = args.showHiddenFiles;
@@ -1685,7 +1619,6 @@ export function buildTauriMockScript(config: TauriMockConfig): string {
               ...base,
               view: p?.view ?? {},
               new_file: p?.new_file ?? {},
-              plugins: p?.plugins ?? { enabled: {} },
             };
           }
           case 'list_ai_sessions': {
@@ -1802,7 +1735,6 @@ export function buildTauriMockScript(config: TauriMockConfig): string {
               publishChannelCount: publishChannels.length,
               publishResponseCount: publishResponses.length,
               templateCount: Object.keys(mockTemplates).length,
-              scaffoldedPluginCount: Math.max(0, scaffoldedPlugins.length - builtinScaffoldedPluginCount),
               eventListenerCount: Object.values(eventListeners).reduce((count, listeners) => count + listeners.length, 0),
                pendingWaiterCount: blockedReadWaiters.length
                  + publishCoverLoadWaiters.length
@@ -1834,6 +1766,20 @@ export function buildTauriMockScript(config: TauriMockConfig): string {
               window['_' + h]({ event, payload });
             }
           }
+        },
+        // "Open in Novelist": what the system hands over, already staged by Rust.
+        handOver(documents) {
+          for (const document of documents) {
+            if (document.kind === 'staged') {
+              const bytes = document.base64 ? stagedBytes(document.base64) : new TextEncoder().encode(document.text || '');
+              const path = '/mock/cache/imports/' + Object.keys(stagedImports).length + '-' + document.name;
+              stagedImports[path] = { name: document.name, bytes, text: new TextDecoder().decode(bytes) };
+              openedDocuments.push({ kind: 'staged', path, name: document.name });
+            } else {
+              openedDocuments.push(document);
+            }
+          }
+          this.emitEvent('documents-opened', null);
         },
         openProject(dirPath, newFiles) {
           projectDir = dirPath;
@@ -1916,13 +1862,6 @@ export function buildTauriMockScript(config: TauriMockConfig): string {
             for (const event of Object.keys(eventListeners)) delete eventListeners[event];
             nextEventListenerId = 1;
             for (const key of Object.keys(mockTemplates)) delete mockTemplates[key];
-            scaffoldedPlugins.length = builtinScaffoldedPluginCount;
-            const literaryPlugin = scaffoldedPlugins.find(plugin => plugin.id === 'literary-commentary');
-            if (literaryPlugin) literaryPlugin.enabled = false;
-            const kanbanPlugin = scaffoldedPlugins.find(plugin => plugin.id === 'kanban');
-            if (kanbanPlugin) kanbanPlugin.enabled = true;
-            const bookTranslationPlugin = scaffoldedPlugins.find(plugin => plugin.id === 'book-translation');
-            if (bookTranslationPlugin) bookTranslationPlugin.enabled = false;
 
              publishChannels = [];
              deferredPublishSettingsReadCount = 0;
@@ -2212,12 +2151,6 @@ export function buildTauriMockScript(config: TauriMockConfig): string {
         metadata: {
           currentWindow: { label: mockWindowLabel },
           currentWebview: { label: mockWindowLabel, windowLabel: mockWindowLabel },
-        },
-        convertFileSrc(filePath) {
-          // A plain browser has no asset: scheme, and WebKit logs an error when a
-          // sandboxed plugin iframe navigates to an unregistered one. about:blank
-          // loads silently; specs that serve a real plugin override this.
-          return 'about:blank#asset=' + encodeURIComponent(filePath);
         },
       };
 
