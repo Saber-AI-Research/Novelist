@@ -30,6 +30,7 @@ const CHAPTER_1 = `${MOCK_PROJECT_DIR}/Chapter 1.md`;
 /** Test seams installed by App.svelte and the Tauri mock. */
 type ShellTestWindow = Window & {
   __test_api__: {
+    openFile(path: string): Promise<void>;
     getActiveEditor(): { filePath: string; view: { state: { doc: { toString(): string } } } } | null;
     setActiveEditorDocument(content: string, selection: { anchor: number; head: number }): Promise<void>;
   };
@@ -116,6 +117,93 @@ test.describe('mobile shell', () => {
     await app.getByTestId('format-editor-undo').tap();
     await app.getByTestId('format-editor-undo').tap();
     await expect.poll(() => activeDocument(app)).toBe('你好 world');
+  });
+
+  test('long chapter names keep the status row above the phone panel bar', async ({ app }, testInfo) => {
+    await openLibraryProject(app);
+    await openChapter(app);
+    const filename = '同步检查-很长的章节名称用于验证手机底部状态栏不会换行重叠.md';
+    await app.evaluate(async ({ dir, filename }) => {
+      const host = window as unknown as ShellTestWindow & {
+        __TAURI_INTERNALS__: { invoke(command: string, args: Record<string, unknown>): Promise<unknown> };
+      };
+      const path = await host.__TAURI_INTERNALS__.invoke('create_file', { parentDir: dir, filename }) as string;
+      await host.__test_api__.openFile(path);
+    }, { dir: MOCK_PROJECT_DIR, filename });
+    await setActiveDocument(app, '# 同步检查\n\n仅供界面回归检查。', 0, 0);
+    // Opening/replacing the editor restores focus on its next animation frame.
+    // Use the rendered control after that mount instead of racing it with a
+    // programmatic blur before first paint.
+    await app.getByTestId('format-hide-keyboard').tap();
+    await expect(app.getByTestId('mobile-panel-bar')).toBeVisible();
+    for (const width of [360, 390, 430]) {
+      await app.setViewportSize({ width, height: 844 });
+      const status = app.getByTestId('status-bar');
+      await expect(status).toBeVisible();
+      await expect(app.getByTestId('status-file-name')).toHaveText(filename);
+      await expect.poll(async () => status.evaluate(el => el.scrollHeight <= el.clientHeight + 1)).toBe(true);
+      const row = await status.boundingBox();
+      const bar = await app.getByTestId('mobile-panel-bar').boundingBox();
+      const words = await app.getByTestId('status-word-count').boundingBox();
+      expect(row).not.toBeNull(); expect(bar).not.toBeNull(); expect(words).not.toBeNull();
+      expect(bar!.y).toBeGreaterThanOrEqual(row!.y + row!.height - 1);
+      expect(words!.y + words!.height).toBeLessThanOrEqual(row!.y + row!.height + 1);
+      await app.screenshot({ path: testInfo.outputPath(`footer-${width}.png`) });
+    }
+  });
+
+  test('writing and sharing controls retain platform touch areas on narrow screens', async ({ app, mockPlatform }, testInfo) => {
+    await openLibraryProject(app);
+    await openChapter(app);
+    await blurEditor(app);
+    const minimum = mockPlatform === 'android' ? 48 : 44;
+    for (const width of [320, 354, 430]) {
+      await app.setViewportSize({ width, height: 844 });
+      for (const id of ['mobile-files-button', 'mobile-new-file', 'mobile-sync', 'mobile-palette', 'mobile-settings', 'share-menu-pane-1', 'tab-close-Chapter 1.md', 'toggle-outline']) {
+        const control = app.getByTestId(id);
+        await expect(control).toBeVisible();
+        const box = await control.boundingBox();
+        expect(box!.width, id).toBeGreaterThanOrEqual(minimum - 0.1);
+        expect(box!.height, id).toBeGreaterThanOrEqual(minimum - 0.1);
+        expect(box!.x, id).toBeGreaterThanOrEqual(-0.1);
+        expect(box!.x + box!.width, id).toBeLessThanOrEqual(width + 0.1);
+      }
+      await app.getByTestId('share-menu-pane-1').tap();
+      await expect(app.getByTestId('share-menu-pane-1')).toHaveAttribute('aria-expanded', 'true');
+      for (const item of await app.getByRole('menuitem').all()) {
+        expect((await item.boundingBox())!.height).toBeGreaterThanOrEqual(minimum - 0.1);
+      }
+      await app.getByTestId('share-menu-pane-1').tap();
+    }
+    await app.screenshot({ path: testInfo.outputPath('touch-controls.png') });
+  });
+
+  test('phone sync settings show one panel at a time and fold advanced options', async ({ app }, testInfo) => {
+    await openLibraryProject(app);
+    await app.getByTestId('mobile-settings').tap();
+    await expect(app.getByTestId('settings-overlay')).toBeVisible();
+    test.skip(!(await app.getByTestId('settings-phone-header').isVisible()), 'phone layout only');
+    await app.getByTestId('settings-section-sync').tap();
+
+    const panes = app.getByTestId('settings-sync-panes');
+    await expect(panes).toBeVisible();
+    await expect(app.getByTestId('settings-sync-pane-cloud')).toHaveAttribute('aria-selected', 'true');
+    await expect(app.getByTestId('cloud-account-panel')).toBeVisible();
+    await expect(app.getByTestId('account-panel')).toHaveCount(0);
+    await expect(app.getByTestId('cloud-remote-directory')).toBeHidden();
+    await app.screenshot({ path: testInfo.outputPath('sync-cloud.png') });
+
+    await app.getByTestId('settings-sync-pane-account').tap();
+    await expect(app.getByTestId('account-panel')).toBeVisible();
+    await expect(app.getByTestId('cloud-account-panel')).toHaveCount(0);
+    await app.screenshot({ path: testInfo.outputPath('sync-account.png') });
+
+    await app.getByTestId('settings-sync-pane-project').tap();
+    await expect(app.getByTestId('sync-webdav-url')).toBeVisible();
+    await expect(app.getByTestId('sync-remote-directory')).toBeHidden();
+    await app.screenshot({ path: testInfo.outputPath('sync-project.png') });
+    await app.getByTestId('sync-advanced').locator('summary').tap();
+    await expect(app.getByTestId('sync-remote-directory')).toBeVisible();
   });
 
   test('AI Talk opens as a sheet (or docked panel on wide iPads) with an accessible close', async ({ app }) => {
@@ -219,6 +307,106 @@ test.describe('mobile shell', () => {
     await expect(app.getByTestId('settings-overlay')).toHaveCount(0);
 
     expect(await back()).toBe(false);
+  });
+
+  test('system Back dismisses share and publishing layers before leaving the editor', async ({ app, mockState }) => {
+    const back = () => app.evaluate(() => (window as unknown as ShellTestWindow).__novelistBack());
+    await mockState.setPublishChannels([{ id: 'medium-back-test', name: 'Medium test', platform: 'medium', token: 'mock-token' }]);
+    await openLibraryProject(app);
+    await openChapter(app);
+    await blurEditor(app);
+    const share = app.getByTestId('share-menu-pane-1');
+    await share.tap();
+    await app.keyboard.press('Escape');
+    await expect(share).toHaveAttribute('aria-expanded', 'false');
+    await expect(share).toBeFocused();
+    await share.tap();
+    await expect(share).toHaveAttribute('aria-expanded', 'true');
+    expect(await back()).toBe(true);
+    await expect(share).toHaveAttribute('aria-expanded', 'false');
+    expect(await back()).toBe(false);
+
+    await share.tap();
+    await app.getByRole('menuitem').filter({ hasText: 'Medium test' }).tap();
+    const dialog = app.getByRole('dialog', { name: 'Publish', exact: true });
+    await expect(dialog).toBeVisible();
+    await app.getByTestId('publish-submit').focus();
+    await app.keyboard.press('Tab');
+    await expect(dialog.locator('input[value="online"]')).toBeFocused();
+    await app.keyboard.press('Shift+Tab');
+    await expect(app.getByTestId('publish-submit')).toBeFocused();
+    expect(await back()).toBe(true);
+    await expect(dialog).toHaveCount(0);
+    expect(await back()).toBe(false);
+  });
+
+  test('a delayed chapter open respects focus already moved into settings', async ({ app, mockState }) => {
+    await openLibraryProject(app);
+    await openChapter(app);
+    await expect(app.locator('.cm-content')).toBeFocused();
+    const chapter = `${MOCK_PROJECT_DIR}/Chapter 2.md`;
+    await mockState.setReadFileBlocked(chapter, true);
+    if (isCompact(app)) await app.getByTestId('mobile-files-button').tap();
+    await app.getByTestId('sidebar-file-Chapter 2.md').tap();
+    await app.getByTestId('mobile-settings').tap();
+    const settingsControl = app.getByTestId('settings-section-theme');
+    await expect(settingsControl).toBeVisible();
+    await settingsControl.focus();
+    await mockState.setReadFileBlocked(chapter, false);
+    await expect.poll(() => activeFilePath(app)).toBe(chapter);
+    await app.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await expect(settingsControl).toBeFocused();
+  });
+
+  test('Back waits for a publish draft to save and keeps its text', async ({ app, mockState }) => {
+    const back = () => app.evaluate(() => (window as unknown as ShellTestWindow).__novelistBack());
+    await mockState.setPublishChannels([{ id: 'medium-persist-test', name: 'Medium test', platform: 'medium', token: 'mock-token' }]);
+    await openLibraryProject(app);
+    await openChapter(app);
+    await app.getByTestId('share-menu-pane-1').tap();
+    await app.getByRole('menuitem').filter({ hasText: 'Medium test' }).tap();
+    const dialog = app.getByRole('dialog', { name: 'Publish', exact: true });
+    await expect(dialog).toBeVisible();
+    await mockState.setPublishDraftWritesBlocked(true);
+    await app.locator('#pub-title').fill('返回时保留这份发布草稿');
+    expect(await back()).toBe(true);
+    await expect(dialog).toBeVisible();
+    expect(await back()).toBe(true);
+    await expect(dialog).toBeVisible();
+    await mockState.setPublishDraftWritesBlocked(false);
+    await expect(dialog).toHaveCount(0);
+    await app.getByTestId('share-menu-pane-1').tap();
+    await app.getByRole('menuitem').filter({ hasText: 'Medium test' }).tap();
+    await expect(app.locator('#pub-title')).toHaveValue('返回时保留这份发布草稿');
+    // No publish action is invoked by any of the close/reopen paths.
+    expect((await mockState.getInvokeCalls()).filter(c => c.command.startsWith('publish_to_'))).toHaveLength(0);
+  });
+
+  test('publish controls stay usable when a phone keyboard shrinks the visual viewport', async ({ app, mockState, mockPlatform }, testInfo) => {
+    await mockState.setPublishChannels([{ id: 'medium-layout-test', name: 'Medium test', platform: 'medium', token: 'mock-token' }]);
+    await app.setViewportSize({ width: 354, height: 844 });
+    await openLibraryProject(app);
+    await openChapter(app);
+    await app.getByTestId('share-menu-pane-1').tap();
+    await app.getByRole('menuitem').filter({ hasText: 'Medium test' }).tap();
+    const dialog = app.getByRole('dialog', { name: 'Publish', exact: true });
+    await expect(dialog).toBeVisible();
+    const minimum = mockPlatform === 'android' ? 48 : 44;
+    const close = dialog.locator('.close-button');
+    for (const button of [close, app.getByTestId('publish-submit')]) {
+      const box = await button.boundingBox();
+      expect(box!.width).toBeGreaterThanOrEqual(minimum - 0.1);
+      expect(box!.height).toBeGreaterThanOrEqual(minimum - 0.1);
+    }
+    expect(await app.locator('#pub-title').evaluate(el => parseFloat(getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(16);
+    await app.evaluate(() => document.documentElement.style.setProperty('--novelist-vv-height', '360px'));
+    const box = await dialog.boundingBox();
+    expect(box!.y).toBeGreaterThanOrEqual(0);
+    expect(box!.y + box!.height).toBeLessThanOrEqual(360.1);
+    await expect(close).toBeInViewport();
+    await app.screenshot({ path: testInfo.outputPath('publish-keyboard-layout.png') });
+    await close.tap();
+    await expect(dialog).toHaveCount(0);
   });
 
   test('backgrounding the app flushes the edited chapter', async ({ app, mockState }) => {

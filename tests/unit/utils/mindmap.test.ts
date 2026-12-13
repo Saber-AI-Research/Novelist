@@ -40,27 +40,28 @@ describe('applyFoldLevel', () => {
     expect(root.children?.[1].payload?.fold).toBe(0);
   });
 
-  it('folds every node at or deeper than the given level when it has children', () => {
-    const root = makeTree();
-    applyFoldLevel(root, 1);
+  it('folds the first node with children at or deeper than the level and returns the root', () => {
+    const level1 = makeTree();
+    applyFoldLevel(level1, 1);
     // root (depth 0) < 1 → expanded
-    expect(root.payload?.fold).toBe(0);
+    expect.soft(level1.payload?.fold, 'level 1: root').toBe(0);
     // A (depth 1) has children → folded
-    expect(root.children?.[0].payload?.fold).toBe(1);
+    expect.soft(level1.children?.[0].payload?.fold, 'level 1: A').toBe(1);
     // B (depth 1) leaf → no fold applied (stays 0 because payload existed)
-    expect(root.children?.[1].payload?.fold).toBe(0);
-  });
+    expect.soft(level1.children?.[1].payload?.fold, 'level 1: B').toBe(0);
 
-  it('leaves deeper nodes expanded but folds the first node above them', () => {
-    const root = makeTree();
-    applyFoldLevel(root, 2);
+    // Level 2 leaves deeper nodes expanded but folds the first node above them.
+    const level2 = makeTree();
+    const returned = applyFoldLevel(level2, 2);
+    // returns the root for chaining
+    expect.soft(returned, 'level 2: chaining').toBe(level2);
     // depth 0,1 → expanded
-    expect(root.payload?.fold).toBe(0);
-    expect(root.children?.[0].payload?.fold).toBe(0);
+    expect.soft(level2.payload?.fold, 'level 2: root').toBe(0);
+    expect.soft(level2.children?.[0].payload?.fold, 'level 2: A').toBe(0);
     // A1 (depth 2) has a child → folded
-    expect(root.children?.[0].children?.[0].payload?.fold).toBe(1);
+    expect.soft(level2.children?.[0].children?.[0].payload?.fold, 'level 2: A1').toBe(1);
     // A2 (depth 2) leaf → stays expanded
-    expect(root.children?.[0].children?.[1].payload?.fold).toBe(0);
+    expect.soft(level2.children?.[0].children?.[1].payload?.fold, 'level 2: A2').toBe(0);
   });
 
   it('never folds leaf nodes regardless of their depth', () => {
@@ -85,11 +86,5 @@ describe('applyFoldLevel', () => {
     applyFoldLevel(root, 1);
     expect(root.children?.[0].payload).toBeDefined();
     expect(root.children?.[0].payload?.fold).toBe(1);
-  });
-
-  it('returns the root for chaining', () => {
-    const root = makeTree();
-    const returned = applyFoldLevel(root, 2);
-    expect(returned).toBe(root);
   });
 });

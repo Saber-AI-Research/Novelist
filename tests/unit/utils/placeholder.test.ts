@@ -2,9 +2,8 @@ import { describe, it, expect } from 'vitest';
 import { parseTemplate, renderTemplate, isPlaceholder, inferNextName, renameFromH1, isTemplateTitlePlaceholder, renameFromTemplateTitleSlot } from '$lib/utils/placeholder';
 
 describe('parseTemplate', () => {
-  it('parses Untitled {N}', () => {
-    const t = parseTemplate('Untitled {N}');
-    expect(t).toEqual({
+  it('parses number and title slots into prefix, suffix and slot info', () => {
+    expect.soft(parseTemplate('Untitled {N}'), 'Untitled {N}').toEqual({
       raw: 'Untitled {N}',
       hasNumberSlot: true,
       prefix: 'Untitled ',
@@ -13,10 +12,8 @@ describe('parseTemplate', () => {
       titleSlotPosition: null,
       forceStyle: null,
     });
-  });
-  it('parses {title} alone as a title-only template', () => {
-    const t = parseTemplate('{title}');
-    expect(t).toEqual({
+    // {title} alone is a title-only template
+    expect.soft(parseTemplate('{title}'), '{title}').toEqual({
       raw: '{title}',
       hasNumberSlot: false,
       prefix: '',
@@ -25,204 +22,135 @@ describe('parseTemplate', () => {
       titleSlotPosition: null,
       forceStyle: null,
     });
-  });
-  it('rejects a template with no slot at all', () => {
-    expect(parseTemplate('no number')).toBeNull();
-  });
-  it('parses 第{N}章', () => {
-    const t = parseTemplate('第{N}章');
-    expect(t?.prefix).toBe('第');
-    expect(t?.suffix).toBe('章');
-    expect(t?.hasTitleSlot).toBe(false);
-  });
-  it('parses Chapter {N}', () => {
-    const t = parseTemplate('Chapter {N}');
-    expect(t?.prefix).toBe('Chapter ');
-    expect(t?.suffix).toBe('');
-  });
-  it('parses {N}-{title}', () => {
-    const t = parseTemplate('{N}-{title}');
-    expect(t?.prefix).toBe('');
-    expect(t?.suffix).toBe('-{title}');
-    expect(t?.hasTitleSlot).toBe(true);
-    expect(t?.titleSlotPosition).toBe('after');
-  });
-  it('rejects template missing {N}', () => {
-    expect(parseTemplate('no number')).toBeNull();
-  });
-  it('rejects template with multiple {N}', () => {
-    expect(parseTemplate('{N}-{N}')).toBeNull();
-  });
-  it('rejects empty', () => {
-    expect(parseTemplate('')).toBeNull();
+    for (const [template, fields] of [
+      ['第{N}章', { prefix: '第', suffix: '章', hasTitleSlot: false }],
+      ['Chapter {N}', { prefix: 'Chapter ', suffix: '' }],
+      ['{N}-{title}', { prefix: '', suffix: '-{title}', hasTitleSlot: true, titleSlotPosition: 'after' }],
+    ] as const) {
+      expect.soft(parseTemplate(template), template).toMatchObject(fields);
+    }
   });
 
   // Extended placeholder tokens for forced style / padding ({3N}, {CN}, {rN}).
-  it('parses {2N} as Arabic width 2', () => {
-    const t = parseTemplate('{2N}-{title}');
-    expect(t?.forceStyle).toEqual({ kind: 'arabic', width: 2 });
+  it('parses forced style and padding tokens; bare {N} stays natural', () => {
+    for (const [template, forceStyle] of [
+      ['{2N}-{title}', { kind: 'arabic', width: 2 }],
+      ['Chapter {3N}', { kind: 'arabic', width: 3 }],
+      ['{CN}. {title}', { kind: 'chinese-lower' }],
+      ['Part {rN}', { kind: 'roman-upper' }],
+      ['第{N}章', null],
+    ] as const) {
+      expect.soft(parseTemplate(template)?.forceStyle, template).toEqual(forceStyle);
+    }
+    const padded = parseTemplate('Chapter {3N}');
+    expect.soft(padded?.prefix).toBe('Chapter ');
+    expect.soft(padded?.suffix).toBe('');
   });
-  it('parses {3N} as Arabic width 3', () => {
-    const t = parseTemplate('Chapter {3N}');
-    expect(t?.forceStyle).toEqual({ kind: 'arabic', width: 3 });
-    expect(t?.prefix).toBe('Chapter ');
-    expect(t?.suffix).toBe('');
-  });
-  it('parses {CN} as Chinese forced', () => {
-    const t = parseTemplate('{CN}. {title}');
-    expect(t?.forceStyle).toEqual({ kind: 'chinese-lower' });
-  });
-  it('parses {rN} as Roman forced', () => {
-    expect(parseTemplate('Part {rN}')?.forceStyle).toEqual({ kind: 'roman-upper' });
-  });
-  it('rejects retired {cN} token', () => {
-    expect(parseTemplate('{cN}. {title}')).toBeNull();
-  });
-  it('bare {N} has forceStyle null (natural)', () => {
-    expect(parseTemplate('第{N}章')?.forceStyle).toBeNull();
+
+  it('rejects templates with no slot, multiple {N}, no text, or the retired {cN} token', () => {
+    for (const template of ['no number', '{N}-{N}', '', '{cN}. {title}']) {
+      expect.soft(parseTemplate(template), JSON.stringify(template)).toBeNull();
+    }
   });
 });
 
 describe('renderTemplate', () => {
-  it('renders Untitled 1.md', () => {
-    const t = parseTemplate('Untitled {N}')!;
-    expect(renderTemplate(t, 1, { kind: 'arabic', width: 1 }, null)).toBe('Untitled 1.md');
+  it('renders the number in the given style and places the title', () => {
+    for (const [label, template, n, style, title, expected] of [
+      ['Untitled 1', 'Untitled {N}', 1, { kind: 'arabic', width: 1 }, null, 'Untitled 1.md'],
+      ['chinese-lower', '第{N}章', 1, { kind: 'chinese-lower' }, null, '第一章.md'],
+      ['title slot without title', '{N}-{title}', 3, { kind: 'arabic', width: 2 }, null, '03-Untitled.md'],
+      ['title slot substituted', '{N}-{title}', 3, { kind: 'arabic', width: 2 }, '开篇', '03-开篇.md'],
+      ['no slot: title appended with a space', '第{N}章', 3, { kind: 'chinese-lower' }, '开篇', '第三章 开篇.md'],
+      ['closing bracket: title appended without a space', '【第{N}章】', 3, { kind: 'chinese-lower' }, '开篇', '【第三章】开篇.md'],
+      ['Untitled {N} replaced by the title', 'Untitled {N}', 1, { kind: 'arabic', width: 1 }, '开篇', '开篇.md'],
+    ] as const) {
+      expect.soft(renderTemplate(parseTemplate(template)!, n, style, title), label).toBe(expected);
+    }
   });
-  it('renders 第一章.md (chinese-lower)', () => {
-    const t = parseTemplate('第{N}章')!;
-    expect(renderTemplate(t, 1, { kind: 'chinese-lower' }, null)).toBe('第一章.md');
-  });
-  it('renders 03-Untitled.md when title slot present', () => {
-    const t = parseTemplate('{N}-{title}')!;
-    expect(renderTemplate(t, 3, { kind: 'arabic', width: 2 }, null)).toBe('03-Untitled.md');
-  });
-  it('substitutes title slot when title given', () => {
-    const t = parseTemplate('{N}-{title}')!;
-    expect(renderTemplate(t, 3, { kind: 'arabic', width: 2 }, '开篇')).toBe('03-开篇.md');
-  });
-  it('appends title with space when no slot (chapter prefix)', () => {
-    const t = parseTemplate('第{N}章')!;
-    expect(renderTemplate(t, 3, { kind: 'chinese-lower' }, '开篇')).toBe('第三章 开篇.md');
-  });
-  it('appends title without space when stem ends in closing bracket', () => {
-    const t = parseTemplate('【第{N}章】')!;
-    expect(renderTemplate(t, 3, { kind: 'chinese-lower' }, '开篇')).toBe('【第三章】开篇.md');
-  });
-  it('Untitled {N} replaces full name when title given', () => {
-    const t = parseTemplate('Untitled {N}')!;
-    expect(renderTemplate(t, 1, { kind: 'arabic', width: 1 }, '开篇')).toBe('开篇.md');
+});
+
+describe('renderTemplate — title-only template', () => {
+  it('renders the H1 directly, falling back to Untitled.md when empty', () => {
+    const t = parseTemplate('{title}')!;
+    expect.soft(renderTemplate(t, 0, { kind: 'arabic', width: 1 }, '开篇')).toBe('开篇.md');
+    expect.soft(renderTemplate(t, 0, { kind: 'arabic', width: 1 }, null)).toBe('Untitled.md');
   });
 });
 
 describe('isPlaceholder', () => {
-  it('detects Untitled N', () => {
-    expect(isPlaceholder('Untitled 1.md')).toBe(true);
-    expect(isPlaceholder('Untitled 42.md')).toBe(true);
+  it('detects placeholder names', () => {
+    for (const name of [
+      'Untitled 1.md',
+      'Untitled 42.md',
+      // 第N章 (chinese-lower or arabic)
+      '第三章.md',
+      '第3章.md',
+      'Chapter 3.md',
+      // {N}-Untitled
+      '03-Untitled.md',
+      '03_Untitled.md',
+      '3.Untitled.md',
+      // legacy novelist_scratch_<ts>
+      'novelist_scratch_1234567890.md',
+    ]) {
+      expect.soft(isPlaceholder(name), name).toBe(true);
+    }
   });
-  it('detects 第N章 (chinese-lower or arabic)', () => {
-    expect(isPlaceholder('第三章.md')).toBe(true);
-    expect(isPlaceholder('第3章.md')).toBe(true);
-  });
-  it('detects Chapter N', () => {
-    expect(isPlaceholder('Chapter 3.md')).toBe(true);
-  });
-  it('detects {N}-Untitled', () => {
-    expect(isPlaceholder('03-Untitled.md')).toBe(true);
-    expect(isPlaceholder('03_Untitled.md')).toBe(true);
-    expect(isPlaceholder('3.Untitled.md')).toBe(true);
-  });
-  it('detects legacy novelist_scratch_<ts>', () => {
-    expect(isPlaceholder('novelist_scratch_1234567890.md')).toBe(true);
-  });
+
   it('rejects user-named files', () => {
-    expect(isPlaceholder('开篇.md')).toBe(false);
-    expect(isPlaceholder('Hello World.md')).toBe(false);
-    expect(isPlaceholder('第三章 开篇.md')).toBe(false);
-    expect(isPlaceholder('03-开篇.md')).toBe(false);
+    for (const name of ['开篇.md', 'Hello World.md', '第三章 开篇.md', '03-开篇.md']) {
+      expect.soft(isPlaceholder(name), name).toBe(false);
+    }
   });
 });
 
 describe('inferNextName', () => {
   const defaultTemplate = parseTemplate('Untitled {N}')!;
 
-  it('empty folder uses default template', () => {
-    expect(inferNextName([], defaultTemplate)).toBe('Untitled 1.md');
+  it('names the first file of an empty folder from the template', () => {
+    for (const [template, expected] of [
+      ['Untitled {N}', 'Untitled 1.md'],
+      // a user template uses Arabic for {N}
+      ['第{N}章', '第1章.md'],
+      ['第{CN}章', '第一章.md'],
+      ['{3N}-{title}', '001-Untitled.md'],
+      ['{CN}. {title}', '一. Untitled.md'],
+      ['Chapter {rN}', 'Chapter I.md'],
+    ]) {
+      expect.soft(inferNextName([], parseTemplate(template)!), template).toBe(expected);
+    }
   });
 
-  it('user template applied to empty folder uses Arabic for {N}', () => {
-    const t = parseTemplate('第{N}章')!;
-    expect(inferNextName([], t)).toBe('第1章.md');
+  it('continues an inferred sibling series, keeping width, skipping serial members and bumping collisions', () => {
+    for (const [label, siblings, expected] of [
+      ['chinese-lower series (≥2 matches)', ['第一章.md', '第二章.md'], '第三章.md'],
+      ['arabic series', ['Chapter 1.md', 'Chapter 2.md', 'Chapter 5.md'], 'Chapter 6.md'],
+      ['zero-padding width', ['01-intro.md', '02-rising.md'], '03-Untitled.md'],
+      ['serial members (序章, 楔子) skipped', ['序章.md', '第一章.md', '第二章.md'], '第三章.md'],
+      ['collision bumps the number', ['第一章.md', '第二章.md', '第三章.md'], '第四章.md'],
+      ['Untitled fallback bumps on collision', ['Untitled 1.md', 'Untitled 2.md'], 'Untitled 3.md'],
+    ] as const) {
+      expect.soft(inferNextName([...siblings], defaultTemplate), label).toBe(expected);
+    }
   });
 
-  it('{CN} template on empty folder uses Chinese', () => {
-    const t = parseTemplate('第{CN}章')!;
-    expect(inferNextName([], t)).toBe('第一章.md');
+  it('needs 2 matches to infer a series by default, but only 1 under a user template', () => {
+    expect.soft(inferNextName(['第一章.md', 'notes.md'], defaultTemplate), 'default').toBe('Untitled 1.md');
+    expect.soft(inferNextName(['第一章.md', 'notes.md'], parseTemplate('第{N}章')!), 'user template').toBe('第二章.md');
   });
 
-  it('infers next chapter from chinese-lower series (≥2 matches)', () => {
-    expect(inferNextName(['第一章.md', '第二章.md'], defaultTemplate)).toBe('第三章.md');
-  });
-
-  it('infers next chapter from arabic series', () => {
-    expect(inferNextName(['Chapter 1.md', 'Chapter 2.md', 'Chapter 5.md'], defaultTemplate))
-      .toBe('Chapter 6.md');
-  });
-
-  it('preserves zero-padding width', () => {
-    expect(inferNextName(['01-intro.md', '02-rising.md'], defaultTemplate))
-      .toBe('03-Untitled.md');
-  });
-
-  it('skips serial members (序章, 楔子)', () => {
-    expect(inferNextName(['序章.md', '第一章.md', '第二章.md'], defaultTemplate))
-      .toBe('第三章.md');
-  });
-
-  it('falls back to default template when only 1 match (auto threshold = 2)', () => {
-    expect(inferNextName(['第一章.md', 'notes.md'], defaultTemplate)).toBe('Untitled 1.md');
-  });
-
-  it('user template lowers threshold to 1', () => {
-    const t = parseTemplate('第{N}章')!;
-    expect(inferNextName(['第一章.md', 'notes.md'], t)).toBe('第二章.md');
-  });
-
-  it('{3N} template renders zero-padded width 3 on empty folder', () => {
-    const t = parseTemplate('{3N}-{title}')!;
-    expect(inferNextName([], t)).toBe('001-Untitled.md');
-  });
-
-  it('{3N} template continues series from existing files', () => {
-    const t = parseTemplate('{3N}-{title}')!;
-    expect(inferNextName(['001-intro.md', '002-rising.md'], t)).toBe('003-Untitled.md');
-  });
-
-  it('{2N} template: 09 → 10 keeps width', () => {
-    const t = parseTemplate('{2N}-{title}')!;
-    expect(inferNextName(['08-foo.md', '09-bar.md'], t)).toBe('10-Untitled.md');
-  });
-
-  it('{CN} template renders Chinese regardless of folder style', () => {
-    const t = parseTemplate('{CN}. {title}')!;
-    expect(inferNextName([], t)).toBe('一. Untitled.md');
-    // Even with an Arabic-style sibling the forceStyle wins for new names
-    expect(inferNextName(['1. foo.md'], t)).toBe('二. Untitled.md');
-  });
-
-  it('{rN} template renders Roman', () => {
-    const t = parseTemplate('Chapter {rN}')!;
-    expect(inferNextName([], t)).toBe('Chapter I.md');
-    expect(inferNextName(['Chapter I.md', 'Chapter II.md'], t)).toBe('Chapter III.md');
-  });
-
-  it('avoids collision by bumping number', () => {
-    expect(inferNextName(['第一章.md', '第二章.md', '第三章.md'], defaultTemplate))
-      .toBe('第四章.md');
-  });
-
-  it('Untitled fallback bumps number on collision', () => {
-    expect(inferNextName(['Untitled 1.md', 'Untitled 2.md'], defaultTemplate))
-      .toBe('Untitled 3.md');
+  it('continues a series in a forced-style template', () => {
+    for (const [template, siblings, expected] of [
+      ['{3N}-{title}', ['001-intro.md', '002-rising.md'], '003-Untitled.md'],
+      // 09 → 10 keeps width
+      ['{2N}-{title}', ['08-foo.md', '09-bar.md'], '10-Untitled.md'],
+      // Even with an Arabic-style sibling the forceStyle wins for new names
+      ['{CN}. {title}', ['1. foo.md'], '二. Untitled.md'],
+      ['Chapter {rN}', ['Chapter I.md', 'Chapter II.md'], 'Chapter III.md'],
+    ] as const) {
+      expect.soft(inferNextName([...siblings], parseTemplate(template)!), template).toBe(expected);
+    }
   });
 
   // Regression: a date-prefixed user template (e.g. `{date:YYMMDD}_{N}` resolved
@@ -251,86 +179,52 @@ describe('inferNextName', () => {
     });
   });
 
-  describe('title-only template', () => {
-    it('empty folder renders Untitled.md', () => {
-      const t = parseTemplate('{title}')!;
-      expect(inferNextName([], t)).toBe('Untitled.md');
-    });
-    it('bumps the suffix on collision', () => {
-      const t = parseTemplate('{title}')!;
-      expect(inferNextName(['Untitled.md'], t)).toBe('Untitled 2.md');
-      expect(inferNextName(['Untitled.md', 'Untitled 2.md'], t))
-        .toBe('Untitled 3.md');
-    });
-    it('honors literal text around the title slot', () => {
-      const t = parseTemplate('draft-{title}')!;
-      expect(inferNextName([], t)).toBe('draft-Untitled.md');
-    });
-  });
-});
-
-describe('renderTemplate — title-only template', () => {
-  it('renders the H1 directly when title is non-empty', () => {
+  it('title-only template: renders Untitled, honors literal text and bumps the suffix on collision', () => {
     const t = parseTemplate('{title}')!;
-    expect(renderTemplate(t, 0, { kind: 'arabic', width: 1 }, '开篇'))
-      .toBe('开篇.md');
-  });
-  it('falls back to Untitled.md when title is empty', () => {
-    const t = parseTemplate('{title}')!;
-    expect(renderTemplate(t, 0, { kind: 'arabic', width: 1 }, null))
-      .toBe('Untitled.md');
-  });
-});
-
-describe('renameFromH1 — title-only template', () => {
-  it('replaces a bare Untitled.md with the sanitized H1', () => {
-    expect(renameFromH1('Untitled.md', '第一章 开端', []))
-      .toBe('第一章 开端.md');
+    expect.soft(inferNextName([], t), 'empty folder').toBe('Untitled.md');
+    expect.soft(inferNextName(['Untitled.md'], t), 'one collision').toBe('Untitled 2.md');
+    expect.soft(inferNextName(['Untitled.md', 'Untitled 2.md'], t), 'two collisions').toBe('Untitled 3.md');
+    expect.soft(inferNextName([], parseTemplate('draft-{title}')!), 'literal text').toBe('draft-Untitled.md');
   });
 });
 
 describe('renameFromH1', () => {
-  it('Untitled 1.md → 开篇.md', () => {
-    expect(renameFromH1('Untitled 1.md', '开篇', [])).toBe('开篇.md');
+  it('renames placeholder files from the H1, keeping numbering and date prefixes', () => {
+    for (const [name, h1, expected] of [
+      // title-only template: bare Untitled.md takes the sanitized H1
+      ['Untitled.md', '第一章 开端', '第一章 开端.md'],
+      ['Untitled 1.md', '开篇', '开篇.md'],
+      ['第三章.md', '开篇', '第三章 开篇.md'],
+      ['Chapter 3.md', 'Opening', 'Chapter 3 Opening.md'],
+      ['03-Untitled.md', '开篇', '03-开篇.md'],
+      ['03_Untitled.md', 'Opening', '03_Opening.md'],
+      // legacy novelist_scratch uses the H1 as the full name
+      ['novelist_scratch_1234.md', '开篇', '开篇.md'],
+      ['260508_Untitled 1.md', '开篇', '260508_开篇.md'],
+      ['20260508-Untitled 3.md', 'Opening', '20260508-Opening.md'],
+    ]) {
+      expect.soft(renameFromH1(name, h1, []), `${name} + ${h1}`).toBe(expected);
+    }
   });
-  it('returns null when filename is not a placeholder', () => {
-    expect(renameFromH1('开篇.md', 'NewTitle', [])).toBeNull();
-  });
-  it('returns null when H1 is empty after sanitization', () => {
-    expect(renameFromH1('Untitled 1.md', '   ', [])).toBeNull();
-    expect(renameFromH1('Untitled 1.md', '', [])).toBeNull();
-  });
-  it('第三章.md + 开篇 → 第三章 开篇.md', () => {
-    expect(renameFromH1('第三章.md', '开篇', [])).toBe('第三章 开篇.md');
-  });
-  it('Chapter 3.md + Opening → Chapter 3 Opening.md', () => {
-    expect(renameFromH1('Chapter 3.md', 'Opening', [])).toBe('Chapter 3 Opening.md');
-  });
-  it('03-Untitled.md + 开篇 → 03-开篇.md', () => {
-    expect(renameFromH1('03-Untitled.md', '开篇', [])).toBe('03-开篇.md');
-  });
-  it('03_Untitled.md + Opening → 03_Opening.md', () => {
-    expect(renameFromH1('03_Untitled.md', 'Opening', [])).toBe('03_Opening.md');
-  });
-  it('legacy novelist_scratch → uses H1 as full name', () => {
-    expect(renameFromH1('novelist_scratch_1234.md', '开篇', [])).toBe('开篇.md');
-  });
-  it('collision bumps with " 2"', () => {
-    expect(renameFromH1('Untitled 1.md', '开篇', ['开篇.md'])).toBe('开篇 2.md');
-    expect(renameFromH1('Untitled 1.md', '开篇', ['开篇.md', '开篇 2.md'])).toBe('开篇 3.md');
-  });
-  it('260508_Untitled 1.md + 开篇 → 260508_开篇.md (date prefix preserved)', () => {
-    expect(renameFromH1('260508_Untitled 1.md', '开篇', [])).toBe('260508_开篇.md');
-  });
-  it('20260508-Untitled 3.md + Opening → 20260508-Opening.md', () => {
-    expect(renameFromH1('20260508-Untitled 3.md', 'Opening', [])).toBe('20260508-Opening.md');
-  });
-  it('non-placeholder returns null even with a fresh H1 (body H1 must not rename)', () => {
+
+  it('returns null for non-placeholder names and H1s that sanitize to empty', () => {
     // Once the file has a real name, typing more H1s in the body must not
     // re-trigger auto-rename. isPlaceholder is the only gate.
-    expect(renameFromH1('开篇.md', 'Second heading', [])).toBeNull();
-    expect(renameFromH1('Chapter 3 开篇.md', 'Another', [])).toBeNull();
-    expect(renameFromH1('03-开篇.md', 'Another', [])).toBeNull();
+    for (const [name, h1] of [
+      ['开篇.md', 'NewTitle'],
+      ['开篇.md', 'Second heading'],
+      ['Chapter 3 开篇.md', 'Another'],
+      ['03-开篇.md', 'Another'],
+      ['Untitled 1.md', '   '],
+      ['Untitled 1.md', ''],
+    ]) {
+      expect.soft(renameFromH1(name, h1, []), `${name} + ${JSON.stringify(h1)}`).toBeNull();
+    }
+  });
+
+  it('collision bumps with " 2"', () => {
+    expect.soft(renameFromH1('Untitled 1.md', '开篇', ['开篇.md'])).toBe('开篇 2.md');
+    expect.soft(renameFromH1('Untitled 1.md', '开篇', ['开篇.md', '开篇 2.md'])).toBe('开篇 3.md');
   });
 });
 
@@ -340,46 +234,36 @@ describe('isTemplateTitlePlaceholder + renameFromTemplateTitleSlot', () => {
   // template-derived matchers are what make Path A work out of the box.
   const DEFAULT = '第{N}章-{title}';
 
-  it('matches the default template placeholder form', () => {
-    expect(isTemplateTitlePlaceholder('第1章-Untitled.md', DEFAULT)).toBe(true);
-    expect(isTemplateTitlePlaceholder('第12章-Untitled.md', DEFAULT)).toBe(true);
-    expect(isTemplateTitlePlaceholder('第二章-Untitled.md', DEFAULT)).toBe(true);
-    expect(isTemplateTitlePlaceholder('第1章-Untitled 2.md', DEFAULT)).toBe(true); // collision bump
+  it('matches only untitled placeholders of templates with a {title} slot', () => {
+    for (const [name, template, expected] of [
+      ['第1章-Untitled.md', DEFAULT, true],
+      ['第12章-Untitled.md', DEFAULT, true],
+      ['第二章-Untitled.md', DEFAULT, true],
+      ['第1章-Untitled 2.md', DEFAULT, true], // collision bump
+      // titled or foreign names
+      ['第1章-开篇.md', DEFAULT, false],
+      ['Untitled 1.md', DEFAULT, false],
+      ['第1章.md', DEFAULT, false],
+      // title-only template
+      ['draft-Untitled.md', 'draft-{title}', true],
+      ['draft-overview.md', 'draft-{title}', false],
+      // templates without a {title} slot
+      ['Untitled 1.md', 'Untitled {N}', false],
+      ['第1章.md', '第{N}章', false],
+    ] as const) {
+      expect.soft(isTemplateTitlePlaceholder(name, template), `${name} vs ${template}`).toBe(expected);
+    }
   });
 
-  it('does not match titled or foreign names', () => {
-    expect(isTemplateTitlePlaceholder('第1章-开篇.md', DEFAULT)).toBe(false);
-    expect(isTemplateTitlePlaceholder('Untitled 1.md', DEFAULT)).toBe(false);
-    expect(isTemplateTitlePlaceholder('第1章.md', DEFAULT)).toBe(false);
-  });
-
-  it('matches a title-only template placeholder', () => {
-    expect(isTemplateTitlePlaceholder('draft-Untitled.md', 'draft-{title}')).toBe(true);
-    expect(isTemplateTitlePlaceholder('draft-overview.md', 'draft-{title}')).toBe(false);
-  });
-
-  it('returns false for templates without a {title} slot', () => {
-    expect(isTemplateTitlePlaceholder('Untitled 1.md', 'Untitled {N}')).toBe(false);
-    expect(isTemplateTitlePlaceholder('第1章.md', '第{N}章')).toBe(false);
-  });
-
-  it('第1章-Untitled.md + 开篇 → 第1章-开篇.md', () => {
-    expect(renameFromTemplateTitleSlot('第1章-Untitled.md', '开篇', DEFAULT, []))
-      .toBe('第1章-开篇.md');
-  });
-
-  it('drops the collision counter when filling the title', () => {
-    expect(renameFromTemplateTitleSlot('第1章-Untitled 2.md', '开篇', DEFAULT, []))
-      .toBe('第1章-开篇.md');
-  });
-
-  it('bumps on sibling collision', () => {
-    expect(renameFromTemplateTitleSlot('第1章-Untitled.md', '开篇', DEFAULT, ['第1章-开篇.md']))
-      .toBe('第1章-开篇 2.md');
-  });
-
-  it('returns null when H1 sanitizes to empty or name is unchanged', () => {
-    expect(renameFromTemplateTitleSlot('第1章-Untitled.md', '   ', DEFAULT, [])).toBeNull();
-    expect(renameFromTemplateTitleSlot('第1章-Untitled.md', 'Untitled', DEFAULT, [])).toBeNull();
+  it('fills the title slot, dropping the collision counter and bumping on sibling collision', () => {
+    for (const [label, name, h1, siblings, expected] of [
+      ['fills the title', '第1章-Untitled.md', '开篇', [], '第1章-开篇.md'],
+      ['drops the collision counter', '第1章-Untitled 2.md', '开篇', [], '第1章-开篇.md'],
+      ['bumps on sibling collision', '第1章-Untitled.md', '开篇', ['第1章-开篇.md'], '第1章-开篇 2.md'],
+      ['H1 sanitizes to empty', '第1章-Untitled.md', '   ', [], null],
+      ['name unchanged', '第1章-Untitled.md', 'Untitled', [], null],
+    ] as const) {
+      expect.soft(renameFromTemplateTitleSlot(name, h1, DEFAULT, [...siblings]), label).toBe(expected);
+    }
   });
 });

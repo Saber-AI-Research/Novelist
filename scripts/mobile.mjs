@@ -761,6 +761,14 @@ function normalizeSha256(value, source) {
 }
 
 function removeApks(dir) {
+  // AGP keeps a ZIP entry index outside the APK. Removing only the APK can
+  // leave an incremental archive containing just the changed native library.
+  // Drop that packaging index together with its output, preserving Rust caches.
+  const profile = path.basename(dir);
+  if (profile === 'debug' || profile === 'release') {
+    const variant = 'Universal' + profile[0].toUpperCase() + profile.slice(1);
+    fs.rmSync(path.join(ANDROID.project, 'app', 'build', 'intermediates', 'incremental', 'package' + variant), { recursive: true, force: true });
+  }
   if (!isDir(dir)) return;
   for (const name of fs.readdirSync(dir)) {
     if (name.endsWith('.apk')) fs.rmSync(path.join(dir, name), { force: true });

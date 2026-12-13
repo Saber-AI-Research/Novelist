@@ -8,6 +8,7 @@ vi.mock('$lib/ipc/commands', () => ({
     registerWriteIgnore: vi.fn().mockResolvedValue({ status: 'ok', data: null }),
     registerOpenFile: vi.fn().mockResolvedValue({ status: 'ok', data: null }),
     writeFile: vi.fn().mockResolvedValue({ status: 'ok', data: null }),
+    writeFileIfUnchanged: vi.fn(),
     unregisterOpenFile: vi.fn().mockResolvedValue({ status: 'ok', data: null }),
   },
 }));
@@ -65,6 +66,10 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(commands.registerWriteIgnore).mockResolvedValue({ status: 'ok', data: null });
   vi.mocked(commands.writeFile).mockResolvedValue({ status: 'ok', data: null });
+  vi.mocked(commands.writeFileIfUnchanged).mockImplementation(async (path, content) => {
+    const result = await commands.writeFile(path, content);
+    return result.status === 'ok' ? { status: 'ok', data: true } : result;
+  });
   vi.mocked(commands.unregisterOpenFile).mockResolvedValue({ status: 'ok', data: null });
   projectStore.dirPath = PROJECT;
   sessions = new PluginDocumentSessions();
@@ -75,6 +80,20 @@ afterEach(() => {
 });
 
 describe('[regression] plugin document sessions across split panes', () => {
+  it('retains plugin edits and every pane when a disk-version check rejects the save', async () => {
+    const base = chapter('', '');
+    const local = chapter('本地译文', '');
+    const { left } = openSplit(base);
+    const opened = sessions.open('left', left.id)!;
+    sessions.applyState('left', opened.token, 0, local);
+    vi.mocked(commands.writeFileIfUnchanged).mockResolvedValueOnce({ status: 'ok', data: false });
+    await expect(sessions.save('left', opened.token, 0, local)).resolves.toMatchObject({
+      ok: false, saved: false, error: 'conflict.saveBlocked',
+    });
+    expect(commands.writeFile).not.toHaveBeenCalled();
+    expect(commands.writeFileIfUnchanged).toHaveBeenCalledWith(FILE, local, base);
+    expect(tabsStore.findAllByPath(FILE).every(tab => tab.isDirty && tab.externalConflict && tab.content === local)).toBe(true);
+  });
   it('keeps both panes’ sequential segment edits and their saved state', async () => {
     const { left, right } = openSplit();
     const leftOpen = sessions.open('left', left.id)!;
@@ -250,6 +269,32 @@ describe('[regression] plugin document write queue', () => {
     // The queued snapshot never reached the disk; only the in-flight one did.
     expect(writtenContents()).toEqual([chapter('一', '')]);
     expect(tabsStore.findByPath(FILE)).toMatchObject({ content: chapter('一二三', ''), isDirty: true });
+  });
+});
+
+describe('[regression] plugin document save without a tab', () => {
+  it('still writes an accepted save whose tab closed while the write waited', async () => {
+    const pendingWrite = Promise.withResolvers<{ status: 'ok'; data: null }>();
+    vi.mocked(commands.writeFile).mockImplementationOnce(() => pendingWrite.promise);
+    tabsStore.openTab(FILE, chapter('', ''));
+    const tabId = tabsStore.findByPath(FILE)!.id;
+    // An editor save holds the file's write lock.
+    tabsStore.updateContent(tabId, chapter('甲', ''));
+    const editorSave = tabsStore.saveTab(tabId, { autoRename: false });
+    await vi.waitFor(() => expect(commands.writeFile).toHaveBeenCalledTimes(1));
+
+    const opened = sessions.open('pane', tabId)!;
+    const pluginSave = sessions.save('pane', opened.token, 1, chapter('甲', '乙'));
+    // Let the queued plugin write start and wait on the editor's lock.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // The tab goes away (e.g. its workspace closes) before the lock frees.
+    tabsStore.closeAll();
+    expect(tabsStore.findAllByPath(FILE)).toEqual([]);
+
+    pendingWrite.resolve({ status: 'ok', data: null });
+    await editorSave;
+    await expect(pluginSave).resolves.toMatchObject({ ok: true, saved: true });
+    expect(writtenContents()).toEqual([chapter('甲', ''), chapter('甲', '乙')]);
   });
 });
 

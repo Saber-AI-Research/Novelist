@@ -1,7 +1,7 @@
 <script lang="ts">
   import Menu from '@lucide/svelte/icons/menu';
   import FilePlus from '@lucide/svelte/icons/file-plus';
-  import Save from '@lucide/svelte/icons/save';
+  import ProjectSyncButton from './ProjectSyncButton.svelte';
   import Command from '@lucide/svelte/icons/command';
   import Settings from '@lucide/svelte/icons/settings';
   import { commandRegistry } from '$lib/stores/commands.svelte';
@@ -12,15 +12,10 @@
 
   /**
    * Touch-shell top bar (mobile + phone-narrow desktop windows). Replaces the
-   * native menu: file drawer, new file, save, command palette, settings.
+   * native menu: file drawer, new file, sync, command palette, settings.
    * Actions dispatch through the command registry where one exists so the
    * keyboard, palette and touch paths stay a single implementation.
    */
-  interface Props {
-    onSave: () => void;
-  }
-  let { onSave }: Props = $props();
-
   const activeTab = $derived(tabsStore.activeTab);
   const title = $derived(activeTab?.fileName ?? projectStore.config?.project?.name ?? t('app.name'));
 </script>
@@ -55,17 +50,7 @@
   >
     <FilePlus size={20} aria-hidden="true" />
   </button>
-  <button
-    type="button"
-    class="mobile-toolbar-btn"
-    data-testid="mobile-save"
-    aria-label={t('mobile.save')}
-    title={t('mobile.save')}
-    disabled={!activeTab}
-    onclick={onSave}
-  >
-    <Save size={20} aria-hidden="true" />
-  </button>
+  <ProjectSyncButton touch />
   <button
     type="button"
     class="mobile-toolbar-btn"
@@ -93,8 +78,8 @@
     flex-shrink: 0;
     display: flex;
     align-items: center;
-    gap: 2px;
-    min-height: 44px;
+    gap: var(--novelist-touch-gap);
+    min-height: var(--novelist-touch-target);
     padding: env(safe-area-inset-top, 0px) max(4px, env(safe-area-inset-right, 0px)) 0 max(4px, env(safe-area-inset-left, 0px));
     background: var(--novelist-bg-secondary);
     border-bottom: 1px solid var(--novelist-border-subtle, var(--novelist-border));
@@ -103,9 +88,9 @@
     -webkit-user-select: none;
   }
   .mobile-toolbar-btn {
-    flex: 0 0 44px;
-    width: 44px;
-    height: 44px;
+    flex: 0 0 var(--novelist-touch-target);
+    width: var(--novelist-touch-target);
+    height: var(--novelist-touch-target);
     display: inline-flex;
     align-items: center;
     justify-content: center;

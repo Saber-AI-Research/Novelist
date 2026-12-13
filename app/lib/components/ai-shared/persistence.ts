@@ -49,6 +49,15 @@ export async function writeAiSession(
   });
 }
 
+/** Remove a saved session file. Missing files are not an error. */
+export async function deleteAiSession(
+  projectDir: string,
+  kind: AiSessionKind,
+  id: string,
+): Promise<void> {
+  await invoke('delete_ai_session', { projectDir, kind, id });
+}
+
 export async function listAiPromptAssets(projectDir: string): Promise<AiPromptAssets> {
   return invoke<AiPromptAssets>('list_ai_prompt_assets', { projectDir });
 }

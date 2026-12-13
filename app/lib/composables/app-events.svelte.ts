@@ -302,16 +302,24 @@ export function wireAppEvents(ctx: AppEventContext): () => void {
       }
 
       if (result?.status === 'ok') {
-        const conflictPaths = new Set<string>();
+        const dirtyPaths = new Set<string>();
         for (const { path, tab } of owners) {
           if (tab.isDirty) {
-            conflictPaths.add(path);
+            dirtyPaths.add(path);
           } else {
             recordNativeE2eEvent('reload', path);
             tabsStore.reloadContent(tab.id, result.data);
           }
         }
-        for (const path of conflictPaths) {
+        // Unsaved edits and the disk change (usually a sync from another
+        // device) are merged when they touch different lines; only
+        // overlapping edits ask the user to choose.
+        for (const path of dirtyPaths) {
+          if (await tabsStore.mergeDiskContent(path, result.data)) {
+            recordNativeE2eEvent('merge', path);
+            continue;
+          }
+          if (!isCurrentExternalChange(identity, generation)) return;
           recordNativeE2eEvent('conflict', path);
           ctx.onConflict(path);
         }
@@ -460,6 +468,11 @@ export function wireAppEvents(ctx: AppEventContext): () => void {
       polling = false;
     }
   }
+  const handleSyncCompleted = () => {
+    void pollExternalChangesNow();
+    if (projectStore.dirPath) projectStore.refreshLoadedFolders().catch(() => {});
+  };
+  window.addEventListener('novelist-sync-completed', handleSyncCompleted);
   const externalPollInterval = window.setInterval(() => { void pollExternalChangesNow(); }, 1_000);
 
   // Mobile has no file watcher and timers are frozen while backgrounded:

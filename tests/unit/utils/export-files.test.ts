@@ -39,28 +39,28 @@ describe('[precision] collectExportFiles', () => {
     ]);
   });
 
-  it('standalone mode: exports the active tab file (this is the bug fix)', () => {
-    // No project dir, project file list is empty (single-file mode clears it).
-    const files = collectExportFiles(null, [], { filePath: '/home/me/story.md' });
-    expect(files).toEqual(['/home/me/story.md']);
+  it('standalone mode: exports only the active tab file (this is the bug fix)', () => {
+    // No project dir; single-file mode clears the project list, and a populated
+    // list must be ignored as well.
+    for (const [label, files] of [
+      ['empty project list', []],
+      ['populated project list', projectFiles],
+    ] as const) {
+      expect.soft(collectExportFiles(null, [...files], { filePath: '/home/me/story.md' }), label).toEqual([
+        '/home/me/story.md',
+      ]);
+    }
   });
 
-  it('standalone mode: ignores the empty project list even if populated', () => {
-    const files = collectExportFiles(null, projectFiles, { filePath: '/home/me/story.md' });
-    expect(files).toEqual(['/home/me/story.md']);
-  });
-
-  it('standalone mode: excludes scratch (never-saved) files', () => {
-    const files = collectExportFiles(null, [], { filePath: '/tmp/novelist_scratch_1700000000000.md' });
-    expect(files).toEqual([]);
-  });
-
-  it('standalone mode: empty when there is no active tab', () => {
-    expect(collectExportFiles(null, [], null)).toEqual([]);
-    expect(collectExportFiles(null, [], undefined)).toEqual([]);
-  });
-
-  it('standalone mode: empty when the active tab has no path', () => {
-    expect(collectExportFiles(null, [], { filePath: '' })).toEqual([]);
+  it('standalone mode: empty without a saved active file', () => {
+    for (const [label, activeTab] of [
+      // scratch (never-saved) files are excluded
+      ['scratch file', { filePath: '/tmp/novelist_scratch_1700000000000.md' }],
+      ['no active tab (null)', null],
+      ['no active tab (undefined)', undefined],
+      ['active tab without a path', { filePath: '' }],
+    ] as const) {
+      expect.soft(collectExportFiles(null, [], activeTab), label).toEqual([]);
+    }
   });
 });

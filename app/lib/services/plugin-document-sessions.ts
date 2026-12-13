@@ -1,4 +1,5 @@
 import { commands } from '$lib/ipc/commands';
+import { t } from '$lib/i18n';
 import { projectStore } from '$lib/stores/project.svelte';
 import { tabsStore, type TabState } from '$lib/stores/tabs.svelte';
 import { parsePluginFileRevision } from '$lib/services/plugin-file-protocol';
@@ -364,21 +365,37 @@ export class PluginDocumentSessions {
   ): Promise<PluginDocumentSaveResult> {
     return this.enqueueWrite(filePath, async (): Promise<PluginDocumentSaveResult> => {
       if (!isCurrent()) return { ok: true, saved: false, error: null, filePath, conflict: null };
+      const stale = { ok: true, saved: false, error: null, filePath, conflict: null } as const;
       try {
-        const result = await commands.writeFile(filePath, content);
+        // Save through the tab that holds this content, so the write gets the
+        // tab's external-change check. A tab whose content has moved on makes
+        // this write stale. With no tab left for the file (closed while the
+        // write was queued), persist the accepted content directly as before.
+        const tab = tabsForFile(filePath).find(candidate => candidate.content === content);
+        if (!tab && tabsForFile(filePath).length > 0) return stale;
+        const result = tab
+          ? await tabsStore.saveTab(tab.id, { autoRename: false })
+          : { status: 'missing' as const };
+        if (result.status === 'conflict') {
+          return { ok: false, saved: false, error: t('conflict.saveBlocked'), filePath, conflict: null };
+        }
         if (result.status === 'error') {
           return { ok: false, saved: false, error: result.error, filePath, conflict: null };
+        }
+        if (result.status === 'missing') {
+          if (tabsForFile(filePath).length > 0) return stale;
+          await commands.registerWriteIgnore(filePath);
+          const written = await commands.writeFile(filePath, content);
+          if (written.status === 'error') {
+            return { ok: false, saved: false, error: String(written.error), filePath, conflict: null };
+          }
+          return { ok: true, saved: true, error: null, filePath, conflict: null };
         }
       } catch (cause) {
         const error = cause instanceof Error ? cause.message : String(cause);
         return { ok: false, saved: false, error, filePath, conflict: null };
       }
       const saved = isCurrent();
-      if (saved) {
-        for (const tab of tabsForFile(filePath)) {
-          if (tab.content === content) tabsStore.markSaved(tab.id);
-        }
-      }
       return { ok: true, saved, error: null, filePath, conflict: null };
     });
   }

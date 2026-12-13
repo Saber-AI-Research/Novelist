@@ -29,52 +29,47 @@ function seedEffective(partial: Partial<typeof settingsStore.effective.new_file>
   };
 }
 
+type NewFileSeed = Partial<typeof settingsStore.effective.new_file>;
+
+function expectResolved(rows: Array<[string, NewFileSeed, string, string]>) {
+  for (const [label, seed, projectRoot, expected] of rows) {
+    seedEffective(seed);
+    expect.soft(settingsStore.resolveNewFileDir(projectRoot), label).toBe(expected);
+  }
+}
+
 describe('settingsStore.resolveNewFileDir', () => {
   beforeEach(() => seedEffective({}));
 
-  it('falls back to the project root when nothing is set', () => {
-    expect(settingsStore.resolveNewFileDir('/proj')).toBe('/proj');
+  it('applies pinned default_dir > last_used_dir > project root precedence', () => {
+    expectResolved([
+      ['nothing set falls back to the project root', {}, '/proj', '/proj'],
+      ['last_used_dir beats the project root', { last_used_dir: '/proj/chapters' }, '/proj', '/proj/chapters'],
+      [
+        'default_dir beats last_used_dir',
+        { default_dir: '/proj/pinned', last_used_dir: '/proj/chapters' },
+        '/proj',
+        '/proj/pinned',
+      ],
+      // `default_dir: ''` is falsy — the resolver should skip it, not use it
+      // (null/undefined-only precedence keeps the empty string as "not set").
+      ['empty default_dir is not set', { default_dir: '', last_used_dir: '/proj/chapters' }, '/proj', '/proj/chapters'],
+    ]);
   });
 
-  it('prefers last_used_dir over the project root', () => {
-    seedEffective({ last_used_dir: '/proj/chapters' });
-    expect(settingsStore.resolveNewFileDir('/proj')).toBe('/proj/chapters');
-  });
-
-  it('prefers default_dir over last_used_dir', () => {
-    seedEffective({
-      default_dir: '/proj/pinned',
-      last_used_dir: '/proj/chapters',
-    });
-    expect(settingsStore.resolveNewFileDir('/proj')).toBe('/proj/pinned');
-  });
-
-  it('keeps the empty string as "not set" (null/undefined-only precedence)', () => {
-    // `default_dir: ''` is falsy — the resolver should skip it, not use it.
-    seedEffective({ default_dir: '', last_used_dir: '/proj/chapters' });
-    expect(settingsStore.resolveNewFileDir('/proj')).toBe('/proj/chapters');
-  });
-
-  it('ignores a last_used_dir recorded in another project (global fallback)', () => {
-    seedEffective({ last_used_dir: '/projA/chapters' });
-    expect(settingsStore.resolveNewFileDir('/projB')).toBe('/projB');
-  });
-
-  it('ignores a sibling folder that merely shares the project root prefix', () => {
-    seedEffective({ last_used_dir: '/proj-old/chapters' });
-    expect(settingsStore.resolveNewFileDir('/proj')).toBe('/proj');
-  });
-
-  it('ignores a pinned default_dir outside the project but keeps an in-project last_used_dir', () => {
-    seedEffective({ default_dir: '/projA/pinned', last_used_dir: '/projB/卷一' });
-    expect(settingsStore.resolveNewFileDir('/projB')).toBe('/projB/卷一');
-  });
-
-  it('accepts the project root itself and Windows paths case-insensitively', () => {
-    seedEffective({ last_used_dir: '/proj' });
-    expect(settingsStore.resolveNewFileDir('/proj')).toBe('/proj');
-    seedEffective({ default_dir: 'c:\\作品\\章节' });
-    expect(settingsStore.resolveNewFileDir('C:\\作品')).toBe('c:\\作品\\章节');
+  it('only uses directories inside the current project', () => {
+    expectResolved([
+      ['last_used_dir from another project (global fallback)', { last_used_dir: '/projA/chapters' }, '/projB', '/projB'],
+      ['sibling folder sharing the root prefix', { last_used_dir: '/proj-old/chapters' }, '/proj', '/proj'],
+      [
+        'pinned default_dir outside the project, in-project last_used_dir kept',
+        { default_dir: '/projA/pinned', last_used_dir: '/projB/卷一' },
+        '/projB',
+        '/projB/卷一',
+      ],
+      ['the project root itself', { last_used_dir: '/proj' }, '/proj', '/proj'],
+      ['Windows paths case-insensitively', { default_dir: 'c:\\作品\\章节' }, 'C:\\作品', 'c:\\作品\\章节'],
+    ]);
   });
 });
 
@@ -88,37 +83,30 @@ describe('settingsStore.recordLastUsedDir', () => {
     spy.mockRestore();
   });
 
-  it('no-ops when the directory equals the current last_used_dir', async () => {
-    seedEffective({ last_used_dir: '/proj/chapters' });
-    const spy = vi.spyOn(settingsStore, 'writeNewFile').mockResolvedValue();
-    await settingsStore.recordLastUsedDir('/proj/chapters');
-    expect(spy).not.toHaveBeenCalled();
-    spy.mockRestore();
-  });
-
-  it('no-ops when a pinned default_dir is set (pin wins over recency)', async () => {
-    seedEffective({ default_dir: '/proj/pinned' });
-    const spy = vi.spyOn(settingsStore, 'writeNewFile').mockResolvedValue();
-    await settingsStore.recordLastUsedDir('/proj/chapters');
-    expect(spy).not.toHaveBeenCalled();
-    spy.mockRestore();
+  it('no-ops when the directory is unchanged or a pinned default_dir is set (pin wins over recency)', async () => {
+    for (const [label, seed] of [
+      ['directory equals the current last_used_dir', { last_used_dir: '/proj/chapters' }],
+      ['pinned default_dir is set', { default_dir: '/proj/pinned' }],
+    ] as const) {
+      seedEffective(seed);
+      const spy = vi.spyOn(settingsStore, 'writeNewFile').mockResolvedValue();
+      await settingsStore.recordLastUsedDir('/proj/chapters');
+      expect.soft(spy, label).not.toHaveBeenCalled();
+      spy.mockRestore();
+    }
   });
 });
 
 describe('settingsStore.setDefaultDir', () => {
   beforeEach(() => seedEffective({}));
 
-  it('writes the pin via writeNewFile with the given path', async () => {
-    const spy = vi.spyOn(settingsStore, 'writeNewFile').mockResolvedValue();
-    await settingsStore.setDefaultDir('/proj/fixed');
-    expect(spy).toHaveBeenCalledWith({ default_dir: '/proj/fixed' });
-    spy.mockRestore();
-  });
-
-  it('clears the pin when passed null', async () => {
-    const spy = vi.spyOn(settingsStore, 'writeNewFile').mockResolvedValue();
-    await settingsStore.setDefaultDir(null);
-    expect(spy).toHaveBeenCalledWith({ default_dir: null });
-    spy.mockRestore();
+  it('writes or clears the pin via writeNewFile', async () => {
+    for (const dir of ['/proj/fixed', null]) {
+      seedEffective({});
+      const spy = vi.spyOn(settingsStore, 'writeNewFile').mockResolvedValue();
+      await settingsStore.setDefaultDir(dir);
+      expect.soft(spy, String(dir)).toHaveBeenCalledWith({ default_dir: dir });
+      spy.mockRestore();
+    }
   });
 });

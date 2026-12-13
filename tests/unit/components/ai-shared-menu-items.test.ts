@@ -22,21 +22,8 @@ function fileCandidate(path: string, label: string): AiContextAttachment {
 }
 
 describe('ai-shared menu-items — slash commands', () => {
-  it('returns every command for an empty query', () => {
+  it('returns exactly the built-in writing and control commands for an empty query', () => {
     expect(filterSlashCommands('')).toHaveLength(SLASH_MENU_COMMANDS.length);
-  });
-
-  it('filters by label substring, case-insensitive', () => {
-    const ids = filterSlashCommands('RE').map((c) => c.id);
-    expect(ids).toContain('rewrite');
-    expect(ids).not.toContain('save');
-  });
-
-  it('returns empty for a query that matches nothing', () => {
-    expect(filterSlashCommands('zzz')).toEqual([]);
-  });
-
-  it('lists only the built-in writing and control commands', () => {
     expect(filterSlashCommands('').map((c) => c.id)).toEqual([
       'rewrite',
       'summarize',
@@ -50,8 +37,15 @@ describe('ai-shared menu-items — slash commands', () => {
     ]);
   });
 
-  it('matches against the hint text as well as the label', () => {
-    expect(filterSlashCommands('transcript').map((c) => c.id)).toEqual(['save']);
+  it('filters by case-insensitive label or hint substring', () => {
+    const ids = (query: string) => filterSlashCommands(query).map((c) => c.id);
+    // label substring, case-insensitive
+    expect.soft(ids('RE'), 'RE').toContain('rewrite');
+    expect.soft(ids('RE'), 'RE').not.toContain('save');
+    // hint text as well as the label
+    expect.soft(ids('transcript'), 'transcript').toEqual(['save']);
+    // a query that matches nothing
+    expect.soft(ids('zzz'), 'zzz').toEqual([]);
   });
 });
 

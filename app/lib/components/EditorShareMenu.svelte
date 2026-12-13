@@ -12,6 +12,7 @@
   import { t } from '$lib/i18n';
   import { pathDirname } from '$lib/utils/path';
   import PublishDialog, { type PublishDialogMode } from './PublishDialog.svelte';
+  import { registerBackLayer } from '$lib/services/back-layers';
 
   interface Props {
     paneId: string;
@@ -32,6 +33,14 @@
   );
   let buttonEl = $state<HTMLButtonElement | null>(null);
   let openOperation = 0;
+
+  $effect(() => {
+    if (!menuOpen) return;
+    return registerBackLayer(() => {
+      menuOpen = false;
+      buttonEl?.focus({ preventScroll: true });
+    });
+  });
 
   onMount(() => {
     void reloadChannels();
@@ -122,6 +131,9 @@
     dialogSource = null;
     dialogChannel = null;
     activeDoc = null;
+    queueMicrotask(() => {
+      if (document.activeElement === document.body) buttonEl?.focus({ preventScroll: true });
+    });
   }
 </script>
 
@@ -131,6 +143,8 @@
   onclick={toggleMenu}
   title={t('share.button')}
   aria-label={t('share.button')}
+  aria-haspopup="menu"
+  aria-expanded={menuOpen}
   data-testid="share-menu-{paneId}"
 >
   <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
@@ -240,5 +254,16 @@
     padding: 8px 12px;
     font-size: 11px;
     color: var(--novelist-text-secondary);
+  }
+  @media (pointer: coarse) {
+    .share-btn {
+      width: var(--novelist-touch-target);
+      height: var(--novelist-touch-target);
+      padding: 0;
+      border: none;
+      border-radius: var(--novelist-control-radius);
+    }
+    .share-btn svg { width: 20px; height: 20px; }
+    .share-item { min-height: var(--novelist-touch-target); justify-content: center; }
   }
 </style>

@@ -115,22 +115,15 @@ describe('[regression] handleKeepMine', () => {
     expect(tabsStore.findTab(tab.id)?.isDirty).toBe(true);
   });
 
-  it('leaves the tab dirty and reports the failure when the write fails', async () => {
+  it('leaves the tab dirty and rejects the choice when the write fails', async () => {
     tabsStore.openTab('/p/a.md', 'base');
     const tab = tabsStore.activeTab!;
     const view = mountView(tab.id, 'base');
     type(tab.id, view, ' edit');
     writeFile.mockResolvedValueOnce({ status: 'error', error: 'disk full' });
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const operationError = vi.fn();
-    window.addEventListener('novelist-operation-error', operationError);
-
-    await handleKeepMine('/p/a.md');
+    await expect(handleKeepMine('/p/a.md')).rejects.toThrow('disk full');
 
     expect(tabsStore.findTab(tab.id)?.isDirty).toBe(true);
-    expect(operationError).toHaveBeenCalledTimes(1);
-    window.removeEventListener('novelist-operation-error', operationError);
-    errorSpy.mockRestore();
   });
 
   it('does nothing when the file is no longer open', async () => {
@@ -158,13 +151,10 @@ describe('[regression] handleLoadTheirs', () => {
     tabsStore.openTab('/p/a.md', 'mine');
     tabsStore.markDirty(tabsStore.activeTab!.id);
     readFile.mockResolvedValueOnce({ status: 'error', error: 'denied' });
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-    await handleLoadTheirs('/p/a.md');
+    await expect(handleLoadTheirs('/p/a.md')).rejects.toThrow('denied');
 
     expect(tabsStore.activeTab?.content).toBe('mine');
     expect(tabsStore.activeTab?.isDirty).toBe(true);
-    errorSpy.mockRestore();
   });
 
   it('does not read the disk when the file is no longer open', async () => {

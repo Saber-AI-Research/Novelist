@@ -57,54 +57,35 @@ beforeEach(() => {
 });
 
 describe('computeCanClaim — project-window rule', () => {
-  it('claims a file inside the project root', () => {
+  it('claims only files strictly inside the project root', () => {
     h.projectState.dirPath = '/work/novel';
-    expect(computeCanClaim('/work/novel/ch01.md')).toEqual({
-      canClaim: true,
-      hasProject: true,
-    });
-  });
-
-  it('refuses a file outside the project root', () => {
-    h.projectState.dirPath = '/work/novel';
-    expect(computeCanClaim('/tmp/scratch.md')).toEqual({
-      canClaim: false,
-      hasProject: true,
-    });
-  });
-
-  it('refuses the project root itself (no trailing slash means not inside)', () => {
-    h.projectState.dirPath = '/work/novel';
-    expect(computeCanClaim('/work/novel')).toEqual({
-      canClaim: false,
-      hasProject: true,
-    });
+    for (const [filePath, canClaim] of [
+      ['/work/novel/ch01.md', true],
+      ['/tmp/scratch.md', false],
+      // the project root itself: no trailing slash means not inside
+      ['/work/novel', false],
+    ] as const) {
+      expect.soft(computeCanClaim(filePath), filePath).toEqual({ canClaim, hasProject: true });
+    }
   });
 });
 
 describe('computeCanClaim — single-file rule', () => {
-  it('claims a file that shares parent dir with an existing tab', () => {
-    h.tabsState.panes = [{ tabs: [{ filePath: '/tmp/a.md' }] }];
-    expect(computeCanClaim('/tmp/b.md')).toEqual({
-      canClaim: true,
-      hasProject: false,
-    });
-  });
-
-  it('refuses a file with a different parent dir', () => {
-    h.tabsState.panes = [{ tabs: [{ filePath: '/tmp/a.md' }] }];
-    expect(computeCanClaim('/elsewhere/b.md')).toEqual({
-      canClaim: false,
-      hasProject: false,
-    });
-  });
-
-  it('looks at all panes, not just the active one', () => {
-    h.tabsState.panes = [
-      { tabs: [{ filePath: '/tmp/a.md' }] },
-      { tabs: [{ filePath: '/other/c.md' }] },
-    ];
-    expect(computeCanClaim('/other/d.md').canClaim).toBe(true);
+  it('claims a file that shares a parent dir with an existing tab in any pane', () => {
+    for (const [label, panes, filePath, expected] of [
+      ['same parent dir', [{ tabs: [{ filePath: '/tmp/a.md' }] }], '/tmp/b.md', { canClaim: true, hasProject: false }],
+      ['different parent dir', [{ tabs: [{ filePath: '/tmp/a.md' }] }], '/elsewhere/b.md', { canClaim: false, hasProject: false }],
+      // looks at all panes, not just the active one
+      [
+        'match in a non-active pane',
+        [{ tabs: [{ filePath: '/tmp/a.md' }] }, { tabs: [{ filePath: '/other/c.md' }] }],
+        '/other/d.md',
+        { canClaim: true, hasProject: false },
+      ],
+    ] as const) {
+      h.tabsState.panes = panes.map((pane) => ({ tabs: pane.tabs.map((tab) => ({ ...tab })) }));
+      expect.soft(computeCanClaim(filePath), label).toEqual(expected);
+    }
   });
 });
 

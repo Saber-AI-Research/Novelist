@@ -14,7 +14,7 @@ use std::time::Duration;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, State};
 use tokio::sync::Notify;
 
 use crate::error::AppError;
@@ -59,13 +59,13 @@ pub struct AiFetchRequest {
 /// State shared across commands — holds cancellation handles for in-flight
 /// streams so `ai_fetch_stream_cancel` can poke them.
 pub struct AiBridgeState {
-    streams: Mutex<HashMap<String, Arc<Notify>>>,
+    streams: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
 }
 
 impl AiBridgeState {
     pub fn new() -> Self {
         Self {
-            streams: Mutex::new(HashMap::new()),
+            streams: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 }
@@ -123,6 +123,55 @@ pub async fn ai_fetch_stream_start(
     state: State<'_, AiBridgeState>,
     req: AiFetchRequest,
 ) -> Result<String, AppError> {
+    start_stream(&state, app, spawn_uuid(), req)
+}
+
+/// The native panel subscribes to this client-chosen channel before starting
+/// the request, so even an immediate response has an installed listener.
+#[tauri::command]
+pub async fn ai_fetch_stream_start_ready(
+    app: AppHandle,
+    state: State<'_, AiBridgeState>,
+    stream_id: String,
+    req: AiFetchRequest,
+) -> Result<String, AppError> {
+    if stream_id.is_empty()
+        || stream_id.len() > 96
+        || !stream_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(AppError::InvalidInput("Invalid AI stream id".into()));
+    }
+    start_stream(&state, app, stream_id, req)
+}
+
+struct StreamCleanup {
+    streams: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
+    id: String,
+    cancel: Arc<Notify>,
+}
+
+impl Drop for StreamCleanup {
+    fn drop(&mut self) {
+        if let Ok(mut streams) = self.streams.lock() {
+            // A cancelled id may already have been reused by a new request.
+            if streams
+                .get(&self.id)
+                .is_some_and(|value| Arc::ptr_eq(value, &self.cancel))
+            {
+                streams.remove(&self.id);
+            }
+        }
+    }
+}
+
+fn start_stream(
+    state: &AiBridgeState,
+    app: AppHandle,
+    stream_id: String,
+    req: AiFetchRequest,
+) -> Result<String, AppError> {
     let url = validate_url(&req.url)?;
 
     if req.body.len() > MAX_BODY_BYTES {
@@ -132,21 +181,30 @@ pub async fn ai_fetch_stream_start(
         )));
     }
 
-    let stream_id = spawn_uuid();
     let cancel = Arc::new(Notify::new());
     {
         let mut streams = state
             .streams
             .lock()
             .map_err(|e| AppError::Custom(format!("AiBridge lock poisoned: {e}")))?;
+        if streams.contains_key(&stream_id) {
+            return Err(AppError::InvalidInput(
+                "AI stream id is already in use".into(),
+            ));
+        }
         streams.insert(stream_id.clone(), cancel.clone());
     }
 
     let app_for_task = app.clone();
     let stream_id_for_task = stream_id.clone();
-    let stream_id_for_cleanup = stream_id.clone();
+    let cleanup = StreamCleanup {
+        streams: state.streams.clone(),
+        id: stream_id.clone(),
+        cancel: cancel.clone(),
+    };
 
     tokio::spawn(async move {
+        let _cleanup = cleanup;
         let channel = channel_name(&stream_id_for_task);
         let emit = |event: AiStreamEvent| {
             let _ = app_for_task.emit(&channel, event);
@@ -193,7 +251,31 @@ pub async fn ai_fetch_stream_start(
         if !status.is_success() {
             // Try to surface the body text so plugins can show useful error
             // messages to users (OpenAI puts errors in JSON bodies).
-            let body = response.text().await.unwrap_or_else(|_| String::new());
+            let mut stream = response.bytes_stream();
+            let mut bytes = Vec::new();
+            const MAX_ERROR_BYTES: usize = 64 * 1024;
+            loop {
+                let next = tokio::select! {
+                    _ = cancel.notified() => {
+                        emit(AiStreamEvent::Error { message: "cancelled".into(), status: None });
+                        return;
+                    }
+                    item = stream.next() => item,
+                };
+                let Some(Ok(chunk)) = next else {
+                    break;
+                };
+                let remaining = MAX_ERROR_BYTES - bytes.len();
+                bytes.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+                if bytes.len() == MAX_ERROR_BYTES {
+                    break;
+                }
+            }
+            let body = if bytes.is_empty() {
+                format!("HTTP {}", status.as_u16())
+            } else {
+                String::from_utf8_lossy(&bytes).into_owned()
+            };
             emit(AiStreamEvent::Error {
                 message: body,
                 status: Some(status.as_u16()),
@@ -284,13 +366,6 @@ pub async fn ai_fetch_stream_start(
             }
         }
         emit(AiStreamEvent::Done);
-
-        // Best-effort cleanup of cancellation entry on natural termination.
-        if let Some(state) = app_for_task.try_state::<AiBridgeState>() {
-            if let Ok(mut map) = state.streams.lock() {
-                map.remove(&stream_id_for_cleanup);
-            }
-        }
     });
 
     Ok(stream_id)
@@ -381,7 +456,8 @@ pub fn ai_fetch_stream_cancel(
         .lock()
         .map_err(|e| AppError::Custom(format!("AiBridge lock poisoned: {e}")))?;
     if let Some(notify) = streams.remove(&stream_id) {
-        notify.notify_waiters();
+        // Keep a permit if cancellation arrives before the spawned task polls.
+        notify.notify_one();
     }
     Ok(())
 }
@@ -389,6 +465,40 @@ pub fn ai_fetch_stream_cancel(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cleanup_removes_completed_streams_without_removing_reused_ids() {
+        let state = AiBridgeState::new();
+        let cancel = Arc::new(Notify::new());
+        state
+            .streams
+            .lock()
+            .unwrap()
+            .insert("stream".into(), cancel.clone());
+        let cleanup = StreamCleanup {
+            streams: state.streams.clone(),
+            id: "stream".into(),
+            cancel: cancel.clone(),
+        };
+        drop(cleanup);
+        assert!(state.streams.lock().unwrap().is_empty());
+        let cleanup = StreamCleanup {
+            streams: state.streams.clone(),
+            id: "stream".into(),
+            cancel,
+        };
+        let replacement = Arc::new(Notify::new());
+        state
+            .streams
+            .lock()
+            .unwrap()
+            .insert("stream".into(), replacement.clone());
+        drop(cleanup);
+        assert!(Arc::ptr_eq(
+            state.streams.lock().unwrap().get("stream").unwrap(),
+            &replacement
+        ));
+    }
 
     #[test]
     fn accepts_https() {

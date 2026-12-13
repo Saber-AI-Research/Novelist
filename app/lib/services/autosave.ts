@@ -33,13 +33,12 @@ export function createAutoSave(options: AutoSaveOptions = {}): AutoSave {
       if (tabsStore.isTabImeComposing(id)) continue;
       const name = tab.fileName;
       const result = await tabsStore.saveTab(id);
+      // Successful writes announce `novelist-file-saved` from saveTab itself.
       if (result.status === 'error') {
         console.error(`[autosave] ${name}:`, result.error);
         window.dispatchEvent(new CustomEvent('novelist-operation-error', {
           detail: { message: t('autosave.failed', { name, error: result.error }) },
         }));
-      } else {
-        window.dispatchEvent(new CustomEvent('novelist-file-saved', { detail: { filePath: tab.filePath } }));
       }
     }
   }

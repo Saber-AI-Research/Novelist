@@ -19,7 +19,7 @@
   <button
     type="button"
     class="px-3 py-1.5 text-xs rounded cursor-pointer hover:opacity-80 shrink-0"
-    style="background: var(--novelist-accent); color: #fff;"
+    style="background: var(--novelist-accent); color: var(--novelist-on-accent);"
     onclick={() => { void startUpdateFlow(); }}
     data-testid="update-banner-install"
   >

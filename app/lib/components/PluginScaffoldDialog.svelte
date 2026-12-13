@@ -138,7 +138,7 @@
   .scaffold-btn:disabled { opacity: 0.5; cursor: not-allowed; }
   .scaffold-btn-primary {
     background: var(--novelist-accent);
-    color: #fff;
+    color: var(--novelist-on-accent);
     border-color: var(--novelist-accent);
   }
 </style>

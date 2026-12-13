@@ -10,9 +10,29 @@ pub(crate) fn is_project_content_path(relative: &Path) -> bool {
         return false;
     };
     if first == ".novelist" {
-        return matches!(components.next(), Some(Component::Normal(name))
-            if name == "project.toml" || name == "literary-study.json" || name == "book-translation.json")
-            && components.next().is_none();
+        // Editor crash recovery is device-local, not the shared sidebar draft.
+        if relative.to_string_lossy().ends_with(".~recovery.draft.md") {
+            return false;
+        }
+        let Some(Component::Normal(name)) = components.next() else {
+            return false;
+        };
+        if matches!(
+            name.to_str(),
+            Some(
+                "project.toml"
+                    | "sync-name.json"
+                    | "view.json"
+                    | "file-meta.json"
+                    | "literary-study.json"
+                    | "book-translation.json"
+            )
+        ) {
+            return components.next().is_none();
+        }
+        return matches!(name.to_str(), Some("ai" | "chats" | "drafts" | "naming" | "publish" | "publish-assets" | "templates" | "images"))
+            && components.clone().next().is_some()
+            && components.all(|part| matches!(part, Component::Normal(n) if !n.to_string_lossy().starts_with('.')));
     }
     if first.to_string_lossy().starts_with('.')
         || components.any(|component| match component {
@@ -27,7 +47,23 @@ pub(crate) fn is_project_content_path(relative: &Path) -> bool {
             .extension()
             .and_then(|extension| extension.to_str()),
         Some(
-            "md" | "markdown"
+            "png"
+                | "jpg"
+                | "jpeg"
+                | "gif"
+                | "webp"
+                | "avif"
+                | "svg"
+                | "pdf"
+                | "epub"
+                | "heic"
+                | "mp3"
+                | "m4a"
+                | "mp4"
+                | "mov"
+                | "webm"
+                | "md"
+                | "markdown"
                 | "txt"
                 | "json"
                 | "jsonl"
@@ -63,6 +99,7 @@ mod tests {
             ".hidden.md",
             "章节/.secret/data.json",
             ".novelist/settings.json",
+            ".novelist/drafts/章节.md.~recovery.draft.md",
             ".novelist/sync-config.json",
             ".novelist/.literary-backup/book.litstudy",
             ".novelist/project.toml/child.md",

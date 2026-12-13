@@ -8,6 +8,8 @@
   import { uiStore } from '$lib/stores/ui.svelte';
   import { formatRelativeTime } from '$lib/stores/file-meta.svelte';
   import { pickBrowserFile, stageBrowserFile } from '$lib/services/mobile-files';
+  import { shortenHomePath } from '$lib/utils/path';
+  import WelcomeProjectBrowser from './WelcomeProjectBrowser.svelte';
 
   interface Props {
     onOpenFile: () => void;
@@ -33,7 +35,14 @@
   /** Mobile has no arbitrary directories: the welcome screen lists the sandbox library. */
   const isMobile = platform.isMobile;
 
+  type WelcomeTab = 'recent' | 'all';
+  const TAB_KEY = 'novelist.welcome.tab';
+
   let recentProjects = $state<RecentProject[]>([]);
+  let recentLoaded = $state(false);
+  /** `null` until the user picks a tab: then Recent, or All when nothing is recent. */
+  let chosenTab = $state<WelcomeTab | null>(savedTab());
+  let tab = $derived<WelcomeTab>(chosenTab ?? (recentLoaded && recentProjects.length === 0 ? 'all' : 'recent'));
   let draggingPath = $state<string | null>(null);
   let dragOverPath = $state<string | null>(null);
 
@@ -68,6 +77,31 @@
     if (result.status === 'ok') {
       recentProjects = result.data;
     }
+    recentLoaded = true;
+  }
+
+  function savedTab(): WelcomeTab | null {
+    try {
+      const value = localStorage.getItem(TAB_KEY);
+      return value === 'recent' || value === 'all' ? value : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function selectTab(next: WelcomeTab, focus = false) {
+    chosenTab = next;
+    try { localStorage.setItem(TAB_KEY, next); } catch { /* per-viewer convenience only */ }
+    if (focus) document.getElementById(`welcome-tab-${next}`)?.focus();
+  }
+
+  function onTabKeydown(event: KeyboardEvent) {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const next: WelcomeTab = event.key === 'Home' ? 'recent'
+      : event.key === 'End' ? 'all'
+      : tab === 'recent' ? 'all' : 'recent';
+    selectTab(next, true);
   }
 
   async function refreshLibrary() {
@@ -170,27 +204,7 @@
     dragOverPath = null;
   }
 
-  function displayPath(path: string): string {
-    const home = '/Users/';
-    if (path.startsWith(home)) {
-      const rest = path.slice(home.length);
-      const slashIdx = rest.indexOf('/');
-      if (slashIdx !== -1) {
-        return '~' + rest.slice(slashIdx);
-      }
-      return '~';
-    }
-    const homeLinux = '/home/';
-    if (path.startsWith(homeLinux)) {
-      const rest = path.slice(homeLinux.length);
-      const slashIdx = rest.indexOf('/');
-      if (slashIdx !== -1) {
-        return '~' + rest.slice(slashIdx);
-      }
-      return '~';
-    }
-    return path;
-  }
+  const displayPath = shortenHomePath;
 </script>
 
 <div class="welcome-root novelist-view-fade-in" class:mobile={isMobile} data-testid="welcome-screen" data-tauri-drag-region>
@@ -252,12 +266,31 @@
           {t('command.openSettings')}
         </button>
       </div>
+    {:else}
+      <div class="welcome-tabs" role="tablist" aria-label={t('welcome.tabs')}>
+        {#each [['recent', 'welcome.tab.recent'], ['all', 'welcome.tab.all']] as [id, label] (id)}
+          <button
+            type="button"
+            role="tab"
+            id="welcome-tab-{id}"
+            class="welcome-tab"
+            class:active={tab === id}
+            aria-selected={tab === id}
+            aria-controls="welcome-panel-{id}"
+            tabindex={tab === id ? 0 : -1}
+            onclick={() => selectTab(id as WelcomeTab)}
+            onkeydown={onTabKeydown}
+            data-testid="welcome-tab-{id}"
+          >{t(label)}</button>
+        {/each}
+      </div>
+    {#if tab === 'all'}
+      <div class="recent-section all-panel" role="tabpanel" id="welcome-panel-all" aria-labelledby="welcome-tab-all">
+        <WelcomeProjectBrowser {recentProjects} onOpen={onOpenRecent} />
+      </div>
     {:else if recentProjects.length > 0}
-      <div class="recent-section">
-        <div class="recent-header">
-          <h2 class="recent-heading">{t('welcome.recentProjects')}</h2>
-        </div>
-        <ul class="recent-list">
+      <div class="recent-section" role="tabpanel" id="welcome-panel-recent" aria-labelledby="welcome-tab-recent">
+        <ul class="recent-list" aria-label={t('welcome.recentProjects')}>
           {#each visibleProjects as project, index (project.path)}
             <li
               class="recent-row"
@@ -309,9 +342,10 @@
         {/if}
       </div>
     {:else}
-      <div class="empty-state">
+      <div class="empty-state" role="tabpanel" id="welcome-panel-recent" aria-labelledby="welcome-tab-recent">
         <p>{t('welcome.noRecent')}</p>
       </div>
+    {/if}
     {/if}
 
     {#if !isMobile}
@@ -366,6 +400,35 @@
     margin: 0;
     color: var(--novelist-text-secondary);
   }
+
+  .welcome-tabs {
+    display: flex;
+    gap: 1rem;
+    border-bottom: 1px solid var(--novelist-border);
+    flex-shrink: 0;
+  }
+  .welcome-tab {
+    padding: 0.35rem 0.1rem;
+    margin-bottom: -1px;
+    border: none;
+    border-bottom: 2px solid transparent;
+    background: transparent;
+    font-size: 0.85rem;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    color: var(--novelist-text-secondary);
+    cursor: pointer;
+  }
+  .welcome-tab:hover { color: var(--novelist-text); }
+  .welcome-tab.active {
+    color: var(--novelist-text);
+    border-bottom-color: var(--novelist-accent);
+  }
+  .welcome-tab:focus-visible {
+    outline: 2px solid var(--novelist-accent);
+    outline-offset: 2px;
+  }
+  .all-panel { flex: 1 1 auto; }
 
   .recent-section {
     display: flex;
@@ -504,7 +567,7 @@
   .new-file-btn {
     padding: 0.5rem 1.5rem;
     background: var(--novelist-accent);
-    color: #fff;
+    color: var(--novelist-on-accent);
     border: none;
     border-radius: 4px;
     font-size: 0.95rem;

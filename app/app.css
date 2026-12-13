@@ -23,10 +23,12 @@
   --novelist-bg-secondary: #f4f3ef;
   --novelist-bg-tertiary: #eae8e3;
   --novelist-text: #2c2c2c;
-  --novelist-text-secondary: #8a8a8a;
-  --novelist-text-tertiary: #b0b0b0;
-  --novelist-error: #c4474d;
-  --novelist-accent: #5b7e9a;
+  --novelist-text-secondary: #626861;
+  --novelist-text-tertiary: #646a63;
+  --novelist-error: #9f303a;
+  --novelist-success: #365c40;
+  --novelist-on-accent: #fff;
+  --novelist-accent: #466b86;
   --novelist-accent-soft: color-mix(in srgb, var(--novelist-accent) 10%, transparent);
   --novelist-border: #e8e6e1;
   --novelist-border-subtle: #f0eeea;
@@ -36,7 +38,7 @@
   --novelist-editor-line-height: 1.85;
   --novelist-editor-max-width: 740px;
   --novelist-heading-color: #1a1a1a;
-  --novelist-link-color: #5b7e9a;
+  --novelist-link-color: #466b86;
   --novelist-code-bg: #f0eeea;
   --novelist-blockquote-border: #d0cec8;
   --novelist-sidebar-bg: var(--novelist-bg-secondary);
@@ -50,10 +52,20 @@
   --novelist-scrollbar-thumb: color-mix(in srgb, var(--novelist-accent) 24%, var(--novelist-bg-tertiary));
   --novelist-scrollbar-thumb-hover: color-mix(in srgb, var(--novelist-accent) 42%, var(--novelist-bg-tertiary));
   --novelist-scrollbar-thumb-active: color-mix(in srgb, var(--novelist-accent) 56%, var(--novelist-bg-tertiary));
+  --novelist-control-radius: 6px;
+  --novelist-surface-radius: 10px;
+  --novelist-control-height: 32px;
+  --novelist-touch-target: 44px;
+  --novelist-touch-gap: 2px;
   --novelist-context-menu-gap: 4px;
   --novelist-context-menu-viewport-inset: 16px;
   --novelist-context-menu-item-height: 28px;
   --novelist-context-submenu-width: 208px;
+}
+
+html[data-os='android'] {
+  --novelist-touch-target: 48px;
+  --novelist-touch-gap: 8px;
 }
 
 /* Dark mode variables are now handled by the theme system (src/lib/themes.ts).
@@ -62,12 +74,12 @@
 
 /* Smooth theme transitions */
 :root {
-  transition: background-color 0.3s ease, color 0.3s ease;
+  transition: background-color 160ms ease, color 160ms ease;
 }
 body, .sidebar, .sidebar-header, .sidebar-item, .sidebar-files, .sidebar-bottom,
 button, input, select, textarea, .welcome-root, .welcome-card, .welcome-header,
 .context-menu, .project-switcher, aside, [class*="panel"], [class*="dialog"] {
-  transition: background-color 0.3s ease, color 0.3s ease, border-color 0.3s ease;
+  transition: background-color 160ms ease, color 160ms ease, border-color 160ms ease;
 }
 
 html, body, #app {
@@ -375,4 +387,13 @@ html[data-mobile='true'][data-layout='phone'] .cm-editor .cm-gutters {
   height: 24px;
   padding: 0;
   font-size: 14px;
+}
+
+/* A shared, visible focus treatment across the app shell and native panels. */
+:where(button, input, select, textarea, summary, [role='tab']):focus-visible {
+  outline: 2px solid var(--novelist-accent);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
 }

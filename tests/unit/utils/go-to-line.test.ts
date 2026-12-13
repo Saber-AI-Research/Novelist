@@ -20,50 +20,26 @@ afterEach(() => {
 });
 
 describe('[precision] promptGoToLine', () => {
-  it('jumps to the parsed line when input is a positive integer', () => {
-    promptFn.mockReturnValue('42');
-    const jump = vi.fn();
-    promptGoToLine('Go to line:', jump);
-    expect(jump).toHaveBeenCalledWith(42);
+  it('jumps to the parsed line (parseInt semantics for mixed input)', () => {
+    for (const [input, line] of [
+      ['42', 42],
+      // leading numeric part of mixed input is used
+      ['12abc', 12],
+    ] as const) {
+      promptFn.mockReturnValue(input);
+      const jump = vi.fn();
+      promptGoToLine('Go to line:', jump);
+      expect.soft(jump, input).toHaveBeenCalledWith(line);
+    }
   });
 
-  it('skips when the user cancels (null)', () => {
-    promptFn.mockReturnValue(null);
-    const jump = vi.fn();
-    promptGoToLine('Go to line:', jump);
-    expect(jump).not.toHaveBeenCalled();
-  });
-
-  it('skips when the input is empty', () => {
-    promptFn.mockReturnValue('');
-    const jump = vi.fn();
-    promptGoToLine('Go to line:', jump);
-    expect(jump).not.toHaveBeenCalled();
-  });
-
-  it('skips when the input is not a number', () => {
-    promptFn.mockReturnValue('abc');
-    const jump = vi.fn();
-    promptGoToLine('Go to line:', jump);
-    expect(jump).not.toHaveBeenCalled();
-  });
-
-  it('skips when the input is zero or negative', () => {
-    promptFn.mockReturnValue('0');
-    const jump = vi.fn();
-    promptGoToLine('Go to line:', jump);
-    expect(jump).not.toHaveBeenCalled();
-
-    promptFn.mockReturnValue('-3');
-    promptGoToLine('Go to line:', jump);
-    expect(jump).not.toHaveBeenCalled();
-  });
-
-  it('truncates leading numeric parts of mixed input (parseInt semantics)', () => {
-    promptFn.mockReturnValue('12abc');
-    const jump = vi.fn();
-    promptGoToLine('Go to line:', jump);
-    expect(jump).toHaveBeenCalledWith(12);
+  it('skips on cancel, empty, non-numeric, zero, or negative input', () => {
+    for (const input of [null, '', 'abc', '0', '-3']) {
+      promptFn.mockReturnValue(input);
+      const jump = vi.fn();
+      promptGoToLine('Go to line:', jump);
+      expect.soft(jump, JSON.stringify(input)).not.toHaveBeenCalled();
+    }
   });
 
   it('passes the prompt label through to window.prompt', () => {

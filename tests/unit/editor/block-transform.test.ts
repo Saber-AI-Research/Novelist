@@ -15,17 +15,17 @@ function apply(doc: string, target: BlockTransformTarget, selection = EditorSele
 }
 
 describe('[precision] blockTransformSpec', () => {
-  it.each([
-    ['heading-1', '# Title'],
-    ['heading-2', '## Title'],
-    ['heading-3', '### Title'],
-    ['heading-4', '#### Title'],
-    ['heading-5', '##### Title'],
-    ['heading-6', '###### Title'],
-  ] as const)('applies %s to a paragraph', (target, expected) => {
-    const result = apply('Title', target);
-
-    expect(result.doc).toBe(expected);
+  it('applies every heading level to a paragraph', () => {
+    for (const [target, expected] of [
+      ['heading-1', '# Title'],
+      ['heading-2', '## Title'],
+      ['heading-3', '### Title'],
+      ['heading-4', '#### Title'],
+      ['heading-5', '##### Title'],
+      ['heading-6', '###### Title'],
+    ] as const) {
+      expect.soft(apply('Title', target).doc, target).toBe(expected);
+    }
   });
 
   it('expands partial selections to touched full lines', () => {
@@ -46,12 +46,6 @@ describe('[precision] blockTransformSpec', () => {
     expect(result.selection.main.to).toBe(to + 2);
   });
 
-  it('toggles an all-target heading selection back to paragraphs', () => {
-    const result = apply('### 第一章\n### 第二章', 'heading-3');
-
-    expect(result.doc).toBe('第一章\n第二章');
-  });
-
   it('converts any supported block target back to paragraph text', () => {
     const doc = '# title\n> quote\n* bullet\n7. ordered\n+ [x] task\nplain';
     const result = apply(doc, 'paragraph');
@@ -59,15 +53,16 @@ describe('[precision] blockTransformSpec', () => {
     expect(result.doc).toBe('title\nquote\nbullet\nordered\ntask\nplain');
   });
 
-  it.each([
-    ['quote', '> alpha\n> beta'],
-    ['unordered-list', '* alpha\n+ beta'],
-    ['ordered-list', '4. alpha\n5. beta'],
-    ['task-list', '* [x] alpha\n+ [ ] beta'],
-  ] as const)('toggles an all-target %s selection back to paragraphs', (target, doc) => {
-    const result = apply(doc, target);
-
-    expect(result.doc).toBe('alpha\nbeta');
+  it('toggles an all-target selection back to paragraphs', () => {
+    for (const [target, doc, expected] of [
+      ['heading-3', '### 第一章\n### 第二章', '第一章\n第二章'],
+      ['quote', '> alpha\n> beta', 'alpha\nbeta'],
+      ['unordered-list', '* alpha\n+ beta', 'alpha\nbeta'],
+      ['ordered-list', '4. alpha\n5. beta', 'alpha\nbeta'],
+      ['task-list', '* [x] alpha\n+ [ ] beta', 'alpha\nbeta'],
+    ] as const) {
+      expect.soft(apply(doc, target).doc, target).toBe(expected);
+    }
   });
 
   it('normalizes mixed block types to the requested heading without content loss', () => {
@@ -139,13 +134,13 @@ describe('[precision] blockTransformSpec', () => {
     expect(result.doc).toBe('  * 第一章\n\t- 第二章\n- plain');
   });
 
-  it.each([
-    ['task-list', '  * [x] 第一章\n\t- [ ] 第二章'],
-    ['unordered-list', '  * 第一章\n\t- 第二章'],
-  ] as const)('preserves indentation when an all-target %s selection toggles to paragraph', (target, doc) => {
-    const result = apply(doc, target);
-
-    expect(result.doc).toBe('  第一章\n\t第二章');
+  it('preserves indentation when an all-target list selection toggles to paragraph', () => {
+    for (const [target, doc] of [
+      ['task-list', '  * [x] 第一章\n\t- [ ] 第二章'],
+      ['unordered-list', '  * 第一章\n\t- 第二章'],
+    ] as const) {
+      expect.soft(apply(doc, target).doc, target).toBe('  第一章\n\t第二章');
+    }
   });
 
   it('deduplicates touched lines across multiple ranges', () => {

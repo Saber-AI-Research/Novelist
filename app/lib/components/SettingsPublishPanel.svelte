@@ -349,7 +349,7 @@
           <button class="text-xs px-3 py-1.5 cursor-pointer rounded" onclick={cancelEdit}
                   style="border: 1px solid var(--novelist-border); background: transparent;">{t('settings.publish.cancel')}</button>
           <button class="text-xs px-3 py-1.5 cursor-pointer rounded" onclick={saveEdit}
-                  style="border: none; background: var(--novelist-accent); color: white;">{editing.isNew ? t('settings.publish.add') : t('settings.publish.save')}</button>
+                  style="border: none; background: var(--novelist-accent); color: var(--novelist-on-accent);">{editing.isNew ? t('settings.publish.add') : t('settings.publish.save')}</button>
         </div>
       </div>
     </div>

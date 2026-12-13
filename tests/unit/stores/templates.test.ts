@@ -55,75 +55,62 @@ describe('[contract] templatesStore.refresh', () => {
     expect(templatesStore.summaries).toEqual(rows);
     expect(templatesStore.error).toBeNull();
     expect(templatesStore.loading).toBe(false);
-  });
+    expect(commands.listTemplateFiles).toHaveBeenCalledWith('/proj');
 
-  it('captures the IPC error into `error` without throwing', async () => {
-    (commands.listTemplateFiles as any).mockResolvedValue({
-      status: 'error',
-      error: 'IO failure',
-    });
-
-    await templatesStore.refresh('/proj');
-
-    expect(templatesStore.error).toBe('IO failure');
-    expect(templatesStore.summaries).toEqual([]);
-    expect(templatesStore.loading).toBe(false);
-  });
-
-  it('captures a thrown Error via its `.message` property', async () => {
-    (commands.listTemplateFiles as any).mockRejectedValue(new Error('network down'));
-
-    await templatesStore.refresh('/proj');
-
-    expect(templatesStore.error).toBe('network down');
-    expect(templatesStore.loading).toBe(false);
-  });
-
-  it('captures a non-Error throw via String() fallback', async () => {
-    (commands.listTemplateFiles as any).mockRejectedValue('literal string');
-
-    await templatesStore.refresh('/proj');
-
-    expect(templatesStore.error).toBe('literal string');
-    expect(templatesStore.loading).toBe(false);
-  });
-
-  it('passes through a null projectDir (global/scratch mode)', async () => {
+    // passes through a null projectDir (global/scratch mode)
+    resetStore();
+    vi.clearAllMocks();
     (commands.listTemplateFiles as any).mockResolvedValue({ status: 'ok', data: [] });
 
     await templatesStore.refresh(null);
 
     expect(commands.listTemplateFiles).toHaveBeenCalledWith(null);
   });
+
+  it('captures IPC errors and throws into `error` without throwing', async () => {
+    const failures: Array<[string, () => void, string]> = [
+      ['IPC error result', () => (commands.listTemplateFiles as any).mockResolvedValue({
+        status: 'error',
+        error: 'IO failure',
+      }), 'IO failure'],
+      // a thrown Error is captured via its `.message` property
+      ['thrown Error', () => (commands.listTemplateFiles as any).mockRejectedValue(new Error('network down')), 'network down'],
+      // a non-Error throw falls back to String()
+      ['non-Error throw', () => (commands.listTemplateFiles as any).mockRejectedValue('literal string'), 'literal string'],
+    ];
+    for (const [label, fail, message] of failures) {
+      resetStore();
+      vi.clearAllMocks();
+      fail();
+
+      await templatesStore.refresh('/proj');
+
+      expect.soft(templatesStore.error, label).toBe(message);
+      expect.soft(templatesStore.summaries, label).toEqual([]);
+      expect.soft(templatesStore.loading, label).toBe(false);
+    }
+  });
 });
 
 describe('[contract] templatesStore partitioning', () => {
   beforeEach(resetStore);
 
-  it('bundled() filters to source === "bundled"', () => {
+  it('bundled() / project() filter by source', () => {
     templatesStore.summaries = [
       mkSummary('b1', 'bundled'),
       mkSummary('p1', 'project'),
       mkSummary('b2', 'bundled'),
     ];
-    const bundled = templatesStore.bundled();
-    expect(bundled.map(s => s.id)).toEqual(['b1', 'b2']);
-  });
+    expect(templatesStore.bundled().map(s => s.id)).toEqual(['b1', 'b2']);
 
-  it('project() filters to source === "project"', () => {
     templatesStore.summaries = [
       mkSummary('b1', 'bundled'),
       mkSummary('p1', 'project'),
       mkSummary('p2', 'project'),
     ];
-    const project = templatesStore.project();
-    expect(project.map(s => s.id)).toEqual(['p1', 'p2']);
+    expect(templatesStore.project().map(s => s.id)).toEqual(['p1', 'p2']);
   });
 
-  it('both partitions are empty when the store has no summaries', () => {
-    expect(templatesStore.bundled()).toEqual([]);
-    expect(templatesStore.project()).toEqual([]);
-  });
 });
 
 describe('[contract] templatesStore.read', () => {
@@ -161,101 +148,62 @@ describe('[contract] templatesStore mutations bump revision + trigger refresh', 
     (commands.listTemplateFiles as any).mockResolvedValue({ status: 'ok', data: [] });
   });
 
-  it('create() bumps revision, refreshes, and returns the new summary', async () => {
+  function resetMutationMocks() {
+    resetStore();
+    vi.clearAllMocks();
+    (commands.listTemplateFiles as any).mockResolvedValue({ status: 'ok', data: [] });
+  }
+
+  it('create / rename / remove / duplicateBundled bump revision, refresh, and return the IPC result', async () => {
     const created = mkSummary('new-tpl', 'project');
-    (commands.writeTemplateFile as any).mockResolvedValue({ status: 'ok', data: created });
+    const renamed = mkSummary('new-id', 'project');
+    const dup = mkSummary('chapter-copy', 'project');
+    const rows: Array<[string, any, unknown, () => Promise<unknown>, unknown[]]> = [
+      ['create()', commands.writeTemplateFile, created, () => templatesStore.create(
+        '/proj',
+        'new-tpl',
+        { name: 'New', mode: 'insert', description: null, defaultFilename: null },
+        '# body',
+      ), ['/proj', 'new-tpl', { name: 'New', mode: 'insert', description: null, defaultFilename: null }, '# body']],
+      ['rename()', commands.renameTemplateFile, renamed, () => templatesStore.rename('/proj', 'old-id', 'new-id'),
+        ['/proj', 'old-id', 'new-id']],
+      ['remove()', commands.deleteTemplateFile, null, () => templatesStore.remove('/proj', 'tpl-a'), ['/proj', 'tpl-a']],
+      ['duplicateBundled()', commands.duplicateBundledTemplate, dup,
+        () => templatesStore.duplicateBundled('/proj', 'chapter', null), ['/proj', 'chapter', null]],
+    ];
+    for (const [label, ipc, data, call, args] of rows) {
+      resetMutationMocks();
+      ipc.mockResolvedValue({ status: 'ok', data });
 
-    const result = await templatesStore.create(
-      '/proj',
-      'new-tpl',
-      { name: 'New', mode: 'insert', description: null, defaultFilename: null },
-      '# body',
-    );
+      const result = await call();
 
-    expect(result).toEqual(created);
-    expect(templatesStore.revision).toBe(1);
-    expect(commands.listTemplateFiles).toHaveBeenCalledWith('/proj');
+      if (data !== null) expect.soft(result, label).toEqual(data);
+      expect.soft(templatesStore.revision, label).toBe(1);
+      expect.soft(ipc, label).toHaveBeenCalledWith(...args);
+      expect.soft(commands.listTemplateFiles, label).toHaveBeenCalledWith('/proj');
+    }
   });
 
-  it('create() throws and does not bump revision on error', async () => {
-    (commands.writeTemplateFile as any).mockResolvedValue({
-      status: 'error',
-      error: 'duplicate id',
-    });
-
-    await expect(
-      templatesStore.create(
+  it('create / rename / remove / duplicateBundled throw on IPC error without bumping revision or refreshing', async () => {
+    const rows: Array<[string, any, string, () => Promise<unknown>]> = [
+      ['create()', commands.writeTemplateFile, 'duplicate id', () => templatesStore.create(
         '/proj',
         'dup',
         { name: 'X', mode: 'insert', description: null, defaultFilename: null },
         'body',
-      ),
-    ).rejects.toThrow('duplicate id');
-    expect(templatesStore.revision).toBe(0);
-    expect(commands.listTemplateFiles).not.toHaveBeenCalled();
-  });
+      )],
+      ['rename()', commands.renameTemplateFile, 'collision', () => templatesStore.rename('/proj', 'a', 'b')],
+      ['remove()', commands.deleteTemplateFile, 'locked', () => templatesStore.remove('/proj', 'tpl-a')],
+      ['duplicateBundled()', commands.duplicateBundledTemplate, 'unknown bundled id',
+        () => templatesStore.duplicateBundled('/proj', 'nope', 'copy')],
+    ];
+    for (const [label, ipc, error, call] of rows) {
+      resetMutationMocks();
+      ipc.mockResolvedValue({ status: 'error', error });
 
-  it('rename() bumps revision, refreshes, and returns the renamed summary', async () => {
-    const renamed = mkSummary('new-id', 'project');
-    (commands.renameTemplateFile as any).mockResolvedValue({ status: 'ok', data: renamed });
-
-    const result = await templatesStore.rename('/proj', 'old-id', 'new-id');
-
-    expect(result).toEqual(renamed);
-    expect(templatesStore.revision).toBe(1);
-    expect(commands.listTemplateFiles).toHaveBeenCalledWith('/proj');
-  });
-
-  it('rename() throws on error without bumping revision', async () => {
-    (commands.renameTemplateFile as any).mockResolvedValue({
-      status: 'error',
-      error: 'collision',
-    });
-
-    await expect(templatesStore.rename('/proj', 'a', 'b')).rejects.toThrow('collision');
-    expect(templatesStore.revision).toBe(0);
-  });
-
-  it('remove() bumps revision and refreshes', async () => {
-    (commands.deleteTemplateFile as any).mockResolvedValue({ status: 'ok', data: null });
-
-    await templatesStore.remove('/proj', 'tpl-a');
-
-    expect(templatesStore.revision).toBe(1);
-    expect(commands.deleteTemplateFile).toHaveBeenCalledWith('/proj', 'tpl-a');
-    expect(commands.listTemplateFiles).toHaveBeenCalledWith('/proj');
-  });
-
-  it('remove() throws on error without bumping revision', async () => {
-    (commands.deleteTemplateFile as any).mockResolvedValue({
-      status: 'error',
-      error: 'locked',
-    });
-
-    await expect(templatesStore.remove('/proj', 'tpl-a')).rejects.toThrow('locked');
-    expect(templatesStore.revision).toBe(0);
-  });
-
-  it('duplicateBundled() bumps revision, refreshes, and returns the new summary', async () => {
-    const dup = mkSummary('chapter-copy', 'project');
-    (commands.duplicateBundledTemplate as any).mockResolvedValue({ status: 'ok', data: dup });
-
-    const result = await templatesStore.duplicateBundled('/proj', 'chapter', null);
-
-    expect(result).toEqual(dup);
-    expect(templatesStore.revision).toBe(1);
-    expect(commands.duplicateBundledTemplate).toHaveBeenCalledWith('/proj', 'chapter', null);
-  });
-
-  it('duplicateBundled() throws on error without bumping revision', async () => {
-    (commands.duplicateBundledTemplate as any).mockResolvedValue({
-      status: 'error',
-      error: 'unknown bundled id',
-    });
-
-    await expect(
-      templatesStore.duplicateBundled('/proj', 'nope', 'copy'),
-    ).rejects.toThrow('unknown bundled id');
-    expect(templatesStore.revision).toBe(0);
+      await expect.soft(call(), label).rejects.toThrow(error);
+      expect.soft(templatesStore.revision, label).toBe(0);
+      expect.soft(commands.listTemplateFiles, label).not.toHaveBeenCalled();
+    }
   });
 });

@@ -13,6 +13,7 @@ vi.mock('$lib/ipc/commands', () => ({
   commands: {
     getEffectiveSettings: vi.fn(),
     writeProjectSettings: vi.fn(),
+    writeDirectoryView: vi.fn(),
     writeGlobalSettings: vi.fn(),
     getGlobalSettings: vi.fn(),
     readProjectConfig: vi.fn(),
@@ -34,6 +35,7 @@ const DEFAULT_EFFECTIVE = {
   plugins: { enabled: {} },
   snapshot: { max_count: 100, min_interval_minutes: 60 },
   is_project_scoped: false,
+  custom_order: [] as string[],
 };
 
 function resetStore() {
@@ -109,7 +111,7 @@ describe('[contract] settingsStore.load', () => {
       data: { ...DEFAULT_EFFECTIVE, is_project_scoped: true },
     });
     await settingsStore.load('/A');
-    (commands.writeProjectSettings as any).mockReturnValue(writeA.promise);
+    (commands.writeDirectoryView as any).mockReturnValue(writeA.promise);
     const pendingWrite = settingsStore.writeView({ sort_mode: 'name-desc' });
     (commands.getEffectiveSettings as any).mockResolvedValue({
       status: 'ok',
@@ -164,7 +166,8 @@ describe('[contract] settingsStore.load', () => {
     expect(settingsStore.isProjectScoped).toBe(false);
   });
 
-  it('falls back to defaults + logs error when IPC returns error', async () => {
+  it('falls back to defaults when IPC returns an error (logged) or throws (running outside Tauri)', async () => {
+    // IPC error result: logs, and a project dir keeps the project scope
     (commands.getEffectiveSettings as any).mockResolvedValue({
       status: 'error',
       error: 'no file',
@@ -177,9 +180,9 @@ describe('[contract] settingsStore.load', () => {
     expect(settingsStore.effective.is_project_scoped).toBe(true);
     expect(spy).toHaveBeenCalled();
     spy.mockRestore();
-  });
 
-  it('falls back to defaults when IPC throws (running outside Tauri)', async () => {
+    // IPC throws with no project open
+    resetStore();
     (commands.getEffectiveSettings as any).mockRejectedValue(new Error('invoke unavailable'));
 
     await settingsStore.load(null);
@@ -309,76 +312,83 @@ describe('[contract] settingsStore.load — migration from localStorage', () => 
 describe('[contract] settingsStore.writeView', () => {
   beforeEach(resetStore);
 
-  it('routes to writeGlobalSettings when no project is open', async () => {
-    (commands.writeGlobalSettings as any).mockResolvedValue({ status: 'ok', data: null });
+  it('routes to writeGlobalSettings with the full view config when no project is open', async () => {
+    const rows: Array<[string, Record<string, unknown>, Record<string, unknown>]> = [
+      ['sort mode', { sort_mode: 'name-asc' },
+        { sort_mode: 'name-asc', show_hidden_files: false, wrap_file_names: false, sidebar_font_size: 14 }],
+      ['sidebar filename wrapping', { wrap_file_names: true },
+        { sort_mode: 'numeric-asc', show_hidden_files: false, wrap_file_names: true, sidebar_font_size: 14 }],
+      ['sidebar font size', { sidebar_font_size: 16 },
+        { sort_mode: 'numeric-asc', show_hidden_files: false, wrap_file_names: false, sidebar_font_size: 16 }],
+    ];
+    for (const [label, patch, view] of rows) {
+      resetStore();
+      (commands.writeGlobalSettings as any).mockResolvedValue({ status: 'ok', data: null });
 
-    await settingsStore.writeView({ sort_mode: 'name-asc' });
+      await settingsStore.writeView(patch as any);
 
-    expect(commands.writeGlobalSettings).toHaveBeenCalledWith(
-      { sort_mode: 'name-asc', show_hidden_files: false, wrap_file_names: false, sidebar_font_size: 14 },
-      null,
-      null,
-      null,
-    );
-    expect(commands.writeProjectSettings).not.toHaveBeenCalled();
-    expect(settingsStore.effective.view.sort_mode).toBe('name-asc');
+      expect.soft(commands.writeGlobalSettings, label).toHaveBeenCalledWith(view, null, null, null);
+      expect.soft(commands.writeProjectSettings, label).not.toHaveBeenCalled();
+      expect.soft(settingsStore.effective.view, label).toMatchObject(patch);
+    }
   });
 
-  it('persists sidebar filename wrapping with the rest of the view config', async () => {
-    (commands.writeGlobalSettings as any).mockResolvedValue({ status: 'ok', data: null });
-
-    await settingsStore.writeView({ wrap_file_names: true });
-
-    expect(commands.writeGlobalSettings).toHaveBeenCalledWith(
-      { sort_mode: 'numeric-asc', show_hidden_files: false, wrap_file_names: true, sidebar_font_size: 14 },
-      null,
-      null,
-      null,
-    );
-    expect(settingsStore.effective.view.wrap_file_names).toBe(true);
-  });
-
-  it('persists sidebar font size with the rest of the view config', async () => {
-    (commands.writeGlobalSettings as any).mockResolvedValue({ status: 'ok', data: null });
-
-    await settingsStore.writeView({ sidebar_font_size: 16 } as any);
-
-    expect(commands.writeGlobalSettings).toHaveBeenCalledWith(
-      { sort_mode: 'numeric-asc', show_hidden_files: false, wrap_file_names: false, sidebar_font_size: 16 },
-      null,
-      null,
-      null,
-    );
-    expect((settingsStore.effective.view as any).sidebar_font_size).toBe(16);
-  });
-
-  it('routes to writeProjectSettings when a Novelist project is open', async () => {
+  it('routes synced view fields to writeDirectoryView when a Novelist project is open', async () => {
     (settingsStore as any).dirPath = '/proj';
     settingsStore.effective = {
       ...settingsStore.effective,
       is_project_scoped: true,
     };
-    (commands.writeProjectSettings as any).mockResolvedValue({ status: 'ok', data: null });
+    (commands.writeDirectoryView as any).mockResolvedValue({ status: 'ok', data: null });
 
     await settingsStore.writeView({ show_hidden_files: true });
 
-    expect(commands.writeProjectSettings).toHaveBeenCalled();
+    expect(commands.writeDirectoryView).toHaveBeenCalledWith('/proj', null, true, null);
     expect(settingsStore.effective.view.show_hidden_files).toBe(true);
   });
 
-  it('routes to writeGlobalSettings for an opened plain folder without project.toml', async () => {
+  it('routes synced view fields to writeDirectoryView for a plain folder (.novelist/view.json) while keeping font size device-local', async () => {
     (settingsStore as any).dirPath = '/plain-folder';
     settingsStore.effective = {
       ...settingsStore.effective,
       is_project_scoped: false,
     };
+    (commands.writeDirectoryView as any).mockResolvedValue({ status: 'ok', data: null });
+    (commands.getGlobalSettings as any).mockResolvedValue({
+      status: 'ok',
+      data: { view: { sort_mode: 'numeric-asc', show_hidden_files: false, wrap_file_names: false, sidebar_font_size: 14 } },
+    });
     (commands.writeGlobalSettings as any).mockResolvedValue({ status: 'ok', data: null });
 
-    await settingsStore.writeView({ sort_mode: 'name-desc' });
+    await settingsStore.writeView({ sort_mode: 'mtime-desc' });
+    expect(commands.writeDirectoryView).toHaveBeenCalledWith('/plain-folder', 'mtime-desc', null, null);
+    expect(commands.writeGlobalSettings).not.toHaveBeenCalled();
+    expect(settingsStore.effective.view.sort_mode).toBe('mtime-desc');
 
-    expect(commands.writeGlobalSettings).toHaveBeenCalled();
-    expect(commands.writeProjectSettings).not.toHaveBeenCalled();
-    expect(settingsStore.effective.view.sort_mode).toBe('name-desc');
+    await settingsStore.writeView({ sidebar_font_size: 17 });
+    expect(commands.writeGlobalSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ sidebar_font_size: 17 }),
+      null,
+      null,
+      null,
+    );
+    expect(settingsStore.effective.view.sidebar_font_size).toBe(17);
+  });
+
+  it('persists custom_order via writeDirectoryView and switches sort_mode to custom', async () => {
+    (settingsStore as any).dirPath = '/plain-folder';
+    (commands.writeDirectoryView as any).mockResolvedValue({ status: 'ok', data: null });
+
+    await settingsStore.writeCustomOrder(['b.md', 'a.md']);
+
+    expect(commands.writeDirectoryView).toHaveBeenCalledWith(
+      '/plain-folder',
+      'custom',
+      null,
+      ['b.md', 'a.md'],
+    );
+    expect(settingsStore.effective.view.sort_mode).toBe('custom');
+    expect(settingsStore.effective.custom_order).toEqual(['b.md', 'a.md']);
   });
 
   it('logs + early-returns on IPC error without mutating effective', async () => {

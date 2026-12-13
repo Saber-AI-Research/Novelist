@@ -14,7 +14,7 @@ use crate::services::cloud::AccountLease;
 use crate::services::project_files::is_project_content_path;
 use crate::services::snapshots::{snapshots_dir, SnapshotMeta};
 use crate::services::sync::{
-    ensure_project_identity, project_auth, read_sync_config, webdav_client,
+    ensure_project_identity, project_auth, read_transfer_config, webdav_client,
 };
 use crate::services::webdav::{self, create_collection, delete_remote, WebDavAuth};
 use crate::AppError;
@@ -153,7 +153,7 @@ impl WebDavCtx {
 }
 
 async fn get_webdav_ctx(project_dir: &str) -> Option<WebDavCtx> {
-    let cfg = read_sync_config(project_dir).ok()?;
+    let cfg = read_transfer_config(project_dir).ok()?;
     if !cfg.enabled || cfg.webdav_url.is_empty() || cfg.username.is_empty() {
         return None;
     }

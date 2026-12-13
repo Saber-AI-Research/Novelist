@@ -67,7 +67,7 @@ describe('tabsStore.tryRenameAfterSave — Path B (ongoing H1 sync)', () => {
     }));
   });
 
-  it('renames when H1 changes on a non-placeholder file whose name still contains the old H1', async () => {
+  it('renames when H1 changes on a non-placeholder file whose name still contains the old H1, then chains off the new anchor', async () => {
     // File was already renamed once via Path A: name reflects H1 "开篇".
     tabsStore.openTab(`${PROJECT}/第1章-开篇.md`, '# 开篇\n\nbody');
 
@@ -83,15 +83,10 @@ describe('tabsStore.tryRenameAfterSave — Path B (ongoing H1 sync)', () => {
       '第1章-序幕.md',
       true,
     );
-  });
-
-  it('updates lastSyncedH1 after a successful Path B rename so the next change has the right anchor', async () => {
-    tabsStore.openTab(`${PROJECT}/第1章-开篇.md`, '# 开篇\n\nbody');
-
-    await tabsStore.tryRenameAfterSave(`${PROJECT}/第1章-开篇.md`, '# 序幕');
     (commands.renameItem as any).mockClear();
 
-    // Second change "序幕" → "终章" should chain off the just-renamed file.
+    // lastSyncedH1 was updated by the successful Path B rename, so the second
+    // change "序幕" → "终章" chains off the just-renamed file.
     const finalPath = await tabsStore.tryRenameAfterSave(
       `${PROJECT}/第1章-序幕.md`,
       '# 终章',

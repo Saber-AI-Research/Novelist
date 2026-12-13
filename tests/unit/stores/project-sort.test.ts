@@ -21,16 +21,22 @@ describe('projectStore.sortMode', () => {
     };
   });
 
-  it('defaults to numeric-asc', () => {
-    expect(projectStore.sortMode).toBe('numeric-asc');
-  });
+  type ViewSettings = typeof settingsStore.effective.view;
 
-  it('reflects the current settingsStore value', () => {
+  function withView(patch: Partial<ViewSettings>) {
     settingsStore.effective = {
       ...settingsStore.effective,
-      view: { sort_mode: 'name-desc', show_hidden_files: false, wrap_file_names: false, sidebar_font_size: 14 },
+      view: { sort_mode: 'numeric-asc', show_hidden_files: false, wrap_file_names: false, sidebar_font_size: 14, ...patch },
     };
-    expect(projectStore.sortMode).toBe('name-desc');
+  }
+
+  it('reads sort_mode from settingsStore, defaulting and coercing unknown values to numeric-asc', () => {
+    expect.soft(projectStore.sortMode, 'default').toBe('numeric-asc');
+    withView({ sort_mode: 'name-desc' });
+    expect.soft(projectStore.sortMode, 'reflects the current settingsStore value').toBe('name-desc');
+    // an unknown sort_mode from the backend is coerced to the default
+    withView({ sort_mode: 'bogus-mode' });
+    expect.soft(projectStore.sortMode, 'unknown backend value').toBe('numeric-asc');
   });
 
   it('setSortMode routes through settingsStore.writeView', () => {
@@ -40,29 +46,10 @@ describe('projectStore.sortMode', () => {
     spy.mockRestore();
   });
 
-  it('coerces an unknown sort_mode from backend to numeric-asc default', () => {
-    settingsStore.effective = {
-      ...settingsStore.effective,
-      view: { sort_mode: 'bogus-mode', show_hidden_files: false, wrap_file_names: false, sidebar_font_size: 14 },
-    };
-    expect(projectStore.sortMode).toBe('numeric-asc');
-  });
-
-  it('reflects sidebar filename wrapping from settingsStore', () => {
-    settingsStore.effective = {
-      ...settingsStore.effective,
-      view: { sort_mode: 'numeric-asc', show_hidden_files: false, wrap_file_names: true, sidebar_font_size: 14 },
-    };
-
-    expect(projectStore.wrapFileNames).toBe(true);
-  });
-
-  it('reflects sidebar font size from settingsStore', () => {
-    settingsStore.effective = {
-      ...settingsStore.effective,
-      view: { sort_mode: 'numeric-asc', show_hidden_files: false, wrap_file_names: false, sidebar_font_size: 16 },
-    };
-
-    expect(projectStore.sidebarFontSize).toBe(16);
+  it('reflects sidebar filename wrapping and font size from settingsStore', () => {
+    withView({ wrap_file_names: true });
+    expect.soft(projectStore.wrapFileNames, 'wrap_file_names').toBe(true);
+    withView({ sidebar_font_size: 16 });
+    expect.soft(projectStore.sidebarFontSize, 'sidebar_font_size').toBe(16);
   });
 });

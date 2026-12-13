@@ -21,6 +21,10 @@ use commands::account::{
     account_authenticate, account_forget, account_load_state, account_recovery_key,
     account_request, account_save_state, account_status,
 };
+#[cfg(feature = "sync")]
+use commands::account::{
+    enable_project_encryption_with_password, project_encryption_status, unlock_project_encryption,
+};
 use commands::account_config::{
     account_config_get_secret, account_config_journal, account_config_set_secret,
 };
@@ -28,10 +32,12 @@ use commands::account_config::{
 use commands::account_config::{
     account_config_remove_restored_webdav, account_config_restore_webdav, account_config_webdav,
 };
-use commands::ai_bridge::{ai_fetch_stream_cancel, ai_fetch_stream_start, AiBridgeState};
+use commands::ai_bridge::{
+    ai_fetch_stream_cancel, ai_fetch_stream_start, ai_fetch_stream_start_ready, AiBridgeState,
+};
 use commands::ai_files::{
-    list_ai_prompt_assets, list_ai_sessions, read_ai_session, save_ai_chat, write_ai_memory,
-    write_ai_session,
+    delete_ai_session, list_ai_prompt_assets, list_ai_sessions, read_ai_session, save_ai_chat,
+    write_ai_memory, write_ai_session,
 };
 use commands::bench::log_startup_phase;
 use commands::book_translation::create_book_translation_project;
@@ -55,7 +61,7 @@ use commands::file::{
     broadcast_file_renamed, create_directory, create_file, create_scratch_file, delete_item,
     delete_scratch_file, duplicate_file, get_file_encoding, list_directory, move_item, read_file,
     rename_item, reveal_in_file_manager, search_in_project, write_binary_file, write_file,
-    EncodingState,
+    write_file_if_unchanged, EncodingState,
 };
 use commands::image_host::{
     get_image_host_settings, read_image_bytes, set_image_host_settings, upload_image_aliyun_oss,
@@ -81,6 +87,7 @@ use commands::plugin::{
 };
 use commands::portable::is_portable_mode;
 use commands::project::{detect_project, read_project_config};
+use commands::projects_folder::{get_projects_folder, list_folder_projects, set_projects_folder};
 use commands::publish::{
     bind_legacy_publication, clear_publish_cover, convert_markdown_to_html, get_publish_settings,
     list_publish_tags, load_publish_cover, persist_publish_result, publish_to_ghost,
@@ -96,7 +103,8 @@ use commands::recent::{
     set_project_pinned,
 };
 use commands::settings::{
-    get_effective_settings, get_global_settings, write_global_settings, write_project_settings,
+    get_effective_settings, get_global_settings, write_directory_view, write_global_settings,
+    write_project_settings,
 };
 use commands::snapshot::{create_snapshot, delete_snapshot, list_snapshots, restore_snapshot};
 use commands::stats::{get_writing_stats, record_writing_stats};
@@ -106,7 +114,8 @@ use commands::styled_copy::{
 #[cfg(feature = "sync")]
 use commands::sync::{
     adopt_sync_identity, export_sync_config, get_sync_config, import_sync_config,
-    resolve_sync_conflict, save_sync_config, sync_now, test_sync_connection,
+    merge_editor_text, resolve_sync_conflict, save_sync_config, sync_editor_files, sync_now,
+    test_sync_connection,
 };
 use commands::template::{
     create_project_from_template, delete_template, import_template_zip, list_templates,
@@ -367,6 +376,7 @@ macro_rules! app_commands {
         collect_commands![
             read_file,
             write_file,
+            write_file_if_unchanged,
             get_file_encoding,
             list_directory,
             create_file,
@@ -393,6 +403,7 @@ macro_rules! app_commands {
             get_global_settings,
             write_global_settings,
             write_project_settings,
+            write_directory_view,
             start_file_watcher,
             stop_file_watcher,
             register_open_file,
@@ -494,6 +505,7 @@ macro_rules! app_commands {
             list_ai_sessions,
             read_ai_session,
             write_ai_session,
+            delete_ai_session,
             list_ai_prompt_assets,
             write_ai_memory,
             save_ai_chat,
@@ -503,6 +515,9 @@ macro_rules! app_commands {
             get_platform_capabilities,
             get_library_path,
             list_library_projects,
+            get_projects_folder,
+            set_projects_folder,
+            list_folder_projects,
             stage_import_file,
             import_library_file,
             import_library_project,
@@ -518,6 +533,7 @@ macro_rules! app_commands {
 macro_rules! account_commands {
     ($($extra:ident),* $(,)?) => {
         tauri::generate_handler![
+            ai_fetch_stream_start_ready,
             account_status,
             account_authenticate,
             account_request,
@@ -580,6 +596,23 @@ fn specta_builder() -> Builder<tauri::Wry> {
     {
         builder.commands(app_commands![])
     }
+}
+
+/// Explicit developer task; does not launch a window or initialize live data.
+#[cfg(all(test, feature = "codegen"))]
+#[test]
+#[ignore = "writes generated TypeScript; run explicitly after changing IPC commands"]
+fn export_typescript_bindings() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/lib/ipc/commands.ts");
+    specta_builder()
+        .export(
+            specta_typescript::Typescript::new()
+                .header("// @ts-nocheck\n// Auto-generated by tauri-specta\n"),
+            &path,
+        )
+        .expect("Failed to export typescript bindings");
+    normalize_generated_typescript(&path)
+        .expect("Failed to normalize generated typescript bindings");
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -671,13 +704,19 @@ pub fn run() {
         account_config_webdav,
         account_config_restore_webdav,
         account_config_remove_restored_webdav,
+        project_encryption_status,
+        enable_project_encryption_with_password,
+        unlock_project_encryption,
+        sync_editor_files,
+        merge_editor_text,
     ]);
     #[cfg(not(feature = "sync"))]
     let account_handler: Box<tauri::ipc::InvokeHandler<tauri::Wry>> = Box::new(account_commands![]);
     let core_handler = invoke_handler;
     let invoke_handler =
         move |invoke: tauri::ipc::Invoke<tauri::Wry>| match invoke.message.command() {
-            "account_status"
+            "ai_fetch_stream_start_ready"
+            | "account_status"
             | "account_authenticate"
             | "account_request"
             | "account_forget"
@@ -690,7 +729,12 @@ pub fn run() {
             #[cfg(feature = "sync")]
             "account_config_webdav"
             | "account_config_restore_webdav"
-            | "account_config_remove_restored_webdav" => account_handler(invoke),
+            | "account_config_remove_restored_webdav"
+            | "project_encryption_status"
+            | "enable_project_encryption_with_password"
+            | "unlock_project_encryption"
+            | "sync_editor_files"
+            | "merge_editor_text" => account_handler(invoke),
             _ => core_handler(invoke),
         };
 

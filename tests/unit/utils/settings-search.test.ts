@@ -28,44 +28,31 @@ const t = (key: string): string => {
 };
 
 describe('filterSettingsIndex', () => {
-  it('returns empty for empty / whitespace query', () => {
-    expect(filterSettingsIndex(idx, '', t)).toEqual([]);
-    expect(filterSettingsIndex(idx, '   ', t)).toEqual([]);
+  it('returns empty for empty, whitespace, or unmatched queries', () => {
+    for (const query of ['', '   ', 'unknownXYZ']) {
+      expect.soft(filterSettingsIndex(idx, query, t), JSON.stringify(query)).toEqual([]);
+    }
   });
 
-  it('matches by translated label substring (case-insensitive)', () => {
-    const r = filterSettingsIndex(idx, 'font', t);
-    expect(r.map(e => e.id)).toEqual(['editor.font', 'editor.size']);
-  });
-
-  it('matches by translated hint', () => {
-    const r = filterSettingsIndex(idx, 'every', t);
-    expect(r.map(e => e.id)).toEqual(['editor.autosave']);
-  });
-
-  it('matches by translated section label', () => {
-    const r = filterSettingsIndex(idx, 'theme', t);
-    expect(r.map(e => e.id)).toContain('theme.mode');
-  });
-
-  it('matches by raw English keyword when label is in another language', () => {
-    const r = filterSettingsIndex(idx, 'macro', t);
-    expect(r.map(e => e.id)).toEqual(['newfile.template']);
-  });
-
-  it('matches CJK keyword', () => {
-    const r = filterSettingsIndex(idx, '宏', t);
-    expect(r.map(e => e.id)).toEqual(['newfile.template']);
-  });
-
-  it('multi-token query is AND across tokens, OR across fields', () => {
-    // "font size" → must match both tokens; only "Font size" entry has both.
-    const r = filterSettingsIndex(idx, 'font size', t);
-    expect(r.map(e => e.id)).toEqual(['editor.size']);
-  });
-
-  it('no-match query returns empty', () => {
-    expect(filterSettingsIndex(idx, 'unknownXYZ', t)).toEqual([]);
+  it('matches translated label, hint, section, and raw keywords', () => {
+    const ids = (query: string) => filterSettingsIndex(idx, query, t).map(e => e.id);
+    for (const [query, expected] of [
+      // translated label substring (case-insensitive)
+      ['font', ['editor.font', 'editor.size']],
+      // translated hint
+      ['every', ['editor.autosave']],
+      // raw English keyword when the label is in another language
+      ['macro', ['newfile.template']],
+      // CJK keyword
+      ['宏', ['newfile.template']],
+      // multi-token query is AND across tokens, OR across fields:
+      // "font size" → must match both tokens; only "Font size" entry has both.
+      ['font size', ['editor.size']],
+    ] as const) {
+      expect.soft(ids(query), query).toEqual(expected);
+    }
+    // translated section label
+    expect.soft(ids('theme'), 'theme').toContain('theme.mode');
   });
 });
 

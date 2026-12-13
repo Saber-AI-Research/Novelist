@@ -35,6 +35,25 @@ function linkedFiles(content: string | null): string[] {
 }
 
 test.describe('canvas note picker (mobile)', () => {
+  test('does not overwrite an unannounced external canvas while adding a note', async ({ app, mockState }) => {
+    await openCanvas(app, mockState);
+    const external = JSON.stringify({ nodes: [{
+      id: 'external', type: 'text', text: '来自电脑的画布节点',
+      x: 0, y: 0, width: 260, height: 160,
+    }], edges: [] });
+    await mockState.setFileContent(CANVAS, external);
+    await app.getByTestId('canvas-add-note').tap();
+    await app.getByTestId('canvas-note-picker').getByTestId('canvas-note-picker-entry').filter({ hasText: 'Chapter 1.md' }).tap();
+    const dialog = app.getByRole('dialog', { name: 'External Change Detected' });
+    await expect(dialog).toBeVisible();
+    expect(await mockState.getFileContent(CANVAS)).toBe(external);
+    await expect(app.locator('.svelte-flow__node-file')).toHaveCount(1);
+    await dialog.getByRole('button', { name: 'Load Theirs', exact: true }).tap();
+    await expect(dialog).toHaveCount(0);
+    await expect(app.locator('.svelte-flow__node-file')).toHaveCount(0);
+    await expect(app.locator('.canvas-editor')).toContainText('来自电脑的画布节点');
+    expect(await mockState.getFileContent(CANVAS)).toBe(external);
+  });
   test('links a project note by browsing folders, and the card persists', async ({ app, mockState }) => {
     await openCanvas(app, mockState);
 

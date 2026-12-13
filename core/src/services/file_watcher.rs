@@ -1054,17 +1054,17 @@ mod tests {
         let _watcher = create_watcher(&original_dir, &canonical_dir, tx).unwrap();
         let (_cancel_tx, mut cancel_rx) = tokio::sync::oneshot::channel();
 
-        // A loaded machine can take seconds to start the FSEvents stream, and
-        // writes made before it is live are never reported. Touch an untracked
-        // probe until the watcher delivers something, then start the burst.
-        let probe = original_dir.join("probe.txt");
+        // An unrelated probe event only proves that some FSEvent arrived, not
+        // that the tracked symlinked path is observable yet. Require a real
+        // tracked-file notification before the burst; this also proves the
+        // alias dispatch that must precede use of the production poll safety net.
         let ready_deadline = tokio::time::Instant::now() + Duration::from_secs(20);
         for attempt in 0u32.. {
             assert!(
                 tokio::time::Instant::now() < ready_deadline,
                 "watcher never became live"
             );
-            fs::write(&probe, attempt.to_string()).unwrap();
+            fs::write(&file, format!("ready-{attempt}")).unwrap();
             if let Ok(batch) = tokio::time::timeout(
                 Duration::from_millis(500),
                 next_watch_batch(&mut rx, &mut cancel_rx),
@@ -1073,7 +1073,9 @@ mod tests {
             {
                 let batch = batch.expect("watcher channel closed");
                 process_watch_batch(batch, TEST_OWNER, &state, &emitter).await;
-                break;
+                if !emitter.files.lock().unwrap().is_empty() {
+                    break;
+                }
             }
         }
 

@@ -70,93 +70,60 @@ beforeEach(() => {
 });
 
 describe('resolveActiveHost', () => {
-  it('uses project override when set and present in hosts', async () => {
+  const globalHost = { id: 'g', name: 'Global', provider: 'imgur', client_id: 'g' } as never;
+  const projectHost = { id: 'p', name: 'Project', provider: 'imgur', client_id: 'p' } as never;
+
+  it('prefers a present project override, else falls through to the global active host', async () => {
     const { resolveActiveHost } = await import('$lib/services/image-host');
-    const host = resolveActiveHost(
-      {
-        hosts: [
-          { id: 'g', name: 'Global', provider: 'imgur', client_id: 'g' } as never,
-          { id: 'p', name: 'Project', provider: 'imgur', client_id: 'p' } as never,
-        ],
-        active_host_id: 'g',
-        auto_on_paste: false,
-      },
-      'p',
-    );
-    expect(host?.id).toBe('p');
+    for (const [label, hosts, projectOverride, expected] of [
+      ['project override present', [globalHost, projectHost], 'p', 'p'],
+      ['project override unset', [globalHost], null, 'g'],
+      ['project override stale', [globalHost], 'removed-project-host', 'g'],
+    ] as const) {
+      const host = resolveActiveHost(
+        { hosts: [...hosts], active_host_id: 'g', auto_on_paste: false },
+        projectOverride,
+      );
+      expect.soft(host?.id, label).toBe(expected);
+    }
   });
 
-  it('falls through to global active when project override is unset', async () => {
+  it('returns null when no host is configured or active_host_id points at a missing host', async () => {
     const { resolveActiveHost } = await import('$lib/services/image-host');
-    const host = resolveActiveHost(
-      {
-        hosts: [{ id: 'g', name: 'Global', provider: 'imgur', client_id: 'g' } as never],
-        active_host_id: 'g',
-        auto_on_paste: false,
-      },
-      null,
-    );
-    expect(host?.id).toBe('g');
-  });
-
-  it('falls through to global active when project override is stale', async () => {
-    const { resolveActiveHost } = await import('$lib/services/image-host');
-    const host = resolveActiveHost(
-      {
-        hosts: [{ id: 'g', name: 'Global', provider: 'imgur', client_id: 'g' } as never],
-        active_host_id: 'g',
-        auto_on_paste: false,
-      },
-      'removed-project-host',
-    );
-    expect(host?.id).toBe('g');
-  });
-
-  it('returns null when no host is configured', async () => {
-    const { resolveActiveHost } = await import('$lib/services/image-host');
-    const host = resolveActiveHost(
-      { hosts: [], active_host_id: undefined, auto_on_paste: false },
-      null,
-    );
-    expect(host).toBeNull();
-  });
-
-  it('returns null when active_host_id points at a missing host', async () => {
-    const { resolveActiveHost } = await import('$lib/services/image-host');
-    const host = resolveActiveHost(
-      { hosts: [], active_host_id: 'nope', auto_on_paste: false },
-      null,
-    );
-    expect(host).toBeNull();
+    for (const activeHostId of [undefined, 'nope']) {
+      const host = resolveActiveHost(
+        { hosts: [], active_host_id: activeHostId, auto_on_paste: false },
+        null,
+      );
+      expect.soft(host, `active_host_id=${activeHostId}`).toBeNull();
+    }
   });
 });
 
 describe('dispatchUpload', () => {
-  it('routes qiniu config to upload_image_qiniu', async () => {
+  it('routes each provider config to its own upload command', async () => {
     const { dispatchUpload } = await import('$lib/services/image-host');
-    const cfg = {
+    const qiniu = {
       provider: 'qiniu',
       access_key: 'ak',
       secret_key: 'sk',
       bucket: 'b',
       domain: 'd',
     } as const;
-    await dispatchUpload(cfg, [1, 2], 'x.png', 'image/png');
-    expect(calls.find(c => c.name === 'upload_qiniu')).toBeDefined();
-    expect(calls.find(c => c.name === 'upload_imgur')).toBeUndefined();
-  });
+    await dispatchUpload(qiniu, [1, 2], 'x.png', 'image/png');
+    expect.soft(calls.find(c => c.name === 'upload_qiniu'), 'qiniu').toBeDefined();
+    expect.soft(calls.find(c => c.name === 'upload_imgur'), 'qiniu').toBeUndefined();
 
-  it('routes s3 config to upload_image_s3', async () => {
-    const { dispatchUpload } = await import('$lib/services/image-host');
-    const cfg = {
+    calls.length = 0;
+    const s3 = {
       provider: 's3',
       access_key_id: 'AK',
       secret_access_key: 'SK',
       bucket: 'b',
       region: 'us-east-1',
     } as const;
-    await dispatchUpload(cfg, [1], 'x.png', 'image/png');
-    expect(calls.find(c => c.name === 'upload_s3')).toBeDefined();
+    await dispatchUpload(s3, [1], 'x.png', 'image/png');
+    expect.soft(calls.find(c => c.name === 'upload_s3'), 's3').toBeDefined();
   });
 
   it('throws when the upload command returns error status', async () => {
@@ -256,39 +223,27 @@ describe('readLocalImageDataUri', () => {
 });
 
 describe('extractImageRefs', () => {
-  it('captures every ![](path) target', async () => {
+  it('captures every ![](path) target and nothing else', async () => {
     const { extractImageRefs } = await import('$lib/services/image-host');
-    const refs = extractImageRefs(
+    expect.soft(extractImageRefs(
       '![a](./a.png) intermediate ![](b.jpg) and ![alt with space](c.gif "title")',
-    );
-    expect(refs).toEqual(['./a.png', 'b.jpg', 'c.gif']);
-  });
-
-  it('returns empty array when document has no images', async () => {
-    const { extractImageRefs } = await import('$lib/services/image-host');
-    expect(extractImageRefs('plain text [link](http://x)')).toEqual([]);
+    )).toEqual(['./a.png', 'b.jpg', 'c.gif']);
+    expect.soft(extractImageRefs('plain text [link](http://x)')).toEqual([]);
   });
 });
 
 describe('resolveImagePath', () => {
-  it('preserves absolute URLs and data URIs', async () => {
+  it('joins relative paths against docDir and preserves URLs, data URIs, and root-absolute paths', async () => {
     const { resolveImagePath } = await import('$lib/services/image-host');
-    expect(resolveImagePath('/proj', 'https://cdn.example.com/x')).toBe(
-      'https://cdn.example.com/x',
-    );
-    expect(resolveImagePath('/proj', 'data:image/png;base64,iVBORw0KG=')).toBe(
-      'data:image/png;base64,iVBORw0KG=',
-    );
-  });
-
-  it('joins relative paths against docDir and strips ./', async () => {
-    const { resolveImagePath } = await import('$lib/services/image-host');
-    expect(resolveImagePath('/proj', './assets/x.png')).toBe('/proj/assets/x.png');
-    expect(resolveImagePath('/proj/', 'b.png')).toBe('/proj/b.png');
-  });
-
-  it('preserves root-absolute paths', async () => {
-    const { resolveImagePath } = await import('$lib/services/image-host');
-    expect(resolveImagePath('/proj', '/abs/x.png')).toBe('/abs/x.png');
+    for (const [docDir, ref, expected] of [
+      ['/proj', 'https://cdn.example.com/x', 'https://cdn.example.com/x'],
+      ['/proj', 'data:image/png;base64,iVBORw0KG=', 'data:image/png;base64,iVBORw0KG='],
+      // relative paths join against docDir and drop ./
+      ['/proj', './assets/x.png', '/proj/assets/x.png'],
+      ['/proj/', 'b.png', '/proj/b.png'],
+      ['/proj', '/abs/x.png', '/abs/x.png'],
+    ]) {
+      expect.soft(resolveImagePath(docDir, ref), `${docDir} + ${ref}`).toBe(expected);
+    }
   });
 });

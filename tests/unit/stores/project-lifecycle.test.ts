@@ -70,14 +70,11 @@ describe('[contract] projectStore.setProject / close / enterSingleFileMode', () 
     expect(projectStore.isOpen).toBe(true);
   });
 
-  it('name falls back to the dir basename when no config provides one', async () => {
-    await projectStore.setProject('/Users/x/NovelProject', null, []);
-    expect(projectStore.name).toBe('NovelProject');
-  });
-
-  it('name falls back to the Windows dir basename when no config provides one', async () => {
-    await projectStore.setProject('C:\\Users\\x\\NovelProject', null, []);
-    expect(projectStore.name).toBe('NovelProject');
+  it('name falls back to the POSIX or Windows dir basename when no config provides one', async () => {
+    for (const dir of ['/Users/x/NovelProject', 'C:\\Users\\x\\NovelProject']) {
+      await projectStore.setProject(dir, null, []);
+      expect.soft(projectStore.name, dir).toBe('NovelProject');
+    }
   });
 
   it('name returns "No Project" when closed', async () => {

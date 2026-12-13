@@ -272,7 +272,7 @@
   .tmpl-btn-primary {
     background: var(--novelist-accent);
     border-color: var(--novelist-accent);
-    color: white;
+    color: var(--novelist-on-accent);
   }
   .tmpl-btn-primary:disabled {
     opacity: 0.5;

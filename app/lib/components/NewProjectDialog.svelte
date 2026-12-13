@@ -467,7 +467,7 @@
     padding: 1px 4px;
     border-radius: 3px;
     background: var(--novelist-accent);
-    color: #fff;
+    color: var(--novelist-on-accent);
     font-weight: 600;
     text-transform: uppercase;
     letter-spacing: 0.03em;
@@ -579,7 +579,7 @@
     border: none;
     border-radius: 5px;
     background: var(--novelist-accent);
-    color: #fff;
+    color: var(--novelist-on-accent);
     font-size: 0.85rem;
     font-weight: 500;
     cursor: pointer;

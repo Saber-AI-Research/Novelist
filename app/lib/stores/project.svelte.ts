@@ -1,9 +1,9 @@
 import type { FileEntry, ProjectConfig } from '$lib/ipc/commands';
 import { commands } from '$lib/ipc/commands';
-import type { SortMode } from '$lib/utils/file-sort';
+import { compareByMode, type SortMode } from '$lib/utils/file-sort';
 import { settingsStore } from '$lib/stores/settings.svelte';
 import { flushProjectSwitch } from '$lib/services/project-switch-coordinator';
-import { pathBasename } from '$lib/utils/path';
+import { pathBasename, pathDirname } from '$lib/utils/path';
 import {
   loadProjectWorkspaceState,
   removeProjectWorkspacePath,
@@ -15,6 +15,7 @@ import {
 } from '$lib/services/project-workspace-state';
 
 const VALID_SORT_MODES: readonly SortMode[] = [
+  'custom',
   'name-asc', 'name-desc',
   'numeric-asc', 'numeric-desc',
   'mtime-asc', 'mtime-desc',
@@ -34,6 +35,8 @@ export interface FileNode extends FileEntry {
   loading: boolean;
   /** UI-only: set during dragover on this folder so the component can highlight it. */
   dragOver?: boolean;
+  /** UI-only: sibling reorder insertion indicator (`before` = top edge, `after` = bottom edge). */
+  dropPosition?: 'before' | 'after' | null;
 }
 
 function toNode(entry: FileEntry): FileNode {
@@ -68,6 +71,112 @@ class ProjectStore {
   /** Reads from the unified settings store so project/global overlay is respected. */
   get sortMode(): SortMode {
     return coerceSortMode(settingsStore.effective.view.sort_mode);
+  }
+
+  get customOrder(): readonly string[] {
+    return settingsStore.effective.custom_order ?? [];
+  }
+
+  readonly customOrderMap = $derived.by<ReadonlyMap<string, number>>(() => {
+    const map = new Map<string, number>();
+    const list = settingsStore.effective.custom_order ?? [];
+    for (let i = 0; i < list.length; i++) {
+      if (!map.has(list[i])) map.set(list[i], i);
+    }
+    return map;
+  });
+
+  nodeRelPath(path: string): string | undefined {
+    if (!this.dirPath) return undefined;
+    return toProjectRelativePath(this.dirPath, path) ?? undefined;
+  }
+
+  compareNodes = (a: FileNode, b: FileNode): number => {
+    return compareByMode(
+      { ...a, relPath: this.nodeRelPath(a.path) },
+      { ...b, relPath: this.nodeRelPath(b.path) },
+      this.sortMode,
+      this.customOrderMap,
+    );
+  };
+
+  private siblingsInSameGroup(nodePath: string): FileNode[] | null {
+    if (!this.dirPath) return null;
+    const parentPath = pathDirname(nodePath);
+    if (!parentPath) return null;
+    const container = parentPath === this.dirPath
+      ? this.files
+      : this.findFolder(parentPath)?.children;
+    if (!container) return null;
+    const target = container.find(n => n.path === nodePath);
+    if (!target) return null;
+    return container
+      .filter(n => n.is_dir === target.is_dir)
+      .sort(this.compareNodes);
+  }
+
+  canMoveSibling(nodePath: string, delta: -1 | 1): boolean {
+    const siblings = this.siblingsInSameGroup(nodePath);
+    if (!siblings || siblings.length < 2) return false;
+    const idx = siblings.findIndex(n => n.path === nodePath);
+    if (idx < 0) return false;
+    const nextIdx = idx + delta;
+    return nextIdx >= 0 && nextIdx < siblings.length;
+  }
+
+  async reorderSibling(
+    sourcePath: string,
+    targetPath: string,
+    position: 'before' | 'after',
+  ): Promise<boolean> {
+    if (!this.dirPath || sourcePath === targetPath) return false;
+    if (pathDirname(sourcePath) !== pathDirname(targetPath)) return false;
+    const siblings = this.siblingsInSameGroup(sourcePath);
+    if (!siblings || siblings.length < 2) return false;
+    const srcIdx = siblings.findIndex(n => n.path === sourcePath);
+    const dstIdx = siblings.findIndex(n => n.path === targetPath);
+    if (srcIdx < 0 || dstIdx < 0) return false;
+
+    const reordered = [...siblings];
+    const [moved] = reordered.splice(srcIdx, 1);
+    const insertBase = reordered.findIndex(n => n.path === targetPath);
+    if (insertBase < 0) return false;
+    const insertAt = position === 'before' ? insertBase : insertBase + 1;
+    reordered.splice(insertAt, 0, moved);
+
+    const siblingRels = reordered
+      .map(n => this.nodeRelPath(n.path))
+      .filter((r): r is string => !!r);
+    if (siblingRels.length === 0) return false;
+
+    const siblingSet = new Set(siblingRels);
+    const existing = this.customOrder;
+    const nextOrder: string[] = [];
+    let inserted = false;
+    for (const item of existing) {
+      if (siblingSet.has(item)) {
+        if (!inserted) {
+          nextOrder.push(...siblingRels);
+          inserted = true;
+        }
+      } else {
+        nextOrder.push(item);
+      }
+    }
+    if (!inserted) {
+      nextOrder.push(...siblingRels);
+    }
+    await settingsStore.writeCustomOrder(nextOrder, true);
+    return true;
+  }
+
+  async moveSiblingStep(nodePath: string, delta: -1 | 1): Promise<boolean> {
+    const siblings = this.siblingsInSameGroup(nodePath);
+    if (!siblings || siblings.length < 2) return false;
+    const idx = siblings.findIndex(n => n.path === nodePath);
+    const neighbor = siblings[idx + delta];
+    if (!neighbor) return false;
+    return this.reorderSibling(nodePath, neighbor.path, delta < 0 ? 'before' : 'after');
   }
 
   get showHiddenFiles(): boolean {
@@ -374,6 +483,8 @@ class ProjectStore {
     const projectDir = this.dirPath;
     if (!projectDir) return;
     const generation = this.generation;
+    await settingsStore.refreshGlobalDefaults?.().catch(() => {});
+    if (!this.isSameProject(generation, projectDir)) return;
     const paths = new Set<string>();
     function walk(nodes: FileNode[]) {
       for (const n of nodes) {

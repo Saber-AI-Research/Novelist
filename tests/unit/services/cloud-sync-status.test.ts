@@ -20,6 +20,7 @@ describe('[contract] cloud sync status', () => {
     expect(syncedCleanly(status())).toBe(true);
     expect(syncedCleanly(null)).toBe(false);
     expect(syncedCleanly(status({ last_sync: null }))).toBe(false);
+    expect(syncedCleanly(status({ in_progress: true }))).toBe(false);
     expect(syncedCleanly(status({ errors: ['Remote discovery: WebDAV PROPFIND failed'] }))).toBe(false);
     expect(syncedCleanly(status({
       conflicts: ['chapter.md'],

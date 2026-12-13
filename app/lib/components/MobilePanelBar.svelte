@@ -43,7 +43,7 @@
     display: flex;
     gap: 6px;
     align-items: center;
-    min-height: 44px;
+    min-height: var(--novelist-touch-target);
     padding: 0 max(8px, env(safe-area-inset-right, 0px)) 0 max(8px, env(safe-area-inset-left, 0px));
     overflow-x: auto;
     overscroll-behavior-x: contain;
@@ -60,7 +60,7 @@
   .mobile-panel-chip {
     flex: 0 0 auto;
     min-height: 36px;
-    min-width: 44px;
+    min-width: var(--novelist-touch-target);
     padding: 0 14px;
     border: 1px solid var(--novelist-border);
     border-radius: 18px;
@@ -74,7 +74,7 @@
   }
   @media (pointer: coarse) {
     .mobile-panel-chip {
-      min-height: 44px;
+      min-height: var(--novelist-touch-target);
       border-radius: 22px;
     }
   }

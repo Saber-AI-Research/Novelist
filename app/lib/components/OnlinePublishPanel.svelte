@@ -1355,10 +1355,23 @@
   }
   .primary-btn {
     padding: 6px 14px; font-size: 14px;
-    border: none; background: var(--novelist-accent); color: white;
+    border: none; background: var(--novelist-accent); color: var(--novelist-on-accent);
     border-radius: 4px; cursor: pointer;
   }
   .primary-btn:disabled, .ghost-btn:disabled, .close-btn:disabled, .small-btn:disabled { opacity: 0.5; cursor: default; }
   .link-btn { background: none; border: none; color: var(--novelist-accent); cursor: pointer; padding: 0; font-size: 14px; text-decoration: underline; }
   .close-btn { background: none; border: 1px solid var(--novelist-border); border-radius: 3px; padding: 2px 8px; font-size: 12px; cursor: pointer; margin-left: auto; }
+  @media (pointer: coarse) {
+    button { min-width: var(--novelist-touch-target); min-height: var(--novelist-touch-target); }
+    .inp, .tag-inp { min-height: var(--novelist-touch-target); font-size: 16px; }
+    .lbl, .medium-cover-note { font-size: 14px; }
+    .remote-actions, .notice-actions, .cover-actions, .footer { flex-wrap: wrap; }
+    .state-notice, .inline-operation { flex-wrap: wrap; }
+    .tag-pill { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+    .pill-x { flex-shrink: 0; }
+  }
+  @media (max-width: 600px) {
+    .row { flex-direction: column; }
+    .col { width: 100%; }
+  }
 </style>

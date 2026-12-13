@@ -98,7 +98,7 @@
         <button
           type="button"
           class="px-4 py-2 text-sm rounded cursor-pointer hover:opacity-80"
-          style="background: var(--novelist-accent); color: #fff;"
+          style="background: var(--novelist-accent); color: var(--novelist-on-accent);"
           onclick={restartForUpdate}
           use:focusPrimary
           data-testid="update-restart-now"
@@ -118,7 +118,7 @@
         <button
           type="button"
           class="px-4 py-2 text-sm rounded cursor-pointer hover:opacity-80"
-          style="background: var(--novelist-accent); color: #fff;"
+          style="background: var(--novelist-accent); color: var(--novelist-on-accent);"
           onclick={() => updaterState.reset()}
           use:focusPrimary
           data-testid="update-error-dismiss"

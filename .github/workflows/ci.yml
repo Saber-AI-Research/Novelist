@@ -176,7 +176,7 @@ jobs:
         run: pnpm check
 
       - name: Vitest
-        run: pnpm test
+        run: pnpm test:full
 
       - name: Verify full Windows Rust suite
         working-directory: core
@@ -259,7 +259,7 @@ jobs:
         run: pnpm check
 
       - name: Vitest
-        run: pnpm test
+        run: pnpm test:full
 
       - name: Linux strict Clippy
         working-directory: core

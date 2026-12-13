@@ -48,12 +48,14 @@ function clampSidebarFontSize(value: number | null | undefined): number {
 
 function normalizeEffectiveSettings(settings: EffectiveSettings): EffectiveSettingsWithSidebarFontSize {
   const view = settings.view as EffectiveSettings['view'] & { sidebar_font_size?: number | null };
+  const rawOrder = (settings as EffectiveSettings & { custom_order?: string[] }).custom_order;
   return {
     ...settings,
     view: {
       ...settings.view,
       sidebar_font_size: clampSidebarFontSize(view.sidebar_font_size),
     },
+    custom_order: Array.isArray(rawOrder) ? [...rawOrder] : [],
   };
 }
 
@@ -69,6 +71,7 @@ const DEFAULT_EFFECTIVE: EffectiveSettingsWithSidebarFontSize = {
   plugins: { enabled: {} },
   snapshot: { max_count: 100, min_interval_minutes: 60 },
   is_project_scoped: false,
+  custom_order: [],
 };
 
 class SettingsStore {
@@ -219,7 +222,13 @@ class SettingsStore {
     void didMigrateNewFile;
   }
 
-  /** Patch view fields. Writes to the current scope (project if open, else global). */
+  /**
+   * Patch view fields:
+   * - When a workspace folder is open, `sort_mode` and `show_hidden_files`
+   *   sync with the workspace (`project.toml` or `.novelist/view.json`), while
+   *   `wrap_file_names` and `sidebar_font_size` stay device-local (`settings.json`).
+   * - In scratch mode (`dirPath === null`), all view fields write to global settings.
+   */
   async writeView(patch: Partial<ViewConfigWithSidebarFontSize>): Promise<void> {
     const generation = this.loadGeneration;
     const scopeDirPath = this.dirPath;
@@ -230,14 +239,60 @@ class SettingsStore {
       wrap_file_names: patch.wrap_file_names ?? current.wrap_file_names,
       sidebar_font_size: clampSidebarFontSize(patch.sidebar_font_size ?? current.sidebar_font_size),
     };
-    const dirPath = this.canWriteProjectSettings ? this.dirPath : null;
-    const res = dirPath
-      ? await commands.writeProjectSettings(dirPath, next, null, null, null)
-      : await commands.writeGlobalSettings(next, null, null, null);
-    if (res.status !== 'ok') {
-      console.error('[settings] writeView failed:', res.error);
-      return;
+
+    if (scopeDirPath) {
+      const hasSyncedPatch = patch.sort_mode !== undefined || patch.show_hidden_files !== undefined;
+      const hasLocalPatch = patch.wrap_file_names !== undefined || patch.sidebar_font_size !== undefined;
+
+      if (hasSyncedPatch) {
+        const res = await commands.writeDirectoryView(
+          scopeDirPath,
+          patch.sort_mode ?? null,
+          patch.show_hidden_files ?? null,
+          null,
+        );
+        if (res.status !== 'ok') {
+          console.error('[settings] writeDirectoryView failed:', res.error);
+          return;
+        }
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('novelist-view-settings-saved', {
+            detail: { dirPath: scopeDirPath, isProjectScoped: this.effective.is_project_scoped },
+          }));
+        }
+      }
+
+      if (hasLocalPatch) {
+        let baseGlobalView: ViewConfigWithSidebarFontSize = {
+          sort_mode: null,
+          show_hidden_files: null,
+          wrap_file_names: next.wrap_file_names,
+          sidebar_font_size: next.sidebar_font_size,
+        };
+        const globalRes = await commands.getGlobalSettings?.();
+        if (globalRes && globalRes.status === 'ok') {
+          baseGlobalView = {
+            ...globalRes.data.view,
+            wrap_file_names: patch.wrap_file_names ?? globalRes.data.view.wrap_file_names ?? current.wrap_file_names,
+            sidebar_font_size: patch.sidebar_font_size !== undefined
+              ? clampSidebarFontSize(patch.sidebar_font_size)
+              : (globalRes.data.view.sidebar_font_size ?? current.sidebar_font_size),
+          };
+        }
+        const res = await commands.writeGlobalSettings(baseGlobalView, null, null, null);
+        if (res.status !== 'ok') {
+          console.error('[settings] writeView failed:', res.error);
+          return;
+        }
+      }
+    } else {
+      const res = await commands.writeGlobalSettings(next, null, null, null);
+      if (res.status !== 'ok') {
+        console.error('[settings] writeView failed:', res.error);
+        return;
+      }
     }
+
     if (!this.isCurrentScope(generation, scopeDirPath)) return;
     this.effective = {
       ...this.effective,
@@ -247,6 +302,37 @@ class SettingsStore {
         wrap_file_names: next.wrap_file_names ?? DEFAULT_EFFECTIVE.view.wrap_file_names,
         sidebar_font_size: clampSidebarFontSize(next.sidebar_font_size),
       },
+    };
+  }
+
+  /** Persist a synced per-project custom order and optionally switch to `custom` sort mode. */
+  async writeCustomOrder(order: string[], switchToCustom = true): Promise<void> {
+    const generation = this.loadGeneration;
+    const scopeDirPath = this.dirPath;
+    if (!scopeDirPath) return;
+    const res = await commands.writeDirectoryView(
+      scopeDirPath,
+      switchToCustom ? 'custom' : null,
+      null,
+      order,
+    );
+    if (res.status !== 'ok') {
+      console.error('[settings] writeCustomOrder failed:', res.error);
+      return;
+    }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('novelist-view-settings-saved', {
+        detail: { dirPath: scopeDirPath, isProjectScoped: this.effective.is_project_scoped },
+      }));
+    }
+    if (!this.isCurrentScope(generation, scopeDirPath)) return;
+    this.effective = {
+      ...this.effective,
+      view: {
+        ...this.effective.view,
+        sort_mode: switchToCustom ? 'custom' : this.effective.view.sort_mode,
+      },
+      custom_order: [...order],
     };
   }
 

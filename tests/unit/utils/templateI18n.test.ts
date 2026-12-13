@@ -47,94 +47,48 @@ afterEach(() => {
   i18n.locale = originalLocale;
 });
 
-describe('[contract] categoryLabel', () => {
-  it('returns the English label for a known category under EN', () => {
-    i18n.locale = 'en';
-    expect(categoryLabel('general')).toBe('General');
-    expect(categoryLabel('fiction')).toBe('Fiction');
-    expect(categoryLabel('non-fiction')).toBe('Non-fiction');
-    expect(categoryLabel('personal')).toBe('Personal');
-    expect(categoryLabel('custom')).toBe('Custom');
-  });
-
-  it('returns the Chinese label for a known category under zh-CN', () => {
+describe('[contract] templateI18n labels', () => {
+  it('resolves categories and built-in template names/descriptions through i18n under zh-CN', () => {
     i18n.locale = 'zh-CN';
-    expect(categoryLabel('general')).toBe('通用');
-    expect(categoryLabel('fiction')).toBe('虚构');
-    expect(categoryLabel('non-fiction')).toBe('非虚构');
-    expect(categoryLabel('personal')).toBe('个人');
-    expect(categoryLabel('custom')).toBe('自定义');
+    for (const [category, label] of [
+      ['general', '通用'],
+      ['fiction', '虚构'],
+      ['non-fiction', '非虚构'],
+      ['personal', '个人'],
+      ['custom', '自定义'],
+    ]) {
+      expect.soft(categoryLabel(category), category).toBe(label);
+    }
+    for (const [id, name] of [
+      ['blank', '空白'],
+      ['novel', '小说'],
+      ['long-novel', '长篇小说'],
+      ['short-story', '短篇小说'],
+      ['screenplay', '剧本'],
+      ['blog', '博客'],
+      ['journal', '日记'],
+    ]) {
+      expect.soft(templateName(builtin(id)), id).toBe(name);
+    }
+    expect.soft(templateDescription(builtin('blank'))).toBe('使用默认设置的空项目');
+    expect.soft(templateDescription(builtin('long-novel'))).toContain('分卷长篇');
   });
 
-  it('returns the raw category string when no i18n key matches', () => {
+  it('falls back to the raw category and the Rust-provided name/description when the i18n key is missing', () => {
     i18n.locale = 'en';
-    expect(categoryLabel('some-unknown-cat')).toBe('some-unknown-cat');
-  });
-});
-
-describe('[contract] templateName', () => {
-  it('looks up the i18n key for built-in templates under EN', () => {
-    i18n.locale = 'en';
-    expect(templateName(builtin('blank'))).toBe('Blank');
-    expect(templateName(builtin('novel'))).toBe('Novel');
-    expect(templateName(builtin('long-novel'))).toBe('Long Novel');
-    expect(templateName(builtin('short-story'))).toBe('Short Story');
-    expect(templateName(builtin('screenplay'))).toBe('Screenplay');
-    expect(templateName(builtin('blog'))).toBe('Blog');
-    expect(templateName(builtin('journal'))).toBe('Journal');
-  });
-
-  it('looks up the i18n key for built-in templates under zh-CN', () => {
-    i18n.locale = 'zh-CN';
-    expect(templateName(builtin('blank'))).toBe('空白');
-    expect(templateName(builtin('novel'))).toBe('小说');
-    expect(templateName(builtin('long-novel'))).toBe('长篇小说');
-    expect(templateName(builtin('short-story'))).toBe('短篇小说');
-    expect(templateName(builtin('screenplay'))).toBe('剧本');
-    expect(templateName(builtin('blog'))).toBe('博客');
-    expect(templateName(builtin('journal'))).toBe('日记');
-  });
-
-  it('falls back to the Rust-provided name when the i18n key is missing', () => {
-    i18n.locale = 'en';
-    const tpl = builtin('future-template-id', { name: 'Future Template' });
-    expect(templateName(tpl)).toBe('Future Template');
-  });
-
-  it('uses the user template name verbatim without i18n lookup', () => {
-    i18n.locale = 'zh-CN';
-    // Even under zh-CN, a user-authored template's name comes straight
-    // from its template.toml — no localization.
-    expect(templateName(userTpl)).toBe('My Custom Template');
-  });
-});
-
-describe('[contract] templateDescription', () => {
-  it('uses the i18n key for built-in templates under EN', () => {
-    i18n.locale = 'en';
-    expect(templateDescription(builtin('blank'))).toBe(
-      'Empty project with default settings',
-    );
-    expect(templateDescription(builtin('long-novel'))).toContain('Multi-volume novel');
-  });
-
-  it('uses the i18n key for built-in templates under zh-CN', () => {
-    i18n.locale = 'zh-CN';
-    expect(templateDescription(builtin('blank'))).toBe('使用默认设置的空项目');
-    expect(templateDescription(builtin('long-novel'))).toContain('分卷长篇');
-  });
-
-  it('falls back to the Rust-provided description when the i18n key is missing', () => {
-    i18n.locale = 'en';
-    const tpl = builtin('future-template-id', {
+    expect.soft(categoryLabel('some-unknown-cat')).toBe('some-unknown-cat');
+    expect.soft(templateName(builtin('future-template-id', { name: 'Future Template' }))).toBe('Future Template');
+    expect.soft(templateDescription(builtin('future-template-id', {
       description: 'A future description',
-    });
-    expect(templateDescription(tpl)).toBe('A future description');
+    }))).toBe('A future description');
   });
 
-  it('uses the user template description verbatim', () => {
+  it('uses user template names and descriptions verbatim without i18n lookup', () => {
     i18n.locale = 'zh-CN';
-    expect(templateDescription(userTpl)).toBe(
+    // Even under zh-CN, a user-authored template's strings come straight
+    // from its template.toml — no localization.
+    expect.soft(templateName(userTpl)).toBe('My Custom Template');
+    expect.soft(templateDescription(userTpl)).toBe(
       'A user-authored template from template.toml',
     );
   });

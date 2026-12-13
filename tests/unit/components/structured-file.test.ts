@@ -14,15 +14,16 @@ function harness(initial: Tab[]) {
   let beforeWriteResolves: (() => void) | null = null;
   const saver = createStructuredTabSaver({
     getTab: (id) => tabs.get(id),
-    async write(path, content) {
+    // Mirrors tabsStore.saveTab: write the tab's current text, then mark it
+    // clean only if that text is still the tab's text.
+    async save(id) {
+      const tab = tabs.get(id)!;
+      const { filePath: path, content } = tab;
       writes.push({ path, content });
       beforeWriteResolves?.();
       disk.set(path, content);
-      return true;
-    },
-    markSaved: (id) => {
-      const tab = tabs.get(id);
-      if (tab) tab.isDirty = false;
+      const after = tabs.get(id);
+      if (after && after.content === content) after.isDirty = false;
     },
   });
   /** Simulates an editor edit: the tab store gets the text at once. */

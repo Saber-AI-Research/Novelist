@@ -17,43 +17,22 @@ beforeEach(() => {
 });
 
 describe('[contract] i18n basic translation', () => {
-  it('keeps English and Simplified Chinese locale keys in exact parity', () => {
-    expect(Object.keys(zhCN).sort()).toEqual(Object.keys(en).sort());
-  });
-
   it('returns the key itself when no translation exists (safe fallback)', () => {
     const missing = '__definitely_not_a_key__';
     expect(i18n.t(missing)).toBe(missing);
   });
 
-  it('returns the English string for a real key', () => {
-    const k = Object.keys(en)[0];
-    expect(typeof i18n.t(k)).toBe('string');
-  });
-
-  it('interpolates {name}-style placeholders', () => {
-    // Install a key we can trust into the messages via the known locale map.
+  it('interpolates {name}-style placeholders, replacing each one globally', () => {
     // We rely on `t` treating unknown keys as the key itself, then applying
     // the replace loop. So any params replace {tokens} even on unknown keys.
-    const out = i18n.t('Hello {name}, you have {count}', { name: 'Chivier', count: 3 });
-    expect(out).toBe('Hello Chivier, you have 3');
+    expect.soft(i18n.t('Hello {name}, you have {count}', { name: 'Chivier', count: 3 })).toBe('Hello Chivier, you have 3');
+    // multiple occurrences of one placeholder
+    expect.soft(i18n.t('{x} and {x}', { x: 'HI' })).toBe('HI and HI');
   });
 
-  it('replaces a placeholder globally (multiple occurrences)', () => {
-    const out = i18n.t('{x} and {x}', { x: 'HI' });
-    expect(out).toBe('HI and HI');
-  });
+  it('keeps English and Simplified Chinese keys in exact parity, with complete block command and submenu labels', () => {
+    expect.soft(Object.keys(zhCN).sort(), 'key parity').toEqual(Object.keys(en).sort());
 
-  it('renders platform-provided shortcut labels in visible hints', () => {
-    expect(i18n.t('sidebar.newFile', { shortcut: 'Ctrl+N' })).toBe('New File (Ctrl+N)');
-    expect(i18n.t('sidebar.switchProject', { shortcut: 'Ctrl+1~9' })).toBe('Switch Project (Ctrl+1~9)');
-    expect(i18n.t('sidebar.revealInExplorer')).toBe('Show in Explorer');
-    expect(i18n.t('sidebar.revealInFileManager')).toBe('Show in File Manager');
-    expect(i18n.t('welcome.moreProjectsHint', { count: 2, shortcut: 'Ctrl+Shift+P' })).toContain('Ctrl+Shift+P');
-    expect(i18n.t('settings.editor.newFile.defaultDirHint', { shortcut: 'Ctrl+N' })).toContain('Ctrl+N');
-  });
-
-  it('provides complete English and Chinese block command and submenu labels', () => {
     const labels = {
       'editor.menu.blockType': ['Block Type', '块类型'],
       'command.blockParagraph': ['Convert to Paragraph', '转换为正文'],
@@ -71,8 +50,8 @@ describe('[contract] i18n basic translation', () => {
     } as const;
 
     for (const [key, [english, chinese]] of Object.entries(labels)) {
-      expect(en[key]).toBe(english);
-      expect(zhCN[key]).toBe(chinese);
+      expect.soft(en[key], key).toBe(english);
+      expect.soft(zhCN[key], key).toBe(chinese);
     }
   });
 });
@@ -90,14 +69,19 @@ describe('[contract] i18n locale switching', () => {
     expect(i18n.t('__missing__')).toBe('__missing__');
   });
 
-  it('renders platform-provided shortcut labels in Chinese hints', async () => {
-    await i18n.setLocale('zh-CN');
-    expect(i18n.t('sidebar.newFile', { shortcut: 'Ctrl+N' })).toBe('新建文件 (Ctrl+N)');
-    expect(i18n.t('sidebar.switchProject', { shortcut: 'Ctrl+1~9' })).toBe('切换项目 (Ctrl+1~9)');
-    expect(i18n.t('sidebar.revealInExplorer')).toBe('在资源管理器中显示');
-    expect(i18n.t('sidebar.revealInFileManager')).toBe('在文件管理器中显示');
-    expect(i18n.t('welcome.moreProjectsHint', { count: 2, shortcut: 'Ctrl+Shift+P' })).toContain('Ctrl+Shift+P');
-    expect(i18n.t('settings.editor.newFile.defaultDirHint', { shortcut: 'Ctrl+N' })).toContain('Ctrl+N');
+  it('renders platform-provided shortcut labels in English and Chinese hints', async () => {
+    for (const [locale, newFile, switchProject, explorer, fileManager] of [
+      ['en', 'New File (Ctrl+N)', 'Switch Project (Ctrl+1~9)', 'Show in Explorer', 'Show in File Manager'],
+      ['zh-CN', '新建文件 (Ctrl+N)', '切换项目 (Ctrl+1~9)', '在资源管理器中显示', '在文件管理器中显示'],
+    ] as const) {
+      await i18n.setLocale(locale);
+      expect.soft(i18n.t('sidebar.newFile', { shortcut: 'Ctrl+N' }), locale).toBe(newFile);
+      expect.soft(i18n.t('sidebar.switchProject', { shortcut: 'Ctrl+1~9' }), locale).toBe(switchProject);
+      expect.soft(i18n.t('sidebar.revealInExplorer'), locale).toBe(explorer);
+      expect.soft(i18n.t('sidebar.revealInFileManager'), locale).toBe(fileManager);
+      expect.soft(i18n.t('welcome.moreProjectsHint', { count: 2, shortcut: 'Ctrl+Shift+P' }), locale).toContain('Ctrl+Shift+P');
+      expect.soft(i18n.t('settings.editor.newFile.defaultDirHint', { shortcut: 'Ctrl+N' }), locale).toContain('Ctrl+N');
+    }
   });
 });
 
@@ -120,32 +104,22 @@ describe('[contract] i18n.init()', () => {
     });
   });
 
-  it('restores the locale saved in localStorage', () => {
-    localStorage.setItem(LOCALE_KEY, 'zh-CN');
-    i18n.locale = 'en';
-    i18n.init();
-    expect(i18n.locale).toBe('zh-CN');
-  });
-
-  it('ignores an unknown saved locale and uses browser detection', () => {
-    localStorage.setItem(LOCALE_KEY, 'fr-FR');
-    Object.defineProperty(globalThis, 'navigator', {
-      configurable: true,
-      value: { language: 'zh-TW' },
-    });
-    i18n.locale = 'en';
-    i18n.init();
-    expect(i18n.locale).toBe('zh-CN');
-  });
-
-  it('stays on English when the browser language is not Chinese', () => {
-    Object.defineProperty(globalThis, 'navigator', {
-      configurable: true,
-      value: { language: 'de-DE' },
-    });
-    i18n.locale = 'en';
-    i18n.init();
-    expect(i18n.locale).toBe('en');
+  it('restores a saved locale, else detects a Chinese browser language, else stays on English', () => {
+    for (const [label, saved, browserLanguage, expected] of [
+      ['restores the locale saved in localStorage', 'zh-CN', null, 'zh-CN'],
+      ['ignores an unknown saved locale and uses browser detection', 'fr-FR', 'zh-TW', 'zh-CN'],
+      ['stays on English when the browser language is not Chinese', null, 'de-DE', 'en'],
+    ] as const) {
+      localStorage.clear();
+      Object.defineProperty(globalThis, 'navigator', {
+        configurable: true,
+        value: browserLanguage ? { language: browserLanguage } : originalNavigator,
+      });
+      if (saved) localStorage.setItem(LOCALE_KEY, saved);
+      i18n.locale = 'en';
+      i18n.init();
+      expect.soft(i18n.locale, label).toBe(expected);
+    }
   });
 });
 

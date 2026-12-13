@@ -909,7 +909,10 @@ access_token={}&password={}&client_secret={}&secret={}\n\
         assert!(html.contains("class=\"math inline\""), "{html}");
         assert!(html.contains("E=mc^2"), "{html}");
         assert!(html.contains("mermaid"), "{html}");
-        assert!(html.contains("graph TD; A--&gt;B"), "{html}");
+        // Pandoc versions may wrap Mermaid tokens in syntax-highlight spans.
+        // Verify the preserved source text independently of that presentation.
+        let text = ammonia::Builder::empty().clean(&html).to_string();
+        assert!(text.contains("graph TD; A--&gt;B"), "{html}");
         assert!(!html.contains("<script"), "{html}");
     }
 }

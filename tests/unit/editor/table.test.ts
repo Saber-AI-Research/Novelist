@@ -30,18 +30,34 @@ import {
 // ── Table parsing ──
 
 describe('parseMarkdownTable', () => {
-  it('parses a basic 3-column table', () => {
-    const md = `| Name | Age | City |
+  it('parses headers and rows, keeping escaped pipes and CJK intact', () => {
+    const cases: Array<[string, string, string[], string[][]]> = [
+      [
+        'basic 3-column table',
+        `| Name | Age | City |
 | --- | --- | --- |
 | Alice | 30 | NYC |
-| Bob | 25 | LA |`;
-    const result = parseMarkdownTable(md);
-    expect(result).not.toBeNull();
-    expect(result!.headers).toEqual(['Name', 'Age', 'City']);
-    expect(result!.rows).toHaveLength(2);
-    expect(result!.rows[0]).toEqual(['Alice', '30', 'NYC']);
-    expect(result!.rows[1]).toEqual(['Bob', '25', 'LA']);
-    expect(result!.alignments).toEqual(['default', 'default', 'default']);
+| Bob | 25 | LA |`,
+        ['Name', 'Age', 'City'],
+        [['Alice', '30', 'NYC'], ['Bob', '25', 'LA']],
+      ],
+      ['header-only table', `| A | B |\n| --- | --- |`, ['A', 'B'], []],
+      [
+        'CJK cells',
+        `| 姓名 | 年龄 | 城市 |
+| --- | --- | --- |
+| 小明 | 25 | 北京 |`,
+        ['姓名', '年龄', '城市'],
+        [['小明', '25', '北京']],
+      ],
+      ['escaped pipe in one cell', `| A | B |\n| --- | --- |\n| a \\| b | c |`, ['A', 'B'], [['a \\| b', 'c']]],
+    ];
+    for (const [label, md, headers, rows] of cases) {
+      const result = parseMarkdownTable(md);
+      expect.soft(result?.headers, label).toEqual(headers);
+      expect.soft(result?.rows, label).toEqual(rows);
+      expect.soft(result?.alignments, label).toEqual(headers.map(() => 'default'));
+    }
   });
 
   it('parses alignment: left, center, right', () => {
@@ -52,74 +68,33 @@ describe('parseMarkdownTable', () => {
     expect(result!.alignments).toEqual(['left', 'center', 'right']);
   });
 
-  it('returns null for single-line input', () => {
-    expect(parseMarkdownTable('| A | B |')).toBeNull();
-  });
-
-  it('returns null for invalid separator row', () => {
-    const md = `| A | B |
-| not a separator | here |
-| 1 | 2 |`;
-    expect(parseMarkdownTable(md)).toBeNull();
-  });
-
-  it('handles header-only table (no data rows)', () => {
-    const md = `| A | B |
-| --- | --- |`;
-    const result = parseMarkdownTable(md);
-    expect(result!.headers).toEqual(['A', 'B']);
-    expect(result!.rows).toHaveLength(0);
-  });
-
-  it('handles CJK content in cells', () => {
-    const md = `| 姓名 | 年龄 | 城市 |
-| --- | --- | --- |
-| 小明 | 25 | 北京 |`;
-    const result = parseMarkdownTable(md);
-    expect(result!.headers).toEqual(['姓名', '年龄', '城市']);
-    expect(result!.rows[0]).toEqual(['小明', '25', '北京']);
-  });
-
-  it('keeps escaped pipes (\\|) inside a single cell', () => {
-    const md = `| A | B |
-| --- | --- |
-| a \\| b | c |`;
-    const result = parseMarkdownTable(md);
-    expect(result!.rows[0]).toEqual(['a \\| b', 'c']);
+  it('returns null without a valid separator row', () => {
+    expect.soft(parseMarkdownTable('| A | B |'), 'single line').toBeNull();
+    expect.soft(parseMarkdownTable(`| A | B |\n| not a separator | here |\n| 1 | 2 |`), 'invalid separator').toBeNull();
   });
 });
 
 // ── parseCells ──
 
 describe('parseCells', () => {
-  it('splits pipe-delimited cells and trims', () => {
-    expect(parseCells('|  A  |  B  | C |')).toEqual(['A', 'B', 'C']);
-  });
-
-  it('does not split on an escaped pipe', () => {
-    expect(parseCells('| a \\| b | c |')).toEqual(['a \\| b', 'c']);
+  it('splits on unescaped pipes and trims', () => {
+    expect.soft(parseCells('|  A  |  B  | C |')).toEqual(['A', 'B', 'C']);
+    expect.soft(parseCells('| a \\| b | c |')).toEqual(['a \\| b', 'c']);
   });
 });
 
 // ── Inline markdown rendering ──
 
 describe('renderInlineMarkdown', () => {
-  it('renders bold/italic/strike/code', () => {
-    expect(renderInlineMarkdown('**b** *i* ~~s~~ `c`')).toBe(
-      '<strong>b</strong> <em>i</em> <s>s</s> <code class="cm-novelist-table-code">c</code>'
-    );
-  });
-
-  it('escapes HTML entities', () => {
-    expect(renderInlineMarkdown('<script>')).toBe('&lt;script&gt;');
-  });
-
-  it('unescapes \\| to a literal pipe for display', () => {
-    expect(renderInlineMarkdown('a \\| b')).toBe('a | b');
-  });
-
-  it('handles CJK text', () => {
-    expect(renderInlineMarkdown('**粗体**')).toBe('<strong>粗体</strong>');
+  it('renders formatting, escapes HTML, and unescapes pipes', () => {
+    for (const [md, html] of [
+      ['**b** *i* ~~s~~ `c`', '<strong>b</strong> <em>i</em> <s>s</s> <code class="cm-novelist-table-code">c</code>'],
+      ['**粗体**', '<strong>粗体</strong>'],
+      ['<script>', '&lt;script&gt;'],
+      ['a \\| b', 'a | b'],
+    ]) {
+      expect.soft(renderInlineMarkdown(md), md).toBe(html);
+    }
   });
 });
 
@@ -132,35 +107,25 @@ function cell(html: string): HTMLElement {
 }
 
 describe('cellDomToMarkdown', () => {
-  it('serializes plain text', () => {
-    expect(cellDomToMarkdown(cell('hello world'))).toBe('hello world');
-  });
-
-  it('serializes bold/italic/strike/code back to markdown', () => {
-    expect(cellDomToMarkdown(cell('<strong>b</strong>'))).toBe('**b**');
-    expect(cellDomToMarkdown(cell('<em>i</em>'))).toBe('*i*');
-    expect(cellDomToMarkdown(cell('<s>s</s>'))).toBe('~~s~~');
-    expect(cellDomToMarkdown(cell('<code>c</code>'))).toBe('`c`');
-  });
-
-  it('handles <b>/<i>/<del> aliases', () => {
-    expect(cellDomToMarkdown(cell('<b>x</b> <i>y</i> <del>z</del>'))).toBe('**x** *y* ~~z~~');
-  });
-
-  it('escapes literal pipe characters', () => {
-    expect(cellDomToMarkdown(cell('a | b'))).toBe('a \\| b');
-  });
-
-  it('collapses <br> and newlines into spaces', () => {
-    expect(cellDomToMarkdown(cell('a<br>b'))).toBe('a b');
-  });
-
-  it('drops unknown wrapper tags but keeps their text', () => {
-    expect(cellDomToMarkdown(cell('<span style="color:red">kept</span>'))).toBe('kept');
-  });
-
-  it('round-trips CJK with formatting', () => {
-    expect(cellDomToMarkdown(cell('<strong>粗体</strong>文本'))).toBe('**粗体**文本');
+  it('serializes edited cell DOM back to single-line markdown', () => {
+    for (const [html, md] of [
+      ['hello world', 'hello world'],
+      ['<strong>b</strong>', '**b**'],
+      ['<em>i</em>', '*i*'],
+      ['<s>s</s>', '~~s~~'],
+      ['<code>c</code>', '`c`'],
+      // <b>/<i>/<del> aliases
+      ['<b>x</b> <i>y</i> <del>z</del>', '**x** *y* ~~z~~'],
+      ['<strong>粗体</strong>文本', '**粗体**文本'],
+      // literal pipes are escaped
+      ['a | b', 'a \\| b'],
+      // <br> and newlines collapse into spaces
+      ['a<br>b', 'a b'],
+      // unknown wrapper tags are dropped, their text kept
+      ['<span style="color:red">kept</span>', 'kept'],
+    ]) {
+      expect.soft(cellDomToMarkdown(cell(html)), html).toBe(md);
+    }
   });
 });
 
@@ -204,15 +169,9 @@ const grid: ParsedTable = {
 };
 
 describe('insertRow / deleteRow', () => {
-  it('inserts an empty row at an index', () => {
-    const t = insertRow(grid, 1);
-    expect(t.rows).toEqual([['1', '2'], ['', ''], ['3', '4']]);
-  });
-
-  it('appends when index is at the end', () => {
-    const t = insertRow(grid, grid.rows.length);
-    expect(t.rows).toHaveLength(3);
-    expect(t.rows[2]).toEqual(['', '']);
+  it('inserts an empty row at an index or at the end', () => {
+    expect.soft(insertRow(grid, 1).rows).toEqual([['1', '2'], ['', ''], ['3', '4']]);
+    expect.soft(insertRow(grid, grid.rows.length).rows).toEqual([['1', '2'], ['3', '4'], ['', '']]);
   });
 
   it('deletes a row', () => {

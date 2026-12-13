@@ -57,7 +57,7 @@ describe('[contract] syncMenu', () => {
     expect((labels as Record<string, string>).open_recent).toBe('t:menu.openRecent');
   });
 
-  it('truncates the Open Recent list to 10 entries (matches menu UX)', async () => {
+  it('passes at most 10 Open Recent entries (matches menu UX), including an empty list', async () => {
     const { syncMenu } = await import('$lib/composables/menu-sync.svelte');
     const recents = Array.from({ length: 15 }, (_, i) => ({
       path: `/p${i}`,
@@ -69,21 +69,20 @@ describe('[contract] syncMenu', () => {
     await syncMenu(recents);
 
     const [, passed] = hoisted.refreshMenu.mock.calls[0];
-    expect((passed as unknown[]).length).toBe(10);
-    expect((passed as { path: string }[])[0].path).toBe('/p0');
-    expect((passed as { path: string }[])[9].path).toBe('/p9');
+    expect.soft((passed as unknown[]).length, '15 recents').toBe(10);
+    expect.soft((passed as { path: string }[])[0].path, '15 recents').toBe('/p0');
+    expect.soft((passed as { path: string }[])[9].path, '15 recents').toBe('/p9');
+
+    // An empty recents array passes through untouched.
+    hoisted.refreshMenu.mockClear();
+    await syncMenu([]);
+    const [, passedEmpty] = hoisted.refreshMenu.mock.calls[0];
+    expect.soft(passedEmpty, 'empty recents').toEqual([]);
   });
 
   it('swallows refreshMenu errors so a broken menu build cannot crash the app', async () => {
     hoisted.refreshMenu.mockRejectedValueOnce(new Error('boom'));
     const { syncMenu } = await import('$lib/composables/menu-sync.svelte');
     await expect(syncMenu([])).resolves.toBeUndefined();
-  });
-
-  it('passes an empty recents array through untouched when the list is empty', async () => {
-    const { syncMenu } = await import('$lib/composables/menu-sync.svelte');
-    await syncMenu([]);
-    const [, passed] = hoisted.refreshMenu.mock.calls[0];
-    expect(passed).toEqual([]);
   });
 });

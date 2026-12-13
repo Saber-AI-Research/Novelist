@@ -104,11 +104,20 @@
   }
   .settings-switch-on .settings-switch-thumb {
     transform: translateX(18px);
-    background: #fff;
+    background: var(--novelist-on-accent);
   }
   .settings-switch-with-copy {
     width: 100%;
     align-items: flex-start;
+  }
+  .settings-switch:focus-visible {
+    outline: 2px solid var(--novelist-accent);
+    outline-offset: 4px;
+    border-radius: var(--novelist-control-radius);
+  }
+  @media (pointer: coarse) {
+    .settings-switch { min-height: var(--novelist-touch-target); min-width: var(--novelist-touch-target); }
+    .settings-switch-with-copy { align-items: center; }
   }
   .settings-switch-copy {
     display: flex;

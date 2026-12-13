@@ -99,7 +99,7 @@
 
   .error-boundary-btn.primary {
     background: var(--novelist-accent);
-    color: #fff;
+    color: var(--novelist-on-accent);
     border-color: var(--novelist-accent);
   }
 

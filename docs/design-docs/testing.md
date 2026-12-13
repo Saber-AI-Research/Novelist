@@ -1,5 +1,11 @@
 # Testing Strategy
 
+Daily development uses `pnpm test` for the editor integration suite and selected
+unit regressions covering writes, synchronization, project isolation, and plugin
+boundaries. Use `pnpm test <file>` for a specific changed feature, `pnpm test:full`
+for all Vitest suites, and `pnpm test:coverage` for the CI coverage gate.
+
+
 Novelist uses distinct layers because a browser with mocked Tauri IPC cannot
 prove the same contracts as the Rust backend or a real WKWebView. Choose the
 narrowest layer that can observe the behavior, then add a higher-layer guard
@@ -7,6 +13,18 @@ when the integration boundary itself is the risk. Avoid hardcoded repository-
 wide test totals; suite size changes frequently.
 
 ## Layers and commands
+
+After changing IPC commands, regenerate `app/lib/ipc/commands.ts` from Rust;
+never edit the binding file manually. For a headless development task that
+does not launch a window or initialize live app data, run from `core/`:
+
+```sh
+cargo test --locked --lib --features codegen export_typescript_bindings -- --ignored
+```
+
+This explicitly selected ignored task writes the binding file using the same
+Specta builder and normalization as app startup. Ordinary test runs do not
+rewrite generated sources.
 
 | Layer | Purpose | Canonical commands |
 |---|---|---|

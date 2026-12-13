@@ -300,32 +300,34 @@ describe('[contract] styled-copy controller unexpected dependency failures', () 
     expect(harness.clipboardCalls).toEqual([]);
   });
 
-  it.each(['create', 'resolve'] as const)('maps a thrown preview asset %s failure', async (stage) => {
-    const source = editorSource();
-    const harness = createHarness();
-    harness.setCurrentEditorState(source.editorGeneration);
-    if (stage === 'create') {
-      harness.dependencies.createAssetSession = vi.fn(() => {
-        throw new Error('local path detail');
-      });
-    } else {
-      harness.dependencies.createAssetSession = vi.fn((): StyledCopyAssetSession => ({
-        resolvePreview: vi.fn(async () => {
+  it('maps a thrown preview asset create or resolve failure', async () => {
+    for (const stage of ['create', 'resolve'] as const) {
+      const source = editorSource();
+      const harness = createHarness();
+      harness.setCurrentEditorState(source.editorGeneration);
+      if (stage === 'create') {
+        harness.dependencies.createAssetSession = vi.fn(() => {
           throw new Error('local path detail');
-        }),
-        resolveFinal: vi.fn(async () => ({ kind: 'ok' as const, value: {}, warnings: [] })),
-      }));
+        });
+      } else {
+        harness.dependencies.createAssetSession = vi.fn((): StyledCopyAssetSession => ({
+          resolvePreview: vi.fn(async () => {
+            throw new Error('local path detail');
+          }),
+          resolveFinal: vi.fn(async () => ({ kind: 'ok' as const, value: {}, warnings: [] })),
+        }));
+      }
+      const controller = createStyledCopyController({ source }, harness.dependencies);
+
+      await controller.requestPreview();
+
+      expect.soft(controller.getState(), stage).toMatchObject({
+        status: 'error',
+        error: { code: 'asset_resolution_failed', failures: [] },
+      });
+      expect.soft(JSON.stringify(controller.getState()), stage).not.toContain('local path detail');
+      expect.soft(harness.clipboardCalls, stage).toEqual([]);
     }
-    const controller = createStyledCopyController({ source }, harness.dependencies);
-
-    await controller.requestPreview();
-
-    expect(controller.getState()).toMatchObject({
-      status: 'error',
-      error: { code: 'asset_resolution_failed', failures: [] },
-    });
-    expect(JSON.stringify(controller.getState())).not.toContain('local path detail');
-    expect(harness.clipboardCalls).toEqual([]);
   });
 
   it('maps a thrown preview target render to a stable sanitizer error', async () => {
@@ -481,47 +483,49 @@ describe('[contract] styled-copy controller clipboard transaction', () => {
     expect(harness.clipboardCalls).toHaveLength(1);
   });
 
-  it.each([
-    {
-      name: 'final asset failure',
-      options: {
-        finalResults: [{
-          kind: 'error' as const,
-          error: {
-            code: 'image_host_unavailable' as const,
-          },
-        }],
-      },
-      expected: 'image_host_unavailable',
-    },
-    {
-      name: 'final target sanitizer failure',
-      options: {
-        finalRenderError: {
-          code: 'sanitizer_failure' as const,
-          reason: 'unsafe_image_url' as const,
+  it('blocks clipboard after a final asset, target sanitizer, or payload verification failure', async () => {
+    for (const { name, options, expected } of [
+      {
+        name: 'final asset failure',
+        options: {
+          finalResults: [{
+            kind: 'error' as const,
+            error: {
+              code: 'image_host_unavailable' as const,
+            },
+          }],
         },
+        expected: 'image_host_unavailable',
       },
-      expected: 'sanitizer_failure',
-    },
-    {
-      name: 'payload verification failure',
-      options: {
-        verifyError: { code: 'invalid_clipboard_payload' as const },
+      {
+        name: 'final target sanitizer failure',
+        options: {
+          finalRenderError: {
+            code: 'sanitizer_failure' as const,
+            reason: 'unsafe_image_url' as const,
+          },
+        },
+        expected: 'sanitizer_failure',
       },
-      expected: 'invalid_clipboard_payload',
-    },
-  ])('blocks clipboard after $name', async ({ options, expected }) => {
-    const source = editorSource();
-    const harness = createHarness(options);
-    harness.setCurrentEditorState(source.editorGeneration);
-    const controller = createStyledCopyController({ source }, harness.dependencies);
-    await controller.requestPreview();
+      {
+        name: 'payload verification failure',
+        options: {
+          verifyError: { code: 'invalid_clipboard_payload' as const },
+        },
+        expected: 'invalid_clipboard_payload',
+      },
+    ]) {
+      const source = editorSource();
+      const harness = createHarness(options);
+      harness.setCurrentEditorState(source.editorGeneration);
+      const controller = createStyledCopyController({ source }, harness.dependencies);
+      await controller.requestPreview();
 
-    await controller.copy();
+      await controller.copy();
 
-    expect(controller.getState()).toMatchObject({ status: 'error', error: { code: expected } });
-    expect(harness.clipboardCalls).toEqual([]);
+      expect.soft(controller.getState(), name).toMatchObject({ status: 'error', error: { code: expected } });
+      expect.soft(harness.clipboardCalls, name).toEqual([]);
+    }
   });
 
   it('maps a failed native clipboard command without reporting copied', async () => {
@@ -906,72 +910,76 @@ describe('[contract] styled-copy controller bounded native error mapping', () =>
     expect(error.extensions[0]).toBe('mark');
   });
 
-  it.each([
-    ['empty suffix', 'unsupported_pandoc_extensions:'],
-    ['empty member', 'unsupported_pandoc_extensions: mark,,footnotes'],
-    ['path text', 'unsupported_pandoc_extensions: mark, ../../private/file'],
-    ['spaced name', 'unsupported_pandoc_extensions: mark, foot notes'],
-    ['secret assignment', 'unsupported_pandoc_extensions: mark, token=top-secret'],
-    ['secret-like identifier', 'unsupported_pandoc_extensions: mark, api_key'],
-    ['uppercase diagnostic', 'unsupported_pandoc_extensions: mark, Authorization'],
-    [
-      'too many names',
-      `unsupported_pandoc_extensions: ${Array.from({ length: 17 }, (_, index) => `ext_${index}`).join(', ')}`,
-    ],
-    [
-      'excessive retained size',
-      `unsupported_pandoc_extensions: ${Array.from(
-        { length: 9 },
-        (_, index) => `ext_${index}_${'x'.repeat(56)}`,
-      ).join(', ')}`,
-    ],
-  ])('discards $0', async (_name, nativeError) => {
-    const state = await stateForPandocError(nativeError);
+  it('discards unsafe or oversized unsupported-extension lists', async () => {
+    for (const [name, nativeError] of [
+      ['empty suffix', 'unsupported_pandoc_extensions:'],
+      ['empty member', 'unsupported_pandoc_extensions: mark,,footnotes'],
+      ['path text', 'unsupported_pandoc_extensions: mark, ../../private/file'],
+      ['spaced name', 'unsupported_pandoc_extensions: mark, foot notes'],
+      ['secret assignment', 'unsupported_pandoc_extensions: mark, token=top-secret'],
+      ['secret-like identifier', 'unsupported_pandoc_extensions: mark, api_key'],
+      ['uppercase diagnostic', 'unsupported_pandoc_extensions: mark, Authorization'],
+      [
+        'too many names',
+        `unsupported_pandoc_extensions: ${Array.from({ length: 17 }, (_, index) => `ext_${index}`).join(', ')}`,
+      ],
+      [
+        'excessive retained size',
+        `unsupported_pandoc_extensions: ${Array.from(
+          { length: 9 },
+          (_, index) => `ext_${index}_${'x'.repeat(56)}`,
+        ).join(', ')}`,
+      ],
+    ]) {
+      const state = await stateForPandocError(nativeError);
 
-    expect(state).toMatchObject({
-      status: 'error',
-      error: { code: 'unsupported_pandoc_extensions', extensions: [] },
-    });
-    const unsafeSuffix = nativeError.slice(
-      'unsupported_pandoc_extensions:'.length,
-    ).trim();
-    if (unsafeSuffix) expect(JSON.stringify(state)).not.toContain(unsafeSuffix);
+      expect.soft(state, name).toMatchObject({
+        status: 'error',
+        error: { code: 'unsupported_pandoc_extensions', extensions: [] },
+      });
+      const unsafeSuffix = nativeError.slice(
+        'unsupported_pandoc_extensions:'.length,
+      ).trim();
+      if (unsafeSuffix) expect.soft(JSON.stringify(state), name).not.toContain(unsafeSuffix);
+    }
   });
 
-  it.each([
-    ['pandoc_not_found', 'pandoc_not_found'],
-    ['unsupported_pandoc_extensions: mark, footnotes', 'unsupported_pandoc_extensions'],
-    ['pandoc_timeout', 'pandoc_timeout'],
-    ['pandoc_capability_probe_timeout', 'pandoc_timeout'],
-    ['pandoc_input_too_large', 'pandoc_input_too_large'],
-    ['pandoc_output_too_large', 'pandoc_output_too_large'],
-    ['pandoc_spawn_failed', 'pandoc_conversion_failed'],
-    ['pandoc_wait_failed', 'pandoc_conversion_failed'],
-    ['pandoc_input_write_failed', 'pandoc_conversion_failed'],
-    ['pandoc_output_invalid_utf8', 'pandoc_conversion_failed'],
-    ['pandoc_capability_probe_failed', 'pandoc_conversion_failed'],
-    ['pandoc_failed: Authorization Bearer secret', 'pandoc_conversion_failed'],
-    ['unknown native failure with /private/path', 'pandoc_conversion_failed'],
-  ])('maps %s to %s', async (nativeError, expectedCode) => {
-    const source = editorSource();
-    const harness = createHarness();
-    harness.setCurrentEditorState(source.editorGeneration);
-    harness.dependencies.convertMarkdownToStyledHtml = vi.fn(async () => ({
-      status: 'error' as const,
-      error: nativeError,
-    }));
-    const controller = createStyledCopyController({ source }, harness.dependencies);
+  it('maps every native Pandoc error to a bounded code without leaking its text', async () => {
+    for (const [nativeError, expectedCode] of [
+      ['pandoc_not_found', 'pandoc_not_found'],
+      ['unsupported_pandoc_extensions: mark, footnotes', 'unsupported_pandoc_extensions'],
+      ['pandoc_timeout', 'pandoc_timeout'],
+      ['pandoc_capability_probe_timeout', 'pandoc_timeout'],
+      ['pandoc_input_too_large', 'pandoc_input_too_large'],
+      ['pandoc_output_too_large', 'pandoc_output_too_large'],
+      ['pandoc_spawn_failed', 'pandoc_conversion_failed'],
+      ['pandoc_wait_failed', 'pandoc_conversion_failed'],
+      ['pandoc_input_write_failed', 'pandoc_conversion_failed'],
+      ['pandoc_output_invalid_utf8', 'pandoc_conversion_failed'],
+      ['pandoc_capability_probe_failed', 'pandoc_conversion_failed'],
+      ['pandoc_failed: Authorization Bearer secret', 'pandoc_conversion_failed'],
+      ['unknown native failure with /private/path', 'pandoc_conversion_failed'],
+    ]) {
+      const source = editorSource();
+      const harness = createHarness();
+      harness.setCurrentEditorState(source.editorGeneration);
+      harness.dependencies.convertMarkdownToStyledHtml = vi.fn(async () => ({
+        status: 'error' as const,
+        error: nativeError,
+      }));
+      const controller = createStyledCopyController({ source }, harness.dependencies);
 
-    await controller.requestPreview();
+      await controller.requestPreview();
 
-    expect(controller.getState()).toMatchObject({
-      status: 'error',
-      error: { code: expectedCode },
-    });
-    if (nativeError !== expectedCode) {
-      expect(JSON.stringify(controller.getState())).not.toContain(nativeError);
+      expect.soft(controller.getState(), nativeError).toMatchObject({
+        status: 'error',
+        error: { code: expectedCode },
+      });
+      if (nativeError !== expectedCode) {
+        expect.soft(JSON.stringify(controller.getState()), nativeError).not.toContain(nativeError);
+      }
+      expect.soft(harness.clipboardCalls, nativeError).toEqual([]);
     }
-    expect(harness.clipboardCalls).toEqual([]);
   });
 });
 
@@ -1016,36 +1024,38 @@ describe('[contract] styled-copy final payload verification', () => {
     expect(verifyFinalStyledCopyPayload(html, 'HTTPS\n\nHTTP\n\n封面\n')).toBeNull();
   });
 
-  it.each([
-    ['script tag', '<section><script>alert(1)</script></section>'],
-    ['iframe tag', '<section><iframe src="https://example.com"></iframe></section>'],
-    ['SVG tag', '<section><svg><script>alert(1)</script></svg></section>'],
-    ['form tag', '<section><form><input></form></section>'],
-    ['event handler', '<section><p onclick="alert(1)">x</p></section>'],
-    ['class provenance', '<section><p class="source">x</p></section>'],
-    ['id provenance', '<section><p id="source">x</p></section>'],
-    ['data provenance', '<section><p data-secret="x">x</p></section>'],
-    ['srcset attribute', '<section><img src="https://a.example/a.png" srcset="https://b.example/b.png" alt="x"></section>'],
-    ['unknown inline style', '<section><p style="color:red">x</p></section>'],
-    ['scriptable inline style', '<section><p style="background-image:url(javascript:alert(1))">x</p></section>'],
-    ['javascript anchor', '<section><a href="javascript:alert(1)">x</a></section>'],
-    ['encoded javascript anchor', '<section><a href="javascript&#58;alert(1)">x</a></section>'],
-    ['relative anchor', '<section><a href="../private">x</a></section>'],
-    ['mailto anchor', '<section><a href="mailto:x@example.com">x</a></section>'],
-    ['data anchor', '<section><a href="data:text/html,bad">x</a></section>'],
-    ['blob anchor', '<section><a href="blob:https://example.com/id">x</a></section>'],
-    ['file anchor', '<section><a href="file:///private/file">x</a></section>'],
-    ['HTTP image', '<section><img src="http://assets.example/a.png" alt="x"></section>'],
-    ['relative image', '<section><img src="./a.png" alt="x"></section>'],
-    ['data image', '<section><img src="data:image/png;base64,iVBORw==" alt="x"></section>'],
-    ['blob image', '<section><img src="blob:https://example.com/id" alt="x"></section>'],
-    ['file image', '<section><img src="file:///private/a.png" alt="x"></section>'],
-    ['multiple roots', '<section><p>a</p></section><section><p>b</p></section>'],
-    ['document metadata', '<meta charset="utf-8"><section><p>x</p></section>'],
-  ])('blocks %s', (_name, html) => {
-    expect(verifyFinalStyledCopyPayload(html, 'plain')).toEqual({
-      code: 'invalid_clipboard_payload',
-    });
+  it('blocks disallowed tags, attributes, styles, URLs, and document shapes', () => {
+    for (const [name, html] of [
+      ['script tag', '<section><script>alert(1)</script></section>'],
+      ['iframe tag', '<section><iframe src="https://example.com"></iframe></section>'],
+      ['SVG tag', '<section><svg><script>alert(1)</script></svg></section>'],
+      ['form tag', '<section><form><input></form></section>'],
+      ['event handler', '<section><p onclick="alert(1)">x</p></section>'],
+      ['class provenance', '<section><p class="source">x</p></section>'],
+      ['id provenance', '<section><p id="source">x</p></section>'],
+      ['data provenance', '<section><p data-secret="x">x</p></section>'],
+      ['srcset attribute', '<section><img src="https://a.example/a.png" srcset="https://b.example/b.png" alt="x"></section>'],
+      ['unknown inline style', '<section><p style="color:red">x</p></section>'],
+      ['scriptable inline style', '<section><p style="background-image:url(javascript:alert(1))">x</p></section>'],
+      ['javascript anchor', '<section><a href="javascript:alert(1)">x</a></section>'],
+      ['encoded javascript anchor', '<section><a href="javascript&#58;alert(1)">x</a></section>'],
+      ['relative anchor', '<section><a href="../private">x</a></section>'],
+      ['mailto anchor', '<section><a href="mailto:x@example.com">x</a></section>'],
+      ['data anchor', '<section><a href="data:text/html,bad">x</a></section>'],
+      ['blob anchor', '<section><a href="blob:https://example.com/id">x</a></section>'],
+      ['file anchor', '<section><a href="file:///private/file">x</a></section>'],
+      ['HTTP image', '<section><img src="http://assets.example/a.png" alt="x"></section>'],
+      ['relative image', '<section><img src="./a.png" alt="x"></section>'],
+      ['data image', '<section><img src="data:image/png;base64,iVBORw==" alt="x"></section>'],
+      ['blob image', '<section><img src="blob:https://example.com/id" alt="x"></section>'],
+      ['file image', '<section><img src="file:///private/a.png" alt="x"></section>'],
+      ['multiple roots', '<section><p>a</p></section><section><p>b</p></section>'],
+      ['document metadata', '<meta charset="utf-8"><section><p>x</p></section>'],
+    ]) {
+      expect.soft(verifyFinalStyledCopyPayload(html, 'plain'), name).toEqual({
+        code: 'invalid_clipboard_payload',
+      });
+    }
   });
 
   it('rejects resource-bearing disallowed tags before DOM parsing can load them', () => {

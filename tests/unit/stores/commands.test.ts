@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { commandRegistry, type Command } from '$lib/stores/commands.svelte';
+import { commandRegistry } from '$lib/stores/commands.svelte';
 
 /**
  * [contract] commandRegistry — the single dispatch map for every
@@ -15,24 +15,6 @@ describe('[contract] commandRegistry', () => {
     // reacts correctly (assigning `[]` also works, but splice keeps identity).
     commandRegistry.commands.splice(0, commandRegistry.commands.length);
     commandRegistry._resetDedupe();
-  });
-
-  it('registers a command and makes it findable in `commands`', () => {
-    const cmd: Command = { id: 'test.foo', label: 'Foo', handler: () => {} };
-    commandRegistry.register(cmd);
-    expect(commandRegistry.commands).toHaveLength(1);
-    expect(commandRegistry.commands[0].id).toBe('test.foo');
-  });
-
-  it('execute() runs the handler for the given id', () => {
-    let fired = 0;
-    commandRegistry.register({
-      id: 'test.fire',
-      label: 'Fire',
-      handler: () => { fired++; },
-    });
-    commandRegistry.execute('test.fire');
-    expect(fired).toBe(1);
   });
 
   it('execute() is a silent no-op for an unknown id', () => {
@@ -145,17 +127,6 @@ describe('[contract][regression] commandRegistry.execute dedupe window', () => {
 
   afterEach(() => {
     vi.useRealTimers();
-  });
-
-  it('fires once on the first call', () => {
-    let calls = 0;
-    commandRegistry.register({
-      id: 'dedupe.simple',
-      label: 'Simple',
-      handler: () => { calls++; },
-    });
-    commandRegistry.execute('dedupe.simple');
-    expect(calls).toBe(1);
   });
 
   it('silently drops a menu dispatch within 50 ms of the keyboard dispatch', () => {

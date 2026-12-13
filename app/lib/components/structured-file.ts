@@ -40,9 +40,12 @@ export interface StructuredSaverTab {
 export interface StructuredTabSaverDeps {
   /** Current tab state; `undefined` once the tab is closed. */
   getTab(tabId: string): StructuredSaverTab | undefined;
-  /** Writes the file; resolves `false` when the write failed. */
-  write(filePath: string, content: string): Promise<boolean>;
-  markSaved(tabId: string): void;
+  /**
+   * Save the tab's current store content. The implementation owns the dirty
+   * flag: it marks the tab clean only if the text it wrote is still the
+   * tab's text afterwards (edits made during the write stay dirty).
+   */
+  save(tabId: string): Promise<void>;
   delayMs?: number;
 }
 
@@ -66,17 +69,11 @@ export function createStructuredTabSaver(deps: StructuredTabSaverDeps): Structur
     // Closed (the close prompt already decided), reloaded from disk, or
     // already saved: nothing of ours to write.
     if (!tab || !tab.filePath || !tab.isDirty) return;
-    const { filePath, content } = tab;
-    let ok = false;
     try {
-      ok = await deps.write(filePath, content);
+      await deps.save(tabId);
     } catch (e) {
       console.error('[structured-file] save failed:', e);
     }
-    if (!ok) return;
-    const after = deps.getTab(tabId);
-    // Edits made while the write ran are not on disk yet: stay dirty.
-    if (after && after.filePath === filePath && after.content === content) deps.markSaved(tabId);
   }
 
   function run(tabId: string): Promise<void> {

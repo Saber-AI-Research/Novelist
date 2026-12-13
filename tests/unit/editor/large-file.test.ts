@@ -2,25 +2,21 @@ import { describe, it, expect } from "vitest";
 import { classifyFileSize, FileSize } from "$lib/editor/large-file";
 
 describe("classifyFileSize", () => {
-  it("classifies small files as Normal", () => {
-    expect(classifyFileSize(0)).toBe(FileSize.Normal);
-    expect(classifyFileSize(100)).toBe(FileSize.Normal);
-    expect(classifyFileSize(512 * 1024)).toBe(FileSize.Normal);
-    expect(classifyFileSize(1024 * 1024 - 1)).toBe(FileSize.Normal);
-  });
-
-  it("classifies the 1MB boundary as Large", () => {
-    expect(classifyFileSize(1024 * 1024)).toBe(FileSize.Large);
-  });
-
-  it("classifies 1-3.5MB as Large", () => {
-    expect(classifyFileSize(1024 * 1024 + 1)).toBe(FileSize.Large);
-    expect(classifyFileSize(3.5 * 1024 * 1024 - 1)).toBe(FileSize.Large);
-  });
-
-  it("classifies the 3.5MB read-only boundary as Huge", () => {
-    expect(classifyFileSize(3.5 * 1024 * 1024)).toBe(FileSize.Huge);
-    expect(classifyFileSize(10 * 1024 * 1024)).toBe(FileSize.Huge);
-    expect(classifyFileSize(100 * 1024 * 1024)).toBe(FileSize.Huge);
+  it("classifies by the 1MB Large and 3.5MB read-only Huge boundaries", () => {
+    const MB = 1024 * 1024;
+    for (const [bytes, expected] of [
+      [0, FileSize.Normal],
+      [100, FileSize.Normal],
+      [512 * 1024, FileSize.Normal],
+      [MB - 1, FileSize.Normal],
+      [MB, FileSize.Large],
+      [MB + 1, FileSize.Large],
+      [3.5 * MB - 1, FileSize.Large],
+      [3.5 * MB, FileSize.Huge],
+      [10 * MB, FileSize.Huge],
+      [100 * MB, FileSize.Huge],
+    ] as const) {
+      expect.soft(classifyFileSize(bytes), `${bytes} bytes`).toBe(expected);
+    }
   });
 });

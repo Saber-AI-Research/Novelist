@@ -132,7 +132,7 @@
           border: 1px solid var(--novelist-accent);
           border-radius: 4px;
           background: var(--novelist-accent);
-          color: white;
+          color: var(--novelist-on-accent);
           opacity: {loading || !newName.trim() ? '0.5' : '1'};
           white-space: nowrap;
         "

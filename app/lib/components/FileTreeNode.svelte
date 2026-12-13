@@ -3,7 +3,6 @@
   import { tabsStore } from '$lib/stores/tabs.svelte';
   import { fileMetaStore, formatRelativeTime } from '$lib/stores/file-meta.svelte';
   import { i18n, t } from '$lib/i18n';
-  import { compareByMode } from '$lib/utils/file-sort';
   import { platform } from '$lib/stores/platform.svelte';
   import { longPress, type LongPressEvent } from '$lib/actions/long-press';
   // Self-import replaces <svelte:self> (deprecated in Svelte 5).
@@ -54,7 +53,7 @@
 
   // Sort using the project-wide sort mode (folders-first is handled by compareByMode).
   function sortChildren(children: FileNode[]): FileNode[] {
-    return [...children].sort((a, b) => compareByMode(a, b, projectStore.sortMode));
+    return [...children].sort(projectStore.compareNodes);
   }
 
   async function toggleFolder() {
@@ -121,6 +120,8 @@
     class="tree-row tree-dir"
     class:tree-row-selected={selected}
     class:drag-over={node.dragOver}
+    class:drop-before={node.dropPosition === 'before'}
+    class:drop-after={node.dropPosition === 'after'}
     class:tree-row-wrap={projectStore.wrapFileNames}
     style="padding-left: {indentPx}px;"
     data-testid="sidebar-folder-{node.name}"
@@ -192,12 +193,17 @@
     class="tree-row tree-file"
     class:tree-file-active={tabsStore.activeTab?.filePath === node.path}
     class:tree-row-selected={selected}
+    class:drop-before={node.dropPosition === 'before'}
+    class:drop-after={node.dropPosition === 'after'}
     class:tree-row-wrap={projectStore.wrapFileNames}
     style="padding-left: {indentPx + 16}px;"
     data-testid="sidebar-file-{node.name}"
     data-tree-path={node.path}
     draggable={rowDraggable}
     ondragstart={(e) => onDragStart(e, node)}
+    ondragover={(e) => onDragOver(e, node)}
+    ondragleave={(e) => onDragLeave(e, node)}
+    ondrop={(e) => onDrop(e, node)}
     onclick={(e) => {
       onSelect(e, node);
       if (!e.shiftKey && !e.metaKey && !e.ctrlKey) onFileOpen(node);
@@ -231,9 +237,16 @@
     tabindex="-1"
     class="tree-row tree-file tree-disabled"
     class:tree-row-selected={selected}
+    class:drop-before={node.dropPosition === 'before'}
+    class:drop-after={node.dropPosition === 'after'}
     class:tree-row-wrap={projectStore.wrapFileNames}
     style="padding-left: {indentPx + 16}px;"
     data-tree-path={node.path}
+    draggable={rowDraggable}
+    ondragstart={(e) => onDragStart(e, node)}
+    ondragover={(e) => onDragOver(e, node)}
+    ondragleave={(e) => onDragLeave(e, node)}
+    ondrop={(e) => onDrop(e, node)}
     oncontextmenu={(e) => onContextMenu(e, node)}
     ondblclick={(e) => { e.preventDefault(); onRenameRequest(node); }}
     use:longPress={{ onLongPress: (e) => onLongPress(e, node) }}
@@ -382,6 +395,12 @@
     background: color-mix(in srgb, var(--novelist-accent) 18%, transparent) !important;
     outline: 1px dashed var(--novelist-accent);
     outline-offset: -1px;
+  }
+  .drop-before {
+    box-shadow: inset 0 2px 0 0 var(--novelist-accent);
+  }
+  .drop-after {
+    box-shadow: inset 0 -2px 0 0 var(--novelist-accent);
   }
   @media (pointer: coarse) {
     /* Rows are chrome: no text selection / iOS callout on long-press. */

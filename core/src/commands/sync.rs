@@ -1,4 +1,5 @@
 use crate::services::sync::{self, ConflictResolution, SyncConfig, SyncStatus};
+use crate::services::sync_log::{self, SyncKind};
 use crate::services::webdav;
 use crate::AppError;
 use serde::Serialize;
@@ -161,7 +162,34 @@ pub async fn save_sync_config(project_dir: String, mut config: SyncConfig) -> Re
 #[tauri::command]
 #[specta::specta]
 pub async fn sync_now(project_dir: String) -> Result<SyncStatus, AppError> {
-    sync::perform_sync(&project_dir).await
+    let started = std::time::Instant::now();
+    let result = sync::perform_sync(&project_dir).await;
+    sync_log::record(&project_dir, SyncKind::Full, started.elapsed(), &result);
+    result
+}
+
+/// Opaque editor command, like account/E2EE commands outside generated bindings.
+#[tauri::command]
+pub async fn sync_editor_files(
+    project_dir: String,
+    paths: Vec<String>,
+) -> Result<SyncStatus, AppError> {
+    let started = std::time::Instant::now();
+    let result = sync::sync_editor_files(&project_dir, paths).await;
+    sync_log::record(&project_dir, SyncKind::Editor, started.elapsed(), &result);
+    result
+}
+
+/// Merge a newer disk version (`theirs`) into an editor's unsaved text
+/// (`ours`), both derived from `base`. Returns CodeMirror edits for `ours`,
+/// or `None` when the two sets of edits overlap. Opaque, like `sync_editor_files`.
+#[tauri::command]
+pub async fn merge_editor_text(
+    base: String,
+    ours: String,
+    theirs: String,
+) -> Result<Option<Vec<sync::TextEdit>>, AppError> {
+    Ok(sync::editor_merge_edits(&base, &ours, &theirs))
 }
 
 /// Join the namespace another device created when it migrated this project's

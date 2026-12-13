@@ -3,13 +3,15 @@ import { pluginSettings, requestOpenPanelSettings } from '$lib/stores/plugin-set
 
 describe('pluginSettings registry', () => {
   it('has() reports true only for registered built-in plugins', () => {
-    expect(pluginSettings.has('ai-talk')).toBe(true);
-    expect(pluginSettings.has('book-translation')).toBe(true);
-  });
-
-  it('has() returns false for unknown plugin ids', () => {
-    expect(pluginSettings.has('bogus-plugin')).toBe(false);
-    expect(pluginSettings.has('')).toBe(false);
+    for (const [id, expected] of [
+      ['ai-talk', true],
+      ['book-translation', true],
+      // unknown plugin ids
+      ['bogus-plugin', false],
+      ['', false],
+    ] as const) {
+      expect.soft(pluginSettings.has(id), JSON.stringify(id)).toBe(expected);
+    }
   });
 
   it('get() returns the full entry for a registered plugin', () => {
@@ -46,13 +48,11 @@ describe('requestOpenPanelSettings', () => {
     sessionStorage.clear();
   });
 
-  it('writes the namespaced open-settings flag for the given panel', () => {
+  it('writes a namespaced, panel-specific open-settings flag so panels do not collide', () => {
     requestOpenPanelSettings('ai-talk');
     expect(sessionStorage.getItem('novelist:ai-talk:open-settings')).toBe('1');
-  });
+    expect(sessionStorage.getItem('novelist:mindmap:open-settings')).toBeNull();
 
-  it('uses a panel-specific key so multiple panels do not collide', () => {
-    requestOpenPanelSettings('ai-talk');
     requestOpenPanelSettings('mindmap');
     expect(sessionStorage.getItem('novelist:ai-talk:open-settings')).toBe('1');
     expect(sessionStorage.getItem('novelist:mindmap:open-settings')).toBe('1');

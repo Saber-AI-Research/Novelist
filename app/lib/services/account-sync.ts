@@ -48,13 +48,14 @@ export type AccountView = {
   busy: boolean;
   state: 'signed_out' | 'disabled' | 'locked' | 'ready' | 'pending' | 'error' | 'preview';
   error: string | null;
+  secureStorageUnavailable: boolean;
   categories: Category[];
   includeSecrets: boolean;
   revision: number;
   preview: Preview | null;
   hasBackup: boolean;
 };
-type Prepared = { cloud: Cloud; remote: Document; local: Snapshot; categories: Category[]; includeSecrets: boolean; preview: Preview };
+type Prepared = { cloud: Cloud; remote: Document; legacy: boolean; local: Snapshot; categories: Category[]; includeSecrets: boolean; preview: Preview };
 const CATEGORIES: Category[] = ['preferences', 'shortcuts', 'ai', 'webdav'];
 const EMPTY_DOCUMENT = (): Document => ({ schema: 2, fields: {}, deleted: [], secretKeys: [] });
 const EMPTY_STATE = (): StoredState => ({ version: 1, enabled: false, configured: false, categories: [], includeSecrets: false, revision: 0, baseline: null, backup: null, pending: null });
@@ -140,7 +141,7 @@ export function configurationPreview(local: Snapshot, remote: Document, baseline
 /** All transport errors are reduced to codes so server responses never enter UI diagnostics. */
 function errorCode(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
-  const codes = ['revision_conflict', 'session_expired', 'account_credentials_invalid', 'decryption_failed', 'invalid_recovery_key', 'invalid_envelope', 'unsupported_schema', 'configuration_too_large', 'configuration_changed', 'conflicts_unresolved', 'preview_required', 'scope_required', 'unlock_required', 'sync_not_configured', 'already_signed_in', 'signed_out'];
+  const codes = ['account_secure_storage_unavailable', 'revision_conflict', 'session_expired', 'account_credentials_invalid', 'decryption_failed', 'invalid_recovery_key', 'invalid_envelope', 'unsupported_schema', 'configuration_too_large', 'configuration_changed', 'conflicts_unresolved', 'preview_required', 'scope_required', 'unlock_required', 'sync_not_configured', 'already_signed_in', 'signed_out'];
   return codes.find((code) => message.includes(code)) ?? 'account_operation_failed';
 }
 
@@ -151,7 +152,7 @@ export class AccountSync {
   private prepared: Prepared | null = null;
   private initialized = false;
   private running = false;
-  private viewState: AccountView = { account: null, enabled: false, busy: false, state: 'signed_out', error: null, categories: [], includeSecrets: false, revision: 0, preview: null, hasBackup: false };
+  private viewState: AccountView = { account: null, enabled: false, busy: false, state: 'signed_out', error: null, secureStorageUnavailable: false, categories: [], includeSecrets: false, revision: 0, preview: null, hasBackup: false };
 
   constructor(private adapter: ConfigAdapter, private transport: NativeAdapter = native) {}
 
@@ -174,7 +175,7 @@ export class AccountSync {
     try { return await action(); }
     catch (error) {
       const code = errorCode(error);
-      this.update({ state: this.prepared ? 'preview' : this.stored.pending ? 'pending' : 'error', error: code });
+      this.update({ state: this.prepared ? 'preview' : this.stored.pending ? 'pending' : 'error', error: code, secureStorageUnavailable: this.viewState.secureStorageUnavailable || code === 'account_secure_storage_unavailable' });
       throw new Error(code);
     } finally {
       this.running = false;
@@ -194,10 +195,13 @@ export class AccountSync {
     this.update();
   }
 
-  private async decodeRemote(cloud: Cloud): Promise<Document> {
+  /** `legacy` marks a cloud document stored in an older schema that must be rewritten. */
+  private async decodeRemote(cloud: Cloud): Promise<{ remote: Document; legacy: boolean }> {
     const account = this.identity();
     if (!this.key) throw new Error('unlock_required');
-    return cloud.envelope ? readDocument(await decryptConfiguration(cloud.envelope, this.key, account.endpoint, account.user_id, 'cloud')) : EMPTY_DOCUMENT();
+    if (!cloud.envelope) return { remote: EMPTY_DOCUMENT(), legacy: false };
+    const raw = await decryptConfiguration(cloud.envelope, this.key, account.endpoint, account.user_id, 'cloud');
+    return { remote: readDocument(raw), legacy: (raw as { schema?: unknown })?.schema !== 2 };
   }
 
   async initialize(): Promise<void> {
@@ -208,6 +212,7 @@ export class AccountSync {
       this.update({ account });
       if (!account) { this.initialized = true; this.update({ state: 'signed_out' }); return; }
       this.key = await this.transport.recoveryKey();
+      this.update({ secureStorageUnavailable: false });
       if (this.key) {
         const raw = await this.transport.loadState();
         if (raw) this.stored = readState(await decryptConfiguration(JSON.parse(raw), this.key, account.endpoint, account.user_id, 'local'));
@@ -222,7 +227,7 @@ export class AccountSync {
       if (this.viewState.account) throw new Error('already_signed_in');
       const account = await this.transport.authenticate(endpoint, username, password, deviceName, register);
       this.stored = EMPTY_STATE(); this.key = null; this.prepared = null; this.initialized = true;
-      this.update({ account, state: 'locked', preview: null });
+      this.update({ account, state: 'locked', preview: null, secureStorageUnavailable: false });
     });
   }
 
@@ -238,7 +243,7 @@ export class AccountSync {
       const restored = raw ? readState(await decryptConfiguration(JSON.parse(raw), key, account.endpoint, account.user_id, 'local')) : EMPTY_STATE();
       await this.transport.recoveryKey(key);
       this.key = key; this.stored = restored; this.prepared = null;
-      this.update({ state: this.stored.enabled ? 'ready' : 'disabled', preview: null });
+      this.update({ state: this.stored.enabled ? 'ready' : 'disabled', preview: null, secureStorageUnavailable: false });
     });
   }
 
@@ -246,11 +251,11 @@ export class AccountSync {
     await this.operation(async () => {
       if (!categories.length || !categories.every((category) => CATEGORIES.includes(category))) throw new Error('scope_required');
       const cloud = readCloud(await this.transport.request('GET', '/v1/config'));
-      const remote = await this.decodeRemote(cloud);
+      const { remote, legacy } = await this.decodeRemote(cloud);
       const local = await this.adapter.captureConfiguration(categories, includeSecrets);
       if (!validFields(local.fields)) throw new Error('unsupported_schema');
       const preview = configurationPreview(local, remote, this.stored.baseline, categories, includeSecrets, this.adapter.fieldLabel);
-      this.prepared = { cloud, remote, local, categories: [...categories], includeSecrets, preview };
+      this.prepared = { cloud, remote, legacy, local, categories: [...categories], includeSecrets, preview };
       this.update({ state: 'preview', preview });
     });
   }
@@ -285,12 +290,23 @@ export class AccountSync {
     merged.deleted = [...deleted].sort();
     const account = this.identity();
     if (!this.key) throw new Error('unlock_required');
-    const envelope = await encryptConfiguration(merged, this.key, account.endpoint, account.user_id, 'cloud');
+    // Pulling cloud changes into an otherwise unchanged device needs no upload;
+    // rewriting the same document would bump the revision on every device.
+    const sorted = (keys: string[]) => [...keys].sort();
+    let upload = prepared.legacy || !equal(merged.fields, prepared.remote.fields) || !equal(merged.deleted, sorted(prepared.remote.deleted)) || !equal(sorted(merged.secretKeys), sorted(prepared.remote.secretKeys));
+    // Without a PUT the server's compare-and-swap cannot catch a stale preview,
+    // so confirm the revision instead (servers without the check get a PUT).
+    if (!upload) {
+      const revision = await this.remoteRevision();
+      if (revision === null) upload = true;
+      else if (revision !== prepared.cloud.revision) throw new Error('revision_conflict');
+    }
+    const envelope = upload ? await encryptConfiguration(merged, this.key, account.endpoint, account.user_id, 'cloud') : null;
     // Persist a complete recoverable copy before either side is modified.
     this.stored.backup = { snapshot: await this.adapter.captureConfiguration(prepared.categories, true), categories: prepared.categories };
     this.stored.pending = prepared.local;
     await this.persist();
-    const committed = readCloud(await this.transport.request('PUT', '/v1/config', { base_revision: prepared.cloud.revision, envelope }));
+    const committed = envelope ? readCloud(await this.transport.request('PUT', '/v1/config', { base_revision: prepared.cloud.revision, envelope })) : prepared.cloud;
     // The cloud accepted this revision. If editing continued while the request
     // ran, keep those newer local values (they are pushed on the next sync)
     // and apply the merged cloud values everywhere else.
@@ -343,13 +359,19 @@ export class AccountSync {
       // disk when they differ from what is already recorded (idle runs write nothing).
       const baseline = this.stored.baseline;
       const localUnchanged = !!baseline && configurationPreview(local, baseline, baseline, categories, includeSecrets, this.adapter.fieldLabel).rows.every((row) => row.kind === 'same');
-      if (!equal(this.stored.pending, localUnchanged ? null : local)) {
-        this.stored.pending = local;
+      const pending = localUnchanged ? null : local;
+      if (!equal(this.stored.pending, pending)) {
+        this.stored.pending = pending;
         await this.persist();
-        this.update({ state: 'pending' });
+        this.update({ state: pending ? 'pending' : 'ready' });
+      }
+      // Idle devices only ask for the revision; the full document is fetched
+      // when the cloud moved on or there is something local to push.
+      if (localUnchanged && (await this.remoteRevision()) === this.stored.revision) {
+        this.update({ state: 'ready' }); return;
       }
       const cloud = readCloud(await this.transport.request('GET', '/v1/config'));
-      const remote = await this.decodeRemote(cloud);
+      const { remote, legacy } = await this.decodeRemote(cloud);
       const preview = configurationPreview(local, remote, this.stored.baseline, categories, includeSecrets, this.adapter.fieldLabel);
       if (preview.rows.every((row) => row.kind === 'same')) {
         if (this.stored.revision !== cloud.revision || this.stored.pending !== null || !equal(this.stored.baseline, remote)) {
@@ -358,7 +380,7 @@ export class AccountSync {
         }
         this.update({ state: 'ready' }); return;
       }
-      this.prepared = { cloud, remote, local, categories, includeSecrets, preview };
+      this.prepared = { cloud, remote, legacy, local, categories, includeSecrets, preview };
       this.update({ state: 'preview', preview });
       if (!preview.conflicts.length) {
         try { await this.applyPrepared('merge', {}); }
@@ -371,6 +393,14 @@ export class AccountSync {
         }
       }
     });
+  }
+
+  /** Null when the service does not offer the cheap revision check. */
+  private async remoteRevision(): Promise<number | null> {
+    try {
+      const result = await this.transport.request('GET', '/v1/config/revision') as { revision?: unknown };
+      return Number.isSafeInteger(result?.revision) && (result.revision as number) >= 0 ? result.revision as number : null;
+    } catch { return null; }
   }
 
   async restoreBackup(): Promise<void> {
@@ -402,10 +432,13 @@ export class AccountSync {
   }
 
   private async forgetLocal(keepConnections: boolean): Promise<void> {
-    if (!keepConnections) await this.adapter.removeRestoredConnections();
+    // A denied secure-store cleanup must not first remove a working connection.
     await this.transport.forget();
     this.key = null; this.prepared = null; this.stored = EMPTY_STATE();
-    this.update({ account: null, state: 'signed_out', preview: null });
+    this.update({ account: null, state: 'signed_out', preview: null, secureStorageUnavailable: false });
+    // If this secondary cleanup fails, reflect the completed sign-out while
+    // retaining the connection for explicit retry/disconnection.
+    if (!keepConnections) await this.adapter.removeRestoredConnections();
   }
 
   async logout(keepConnections: boolean): Promise<void> {
