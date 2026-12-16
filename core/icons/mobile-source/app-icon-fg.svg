@@ -1,7 +1,9 @@
-<svg width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
-  <path d="M 512 250 L 650 500 C 650 650 580 750 512 800 C 444 750 374 650 374 500 Z" fill="#fafaf9" />
-  <line x1="512" y1="550" x2="512" y2="350" stroke="#1e293b" stroke-width="16" />
-  <circle cx="512" cy="550" r="16" fill="#1e293b" />
-  <path d="M 512 250 L 650 500 L 374 500 Z" fill="#f59e0b" opacity="0.9" />
-  <line x1="512" y1="450" x2="512" y2="250" stroke="#1e293b" stroke-width="16" />
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="70 70 500 500" role="img" aria-labelledby="title">
+  <title id="title">Novelist — Starlit Arch</title>
+  <g id="starlit-arch" fill="#fafaf9">
+    <path id="door" fill="#f59e0b" d="M246 396.305 L246 268 Q246 247 258 230 C278 234 296 245 308 260 V368 Z"/>
+    <path id="arch" d="M215 411 V270 C215 209 262 160 320 160 C378 160 425 209 425 270 V411 L391 395 V270 C391 229 359 196 320 196 C281 196 249 229 249 270 V395 Z"/>
+    <path id="star" d="M350 239 C356 260 354 258 375 264 C354 270 356 268 350 290 C344 268 346 270 325 264 C346 258 344 260 350 239 Z"/>
+    <path id="book" d="M185 452 L200 422 C225 414 255 415 278 427 C282 407 295 387 308 368 C301 395 297 426 298 453 C326 416 391 407 440 422 L455 452 C406 438 333 439 299 469 C280 444 229 437 185 452 Z"/>
+  </g>
 </svg>

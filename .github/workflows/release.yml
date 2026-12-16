@@ -144,9 +144,9 @@ jobs:
           # Intel Mac DMG is cross-compiled from a GitHub-hosted Apple Silicon
           # runner. macos-13 (the last GitHub-hosted Intel runner) is in the
           # tail end of its retirement window with multi-hour queue times, so
-          # we use macos-14 + `rustup target add x86_64-apple-darwin` instead.
+          # we use macos-15 + `rustup target add x86_64-apple-darwin` instead.
           # ARM mac is built natively on the self-hosted runner above.
-          - platform: macos-14
+          - platform: macos-15
             target: x86_64-apple-darwin
             tauri-args: "--target x86_64-apple-darwin"
 
@@ -211,7 +211,7 @@ jobs:
           includeUpdaterJson: true
 
       - name: Verify Intel macOS resource signature
-        if: matrix.platform == 'macos-14'
+        if: matrix.platform == 'macos-15'
         run: codesign --verify --deep --strict core/target/x86_64-apple-darwin/release/bundle/macos/Novelist.app
 
       - name: Stage Windows portable zips

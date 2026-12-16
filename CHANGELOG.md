@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-16
+
+### Highlights
+
+- The new Starlit Arch icon brings the same open book, amber door and star to desktop and mobile.
+- Manuscripts, study chapters, translations and boards open directly. The former third-party plugin host has been retired.
+- Improved iPad layouts, keyboard and pointer support, writing tools, revision comparisons and WebDAV synchronization.
+
 ### Added
 
 - `novelist mcp`: a local stdio MCP server so your own agents (Claude Code,
