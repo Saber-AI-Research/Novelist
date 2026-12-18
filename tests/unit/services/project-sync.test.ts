@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   save: vi.fn(), flush: vi.fn(), view: vi.fn(),
   readFile: vi.fn(), findAllByPath: vi.fn(() => [] as { id: string }[]), reloadContent: vi.fn(),
   config: vi.fn(), sync: vi.fn(), resolve: vi.fn(), settings: vi.fn(),
+  ui: { syncSettingsPane: 'cloud' as 'cloud' | 'project' | 'account' },
 }));
 vi.mock('$lib/stores/project.svelte', () => ({ projectStore: mocks.project }));
 vi.mock('$lib/stores/tabs.svelte', () => ({
@@ -17,7 +18,13 @@ vi.mock('$lib/stores/tabs.svelte', () => ({
     isTabImeComposing: (id: string) => !!mocks.view(id)?.composing,
   },
 }));
-vi.mock('$lib/stores/ui.svelte', () => ({ uiStore: { openSettings: mocks.settings } }));
+vi.mock('$lib/stores/ui.svelte', () => ({
+  uiStore: {
+    get syncSettingsPane() { return mocks.ui.syncSettingsPane; },
+    set syncSettingsPane(pane: 'cloud' | 'project' | 'account') { mocks.ui.syncSettingsPane = pane; },
+    openSettings: mocks.settings,
+  },
+}));
 vi.mock('$lib/ipc/commands', () => ({
   commands: {
     getSyncConfig: mocks.config,
@@ -27,7 +34,10 @@ vi.mock('$lib/ipc/commands', () => ({
   },
 }));
 vi.mock('$lib/services/project-switch-coordinator', () => ({ flushProjectSwitch: mocks.flush }));
-vi.mock('$lib/i18n', () => ({ t: (key: string) => key }));
+vi.mock('$lib/i18n', () => ({
+  t: (key: string, params?: Record<string, string | number>) =>
+    params ? `${key}:${JSON.stringify(params)}` : key,
+}));
 
 import { syncCurrentProject, resolveProjectSyncConflict } from '$lib/services/project-sync';
 import { projectSync } from '$lib/stores/project-sync.svelte';
@@ -36,7 +46,18 @@ beforeEach(() => {
   vi.resetAllMocks();
   mocks.project.dirPath = '/project';
   mocks.tab.externalConflict = false;
-  Object.assign(projectSync, { projectDir: null, busy: false, outcome: 'idle' });
+  mocks.ui.syncSettingsPane = 'cloud';
+  Object.assign(projectSync, {
+    projectDir: null,
+    busy: false,
+    outcome: 'idle',
+    lastStatus: null,
+    backgroundErrorFor: null,
+    backgroundError: '',
+    flashFor: null,
+    lastSyncFor: null,
+    lastSyncAt: null,
+  });
   mocks.save.mockResolvedValue(true);
   mocks.flush.mockResolvedValue(undefined);
   mocks.config.mockResolvedValue({ status: 'ok', data: { enabled: true } });
@@ -160,10 +181,32 @@ describe('[regression] manual project sync write barriers', () => {
     expect(projectSync.busy).toBe(false);
   });
 
-  it('never labels an unfinished sync as successful', async () => {
-    mocks.sync.mockResolvedValue({ status: 'ok', data: { last_sync: null, errors: [], conflicts: [], in_progress: false } });
-    await syncCurrentProject();
+  it('never labels an unfinished sync as successful and populates incomplete errors when errors is empty', async () => {
+    const onResult = vi.fn();
+    mocks.sync.mockResolvedValue({ status: 'ok', data: { last_sync: null, files_uploaded: 0, files_downloaded: 0, errors: [], conflicts: [], in_progress: true, adoptable_project_id: null } });
+    await syncCurrentProject({ onResult });
     expect(projectSync.outcome).toBe('error');
+    expect(projectSync.lastStatus?.errors).toEqual(['sync.action.incomplete']);
+    expect(onResult).toHaveBeenLastCalledWith(expect.objectContaining({ errors: ['sync.action.incomplete'] }));
+    expect(mocks.settings).toHaveBeenCalledWith('sync');
+  });
+
+  it('routes adoptable_project_id to the project sync pane even when cloud_account is enabled', async () => {
+    mocks.config.mockResolvedValueOnce({ status: 'ok', data: { enabled: true, cloud_account: true, webdav_url: 'https://dav.example.com' } });
+    mocks.sync.mockResolvedValueOnce({
+      status: 'ok',
+      data: {
+        last_sync: null,
+        files_uploaded: 0,
+        files_downloaded: 0,
+        errors: ['Project identity: another device already moved the legacy WebDAV folder'],
+        conflicts: [],
+        in_progress: false,
+        adoptable_project_id: 'legacy-proj-id',
+      },
+    });
+    await syncCurrentProject();
+    expect(mocks.ui.syncSettingsPane).toBe('project');
     expect(mocks.settings).toHaveBeenCalledWith('sync');
   });
 
@@ -219,5 +262,209 @@ describe('[regression] manual project sync write barriers', () => {
     expect(projectSync.backgroundErrorFor).toBeNull();
     expect(projectSync.backgroundError).toBe('');
     expect(projectSync.outcome).toBe('idle');
+  });
+
+  it('localizes raw WebDAV DNS errors, tags sync source, and clears sync toast on clean sync or final conflict resolution', async () => {
+    const rawDns = 'Project identity: WebDAV GET failed: error sending request: client error (Connect): dns error: failed to lookup address information: nodename nor servname provided, or not known';
+    mocks.sync.mockResolvedValueOnce({
+      status: 'ok',
+      data: { last_sync: null, files_uploaded: 0, files_downloaded: 0, errors: [rawDns], conflicts: [], in_progress: false, adoptable_project_id: null },
+    });
+    const toasts: Array<{ message: string; source?: string }> = [];
+    const clears: string[] = [];
+    const onToast = (e: Event) => toasts.push((e as CustomEvent<{ message: string; source?: string }>).detail);
+    const onClear = (e: Event) => clears.push((e as CustomEvent<{ source: string }>).detail.source);
+    window.addEventListener('novelist-operation-error', onToast);
+    window.addEventListener('novelist-operation-error-clear', onClear);
+    try {
+      await syncCurrentProject();
+      expect(projectSync.outcome).toBe('error');
+      expect(toasts).toEqual([{ message: 'sync.action.failed:{"error":"sync.error.networkFailed"}', source: 'sync' }]);
+      expect(clears).toEqual([]);
+
+      await syncCurrentProject();
+      expect(projectSync.outcome).toBe('success');
+      expect(clears).toEqual(['sync']);
+
+      projectSync.projectDir = '/project';
+      projectSync.lastStatus = {
+        last_sync: null,
+        files_uploaded: 0,
+        files_downloaded: 0,
+        conflicts: ['chapter.md'],
+        errors: ['Sync chapter.md: Conflict: diff'],
+        in_progress: false,
+        adoptable_project_id: null,
+      };
+      await resolveProjectSyncConflict('/project', 'chapter.md', 'keep_both');
+      expect(clears).toEqual(['sync', 'sync']);
+    } finally {
+      window.removeEventListener('novelist-operation-error', onToast);
+      window.removeEventListener('novelist-operation-error-clear', onClear);
+    }
+  });
+
+  it('formats and deduplicates multi-line sync errors once without clobbering lines', async () => {
+    mocks.sync.mockResolvedValueOnce({
+      status: 'ok',
+      data: {
+        last_sync: null,
+        files_uploaded: 0,
+        files_downloaded: 0,
+        errors: [
+          'WebDAV PROPFIND failed with HTTP 401',
+          'WebDAV GET returned 403 Forbidden',
+          'Sync ch1.md: File is evicted to iCloud Drive, not deleted; download it locally before syncing',
+        ],
+        conflicts: [],
+        in_progress: false,
+        adoptable_project_id: null,
+      },
+    });
+    const toasts: Array<{ message: string; source?: string }> = [];
+    const onToast = (e: Event) => toasts.push((e as CustomEvent<{ message: string; source?: string }>).detail);
+    window.addEventListener('novelist-operation-error', onToast);
+    try {
+      await syncCurrentProject();
+      expect(projectSync.outcome).toBe('error');
+      expect(toasts).toEqual([
+        {
+          message: 'sync.action.failed:{"error":"sync.error.authFailed\\nsync.error.icloudEvicted"}',
+          source: 'sync',
+        },
+      ]);
+    } finally {
+      window.removeEventListener('novelist-operation-error', onToast);
+    }
+  });
+
+  it('clears stale sync toast and background errors on disabled settings, conflicts, and manual errors', async () => {
+    const toasts: Array<{ message: string; source?: string }> = [];
+    const clears: string[] = [];
+    const onToast = (e: Event) => toasts.push((e as CustomEvent<{ message: string; source?: string }>).detail);
+    const onClear = (e: Event) => clears.push((e as CustomEvent<{ source: string }>).detail.source);
+    window.addEventListener('novelist-operation-error', onToast);
+    window.addEventListener('novelist-operation-error-clear', onClear);
+    try {
+      // 1. Opening Sync Settings for disabled sync clears existing sync toast.
+      mocks.config.mockResolvedValueOnce({ status: 'ok', data: { enabled: false } });
+      await syncCurrentProject();
+      expect(mocks.settings).toHaveBeenCalledWith('sync');
+      expect(clears).toEqual(['sync']);
+      expect(toasts).toEqual([]);
+
+      // 2. Conflict discovery clears stale backgroundError and floating toast.
+      projectSync.backgroundErrorFor = '/project';
+      projectSync.backgroundError = 'Network failed earlier';
+      mocks.sync.mockResolvedValueOnce({
+        status: 'ok',
+        data: {
+          last_sync: null,
+          files_uploaded: 0,
+          files_downloaded: 0,
+          errors: ['Sync ch1.md: Conflict: diff'],
+          conflicts: ['ch1.md'],
+          in_progress: false,
+          adoptable_project_id: null,
+        },
+      });
+      await syncCurrentProject();
+      expect(projectSync.outcome).toBe('error');
+      expect(projectSync.backgroundErrorFor).toBeNull();
+      expect(projectSync.backgroundError).toBe('');
+      expect(clears).toEqual(['sync', 'sync']);
+      expect(toasts).toEqual([]);
+
+      // 3. Manual sync failure clears stale backgroundError so it doesn't mask the manual error.
+      projectSync.backgroundErrorFor = '/project';
+      projectSync.backgroundError = 'Stale background wording';
+      mocks.sync.mockResolvedValueOnce({ status: 'error', error: 'WebDAV PUT returned 500 Internal Server Error' });
+      await syncCurrentProject();
+      expect(projectSync.backgroundErrorFor).toBeNull();
+      expect(projectSync.backgroundError).toBe('');
+      expect(toasts).toEqual([
+        { message: 'sync.action.failed:{"error":"sync.error.httpStatus:{\\"status\\":\\"500\\"}"}', source: 'sync' },
+      ]);
+    } finally {
+      window.removeEventListener('novelist-operation-error', onToast);
+      window.removeEventListener('novelist-operation-error-clear', onClear);
+    }
+  });
+
+  it('populates synthetic lastStatus and emits manual completion after rejected sync_now IPC', async () => {
+    projectSync.lastSyncFor = '/project';
+    projectSync.lastSyncAt = '2026-12-01T00:00:00Z';
+    mocks.sync.mockResolvedValueOnce({
+      status: 'error',
+      error: 'WebDAV PROPFIND returned 500 Internal Server Error',
+    });
+    const onResult = vi.fn();
+    const observedStatusesAtCompletion: Array<typeof projectSync.lastStatus> = [];
+    const completedDetails: Array<{ source?: string; projectDir?: string }> = [];
+    const toasts: Array<{ message: string; source?: string }> = [];
+    const onCompleted = (e: Event) => {
+      observedStatusesAtCompletion.push(projectSync.lastStatus);
+      completedDetails.push((e as CustomEvent<{ source?: string; projectDir?: string }>).detail);
+    };
+    const onToast = (e: Event) => toasts.push((e as CustomEvent<{ message: string; source?: string }>).detail);
+    window.addEventListener('novelist-sync-completed', onCompleted);
+    window.addEventListener('novelist-operation-error', onToast);
+    try {
+      await syncCurrentProject({ onResult });
+      const expectedStatus = {
+        last_sync: '2026-12-01T00:00:00Z',
+        files_uploaded: 0,
+        files_downloaded: 0,
+        errors: ['WebDAV PROPFIND returned 500 Internal Server Error'],
+        conflicts: [],
+        in_progress: false,
+        adoptable_project_id: null,
+      };
+      expect(projectSync.outcome).toBe('error');
+      expect(projectSync.lastStatus).toEqual(expectedStatus);
+      expect(onResult).toHaveBeenCalledWith(expectedStatus);
+      expect(completedDetails).toEqual([{ source: 'manual', projectDir: '/project' }]);
+      expect(observedStatusesAtCompletion).toEqual([expectedStatus]);
+      expect(toasts).toEqual([
+        { message: 'sync.action.failed:{"error":"sync.error.httpStatus:{\\"status\\":\\"500\\"}"}', source: 'sync' },
+      ]);
+    } finally {
+      window.removeEventListener('novelist-sync-completed', onCompleted);
+      window.removeEventListener('novelist-operation-error', onToast);
+    }
+  });
+
+  it('populates synthetic lastStatus without manual completion event when failing before sync_now', async () => {
+    const onLineSpy = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    const onResult = vi.fn();
+    const completed = vi.fn();
+    const toasts: Array<{ message: string; source?: string }> = [];
+    const onToast = (e: Event) => toasts.push((e as CustomEvent<{ message: string; source?: string }>).detail);
+    window.addEventListener('novelist-sync-completed', completed);
+    window.addEventListener('novelist-operation-error', onToast);
+    try {
+      await syncCurrentProject({ onResult });
+      const expectedStatus = {
+        last_sync: null,
+        files_uploaded: 0,
+        files_downloaded: 0,
+        errors: ['sync.action.offline'],
+        conflicts: [],
+        in_progress: false,
+        adoptable_project_id: null,
+      };
+      expect(mocks.sync).not.toHaveBeenCalled();
+      expect(projectSync.outcome).toBe('error');
+      expect(projectSync.lastStatus).toEqual(expectedStatus);
+      expect(onResult).toHaveBeenCalledWith(expectedStatus);
+      expect(completed).not.toHaveBeenCalled();
+      expect(toasts).toEqual([
+        { message: 'sync.action.failed:{"error":"sync.action.offline"}', source: 'sync' },
+      ]);
+    } finally {
+      onLineSpy.mockRestore();
+      window.removeEventListener('novelist-sync-completed', completed);
+      window.removeEventListener('novelist-operation-error', onToast);
+    }
   });
 });

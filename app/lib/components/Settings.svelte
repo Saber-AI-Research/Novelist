@@ -7,6 +7,7 @@
   import { builtinThemes, loadCustomThemes, addCustomTheme, removeCustomTheme } from '$lib/themes';
   import { commands, type ConflictResolution, type SyncConfigMasked } from '$lib/ipc/commands';
   import { nonConflictErrors } from '$lib/services/cloud-sync-status';
+  import { formatSyncError, formatSyncErrors } from '$lib/utils/sync-error';
   import { aiTalkSettings } from '$lib/components/ai-talk/settings.svelte';
   import { decodeConfigTransfer, encodeConfigTransfer, isTransferSyncConfig } from '$lib/services/config-transfer';
   import { DEFAULT_WEBDAV_DIRECTORY, normalizeWebdavDirectory, webdavDirectoryUrl } from '$lib/services/webdav-directory';
@@ -466,7 +467,12 @@
   /** Set when another device already migrated this project's legacy sync folder. */
   let adoptableProjectId = $state<string | null>(null);
   const latestManualStatus = $derived(projectSync.projectDir === projectStore.dirPath ? projectSync.lastStatus : null);
-  const shownSyncErrors = $derived(latestManualStatus ? nonConflictErrors(latestManualStatus) : syncErrors);
+  const shownSyncErrors = $derived(
+    formatSyncErrors(
+      [...(latestManualStatus ? nonConflictErrors(latestManualStatus) : []), ...syncErrors],
+      t,
+    ),
+  );
   const shownSyncConflicts = $derived(latestManualStatus?.conflicts ?? syncConflicts);
   const shownLastSyncTime = $derived(latestManualStatus?.last_sync ?? lastSyncTime);
   const shownAdoptableProjectId = $derived(latestManualStatus?.adoptable_project_id ?? adoptableProjectId);
@@ -570,13 +576,15 @@
       await syncCurrentProject({ onResult(status) {
       if (projectStore.dirPath === projectDir) {
         lastSyncTime = status.last_sync;
-        syncErrors = nonConflictErrors(status);
+        syncErrors = projectSync.projectDir === projectDir && projectSync.lastStatus === status
+          ? []
+          : nonConflictErrors(status);
         syncConflicts = status.conflicts;
         adoptableProjectId = status.adoptable_project_id ?? null;
       }
       } });
     } catch (e) {
-      if (projectStore.dirPath === projectDir) syncErrors = [String(e)];
+      if (projectStore.dirPath === projectDir) syncErrors = [e instanceof Error ? e.message : String(e)];
     }
     syncInProgress = false;
   }
@@ -595,7 +603,9 @@
       syncConflicts = [];
       await syncCurrentProject();
     } catch (error) {
-      if (projectStore.dirPath === dir) syncResolutionError = error instanceof Error ? error.message : String(error);
+      if (projectStore.dirPath === dir) {
+        syncResolutionError = formatSyncError(error instanceof Error ? error.message : String(error), t);
+      }
     } finally {
       syncResolving = false;
     }
@@ -605,12 +615,17 @@
     const projectDir = projectStore.dirPath;
     const projectId = shownAdoptableProjectId;
     if (!projectDir || !projectId) return;
+    syncErrors = [];
     try {
       await invoke('adopt_sync_identity', { projectDir, projectId });
+      if (projectStore.dirPath !== projectDir) return;
       adoptableProjectId = null;
+      if (projectSync.projectDir === projectDir) projectSync.lastStatus = null;
       await syncNow();
     } catch (e) {
-      syncErrors = [...syncErrors, String(e)];
+      if (projectStore.dirPath === projectDir) {
+        syncErrors = [e instanceof Error ? e.message : String(e)];
+      }
     }
   }
 
@@ -1645,7 +1660,7 @@
           {/if}
 
           {#if shownSyncErrors.length > 0}
-            <div class="rounded p-2 mb-2 text-xs" style="background: color-mix(in srgb, var(--novelist-error) 10%, transparent); color: var(--novelist-error); border: 1px solid var(--novelist-error);">
+            <div class="rounded p-2 mb-2 text-xs" role="alert" data-testid="sync-errors" style="background: color-mix(in srgb, var(--novelist-error) 10%, transparent); color: var(--novelist-error); border: 1px solid var(--novelist-error);">
               {#each shownSyncErrors as err}
                 <div>{err}</div>
               {/each}

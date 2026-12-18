@@ -22,6 +22,16 @@ const { hoisted } = vi.hoisted(() => {
   const destroy = vi.fn();
   const getCurrentWindow = vi.fn(() => ({ onCloseRequested, destroy }));
 
+  let powerStateHandler: ((ev: { payload: { suspended: boolean } }) => void) | null = null;
+  const unlistenPower = vi.fn(() => { powerStateHandler = null; });
+  const listen = vi.fn(async (event: string, handler: (ev: { payload: { suspended: boolean } }) => void) => {
+    if (event === 'system-power-state') {
+      powerStateHandler = handler;
+      return unlistenPower;
+    }
+    return vi.fn();
+  });
+
   const tabsState = {
     dirtyTabs: [] as { id: string; fileName: string }[],
     activeTab: null as { id: string; filePath: string } | null,
@@ -34,16 +44,21 @@ const { hoisted } = vi.hoisted(() => {
       invoke,
       confirmUnsaved,
       unlisten,
+      listen,
+      unlistenPower,
       getCurrentWindow,
       destroy,
       tabsState,
       getCloseHandler: () => closeRequestedHandler,
       resetCloseHandler: () => { closeRequestedHandler = null; },
+      emitPowerState: (suspended: boolean) => { powerStateHandler?.({ payload: { suspended } }); },
+      resetPowerHandler: () => { powerStateHandler = null; },
     },
   };
 });
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: hoisted.invoke }));
+vi.mock('@tauri-apps/api/event', () => ({ listen: hoisted.listen }));
 vi.mock('$lib/composables/unsaved-prompt.svelte', () => ({
   confirmUnsavedChanges: (opts: unknown) => hoisted.confirmUnsaved(opts),
 }));
@@ -70,6 +85,8 @@ vi.mock('$lib/stores/project.svelte', async () => {
 
 import {
   useAppLifecycle, AUTO_SYNC_INTERVAL_MS, AUTO_SYNC_RETRY_MS, EDITOR_RETRY_MAX_MS, isTransientSyncError,
+  TRANSIENT_SYNC_MIN_DURATION_MS, TRANSIENT_SYNC_STALE_GAP_MS, ONLINE_SYNC_SETTLE_MS,
+  WAKE_SYNC_SETTLE_MS, SLEEP_CLOCK_JUMP_MS, SYSTEM_POWER_STATE_EVENT,
   fullSyncRetryDelay, UPLOAD_DELAY_MS, UPLOAD_MAX_WAIT_MS, EDITOR_POLL_INTERVAL_MS, HIDDEN_EDITOR_POLL_MS,
   MOBILE_AUTOSAVE_DEBOUNCE_MS, FOREGROUND_RESYNC_MIN_MS,
 } from '$lib/composables/app-lifecycle.svelte';
@@ -91,6 +108,8 @@ beforeEach(() => {
   hoisted.invoke.mockReset();
   hoisted.confirmUnsaved.mockReset();
   hoisted.unlisten.mockReset();
+  hoisted.listen.mockClear();
+  hoisted.unlistenPower.mockClear();
   hoisted.getCurrentWindow.mockClear();
   hoisted.destroy.mockReset();
   hoisted.tabsState.dirtyTabs = [];
@@ -100,7 +119,15 @@ beforeEach(() => {
   projectState.dirPath = null;
   projectSync.busy = false;
   projectSync.projectDir = null;
+  projectSync.outcome = 'idle';
+  projectSync.lastStatus = null;
+  projectSync.backgroundErrorFor = null;
+  projectSync.backgroundError = '';
+  projectSync.flashFor = null;
+  projectSync.lastSyncFor = null;
+  projectSync.lastSyncAt = null;
   hoisted.resetCloseHandler();
+  hoisted.resetPowerHandler();
   saveDirtyTabs.mockClear();
 });
 
@@ -227,12 +254,15 @@ describe('[contract] useAppLifecycle — sync timer', () => {
     });
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const teardown = useAppLifecycle(ctx());
-    await flushListeners();
-    await vi.advanceTimersByTimeAsync(60 * 1000);
-    await vi.advanceTimersByTimeAsync(60 * 1000); // second tick still fires
-    expect(errorSpy).toHaveBeenCalled();
-    errorSpy.mockRestore();
-    teardown();
+    try {
+      await flushListeners();
+      await vi.advanceTimersByTimeAsync(60 * 1000);
+      await vi.advanceTimersByTimeAsync(60 * 1000); // second tick still fires
+      expect(errorSpy).toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+      teardown();
+    }
   });
 
   it('reports a failing background sync once and clears it after a clean run', async () => {
@@ -246,31 +276,39 @@ describe('[contract] useAppLifecycle — sync timer', () => {
       return undefined;
     });
     const toasts: string[] = [];
+    const clears: string[] = [];
     const onError = (e: Event) => toasts.push((e as CustomEvent<{ message: string }>).detail.message);
+    const onClear = (e: Event) => clears.push((e as CustomEvent<{ source: string }>).detail.source);
     window.addEventListener('novelist-operation-error', onError);
+    window.addEventListener('novelist-operation-error-clear', onClear);
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const teardown = useAppLifecycle(ctx());
-    await flushListeners();
-    await vi.advanceTimersByTimeAsync(1_000);
-    await vi.advanceTimersByTimeAsync(1_000);
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(toasts).toHaveLength(1);
-    expect(projectSync.backgroundErrorFor).toBe('/proj');
-    expect(projectSync.backgroundError).toBe('Remote listing failed');
+    try {
+      await flushListeners();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(toasts).toHaveLength(1);
+      expect(projectSync.backgroundErrorFor).toBe('/proj');
+      expect(projectSync.backgroundError).toBe('Remote listing failed');
 
-    result = { errors: [], conflicts: [], last_sync: '2026-11-12T00:00:00Z' };
-    // A failed automatic sync is retried sooner than the regular interval.
-    await vi.advanceTimersByTimeAsync(AUTO_SYNC_RETRY_MS);
-    expect(projectSync.backgroundErrorFor).toBeNull();
-    expect(projectSync.lastSyncFor).toBe('/proj');
-    expect(projectSync.lastSyncAt).toBe('2026-11-12T00:00:00Z');
-    expect(projectSync.flashFor).toBe('/proj');
-    await vi.advanceTimersByTimeAsync(SYNC_SUCCESS_FLASH_MS);
-    expect(projectSync.flashFor).toBeNull();
-    expect(toasts).toHaveLength(1);
-    window.removeEventListener('novelist-operation-error', onError);
-    errorSpy.mockRestore();
-    teardown();
+      result = { errors: [], conflicts: [], last_sync: '2026-11-12T00:00:00Z' };
+      // A failed automatic sync is retried sooner than the regular interval.
+      await vi.advanceTimersByTimeAsync(AUTO_SYNC_RETRY_MS);
+      expect(projectSync.backgroundErrorFor).toBeNull();
+      expect(clears).toContain('sync');
+      expect(projectSync.lastSyncFor).toBe('/proj');
+      expect(projectSync.lastSyncAt).toBe('2026-11-12T00:00:00Z');
+      expect(projectSync.flashFor).toBe('/proj');
+      await vi.advanceTimersByTimeAsync(SYNC_SUCCESS_FLASH_MS);
+      expect(projectSync.flashFor).toBeNull();
+      expect(toasts).toHaveLength(1);
+    } finally {
+      window.removeEventListener('novelist-operation-error', onError);
+      window.removeEventListener('novelist-operation-error-clear', onClear);
+      errorSpy.mockRestore();
+      teardown();
+    }
   });
 
   it('[regression] a dropped connection is retried quietly and shown only if it keeps failing', async () => {
@@ -290,31 +328,143 @@ describe('[contract] useAppLifecycle — sync timer', () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const teardown = useAppLifecycle(ctx());
-    await flushListeners();
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(toasts).toHaveLength(0);
-    expect(projectSync.backgroundErrorFor).toBeNull();
+    try {
+      await flushListeners();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(toasts).toHaveLength(0);
+      expect(projectSync.backgroundErrorFor).toBeNull();
 
-    // The retry recovers: nothing was ever shown, and the count starts over.
-    result = { errors: [], conflicts: [], last_sync: '2026-11-27T00:00:00Z' };
-    await vi.advanceTimersByTimeAsync(AUTO_SYNC_RETRY_MS);
-    expect(toasts).toHaveLength(0);
+      // The retry recovers: nothing was ever shown, and the count starts over.
+      result = { errors: [], conflicts: [], last_sync: '2026-11-27T00:00:00Z' };
+      await vi.advanceTimersByTimeAsync(AUTO_SYNC_RETRY_MS);
+      expect(toasts).toHaveLength(0);
 
-    // A connection that keeps failing is reported once, on the third run.
-    result = { errors: [dropped], conflicts: [], last_sync: null };
-    await vi.advanceTimersByTimeAsync(AUTO_SYNC_INTERVAL_MS);
-    await vi.advanceTimersByTimeAsync(AUTO_SYNC_RETRY_MS);
-    expect(toasts).toHaveLength(0);
-    // Consecutive failures back off: the third run comes a minute later.
-    await vi.advanceTimersByTimeAsync(fullSyncRetryDelay(2));
-    expect(toasts).toHaveLength(1);
-    expect(projectSync.backgroundError).toBe(dropped);
-    await vi.advanceTimersByTimeAsync(AUTO_SYNC_RETRY_MS);
-    expect(toasts).toHaveLength(1);
-    window.removeEventListener('novelist-operation-error', onError);
-    warnSpy.mockRestore();
-    errorSpy.mockRestore();
-    teardown();
+      // A connection that keeps failing is reported once, on the third run.
+      result = { errors: [dropped], conflicts: [], last_sync: null };
+      await vi.advanceTimersByTimeAsync(AUTO_SYNC_INTERVAL_MS);
+      await vi.advanceTimersByTimeAsync(AUTO_SYNC_RETRY_MS);
+      expect(toasts).toHaveLength(0);
+      // Consecutive failures back off: the third run comes a minute later.
+      await vi.advanceTimersByTimeAsync(fullSyncRetryDelay(2));
+      expect(toasts).toHaveLength(1);
+      expect(projectSync.backgroundError).toBe('sync.error.networkRetrying');
+      await vi.advanceTimersByTimeAsync(AUTO_SYNC_RETRY_MS);
+      expect(toasts).toHaveLength(1);
+    } finally {
+      window.removeEventListener('novelist-operation-error', onError);
+      warnSpy.mockRestore();
+      errorSpy.mockRestore();
+      teardown();
+    }
+  });
+
+  it('[regression] stays quiet across rapid transient failure bursts shorter than the minimum duration', async () => {
+    projectState.dirPath = '/proj';
+    projectSync.backgroundErrorFor = null;
+    projectSync.backgroundError = '';
+    const dnsError = 'Project identity: WebDAV GET failed: error sending request: client error (Connect): dns error: failed to lookup address information: nodename nor servname provided, or not known';
+    hoisted.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_sync_config') return { enabled: true, interval_minutes: 1 };
+      if (cmd === 'sync_now') return { errors: [dnsError], conflicts: [], last_sync: null };
+      return undefined;
+    });
+    const toasts: string[] = [];
+    const onError = (e: Event) => toasts.push((e as CustomEvent<{ message: string }>).detail.message);
+    window.addEventListener('novelist-operation-error', onError);
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const teardown = useAppLifecycle(ctx());
+    try {
+      await flushListeners();
+      // First transient failure at 1 s.
+      await vi.advanceTimersByTimeAsync(1_000);
+      // Two rapid reconnect bursts inside 10 s (total < TRANSIENT_SYNC_MIN_DURATION_MS).
+      await vi.advanceTimersByTimeAsync(1_000);
+      window.dispatchEvent(new Event('online'));
+      await vi.advanceTimersByTimeAsync(ONLINE_SYNC_SETTLE_MS);
+      await vi.advanceTimersByTimeAsync(1_000);
+      window.dispatchEvent(new Event('online'));
+      await vi.advanceTimersByTimeAsync(ONLINE_SYNC_SETTLE_MS);
+      expect(hoisted.invoke.mock.calls.filter(([cmd]) => cmd === 'sync_now')).toHaveLength(3);
+      expect(toasts).toHaveLength(0);
+      expect(projectSync.backgroundErrorFor).toBeNull();
+    } finally {
+      window.removeEventListener('novelist-operation-error', onError);
+      warnSpy.mockRestore();
+      teardown();
+    }
+  });
+
+  it('[regression] resets stale transient failure streaks after a long offline gap', async () => {
+    projectState.dirPath = '/proj';
+    projectSync.backgroundErrorFor = null;
+    projectSync.backgroundError = '';
+    const dnsError = 'Project identity: WebDAV GET failed: error sending request: client error (Connect): dns error: failed to lookup address information: nodename nor servname provided, or not known';
+    hoisted.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_sync_config') return { enabled: true, interval_minutes: 1 };
+      if (cmd === 'sync_now') return { errors: [dnsError], conflicts: [], last_sync: null };
+      return undefined;
+    });
+    let online = true;
+    const onLineSpy = vi.spyOn(navigator, 'onLine', 'get').mockImplementation(() => online);
+    const toasts: string[] = [];
+    const onError = (e: Event) => toasts.push((e as CustomEvent<{ message: string }>).detail.message);
+    window.addEventListener('novelist-operation-error', onError);
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const teardown = useAppLifecycle(ctx());
+    try {
+      await flushListeners();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.advanceTimersByTimeAsync(AUTO_SYNC_RETRY_MS);
+      expect(toasts).toHaveLength(0);
+
+      // Device goes offline longer than TRANSIENT_SYNC_STALE_GAP_MS (e.g. sleep).
+      online = false;
+      window.dispatchEvent(new Event('offline'));
+      await vi.advanceTimersByTimeAsync(TRANSIENT_SYNC_STALE_GAP_MS + 1_000);
+
+      // Reconnecting runs one DNS failure; the stale pre-sleep streak must not immediately toast.
+      online = true;
+      window.dispatchEvent(new Event('online'));
+      await vi.advanceTimersByTimeAsync(ONLINE_SYNC_SETTLE_MS);
+      expect(toasts).toHaveLength(0);
+      expect(TRANSIENT_SYNC_MIN_DURATION_MS).toBeGreaterThan(0);
+    } finally {
+      onLineSpy.mockRestore();
+      window.removeEventListener('novelist-operation-error', onError);
+      warnSpy.mockRestore();
+      teardown();
+    }
+  });
+
+  it('debounces online reconnect sync and cancels if offline fires before settling', async () => {
+    projectState.dirPath = '/proj';
+    hoisted.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_sync_config') return { enabled: true, interval_minutes: 5 };
+      if (cmd === 'sync_now') return { errors: [], conflicts: [], last_sync: '2026-12-16T16:00:00Z' };
+      return undefined;
+    });
+    const teardown = useAppLifecycle(ctx());
+    try {
+      await flushListeners();
+      await vi.advanceTimersByTimeAsync(1_000);
+      hoisted.invoke.mockClear();
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      window.dispatchEvent(new Event('online'));
+      await vi.advanceTimersByTimeAsync(ONLINE_SYNC_SETTLE_MS - 1);
+      expect(hoisted.invoke).not.toHaveBeenCalledWith('sync_now', expect.anything());
+
+      window.dispatchEvent(new Event('offline'));
+      await vi.advanceTimersByTimeAsync(ONLINE_SYNC_SETTLE_MS);
+      expect(hoisted.invoke).not.toHaveBeenCalledWith('sync_now', expect.anything());
+
+      window.dispatchEvent(new Event('online'));
+      window.dispatchEvent(new Event('online'));
+      await vi.advanceTimersByTimeAsync(ONLINE_SYNC_SETTLE_MS);
+      expect(hoisted.invoke.mock.calls.filter(([cmd]) => cmd === 'sync_now')).toHaveLength(1);
+    } finally {
+      teardown();
+    }
   });
 
   it('classifies network failures and local sync-time edits, but not server or real conflict errors, as transient', () => {
@@ -1105,6 +1255,807 @@ describe('[regression] useAppLifecycle — unhurried network cadence', () => {
       teardown();
       errorSpy.mockRestore();
       window.removeEventListener('novelist-operation-error', opError);
+    }
+  });
+
+  it('[regression] enforces ONLINE_SYNC_SETTLE_MS across 1s timer, focus poll, and editor queue after expired offline scan', async () => {
+    projectState.dirPath = '/proj';
+    hoisted.tabsState.activeTab = { id: 'chapter', filePath: '/proj/chapter.md' };
+    hoisted.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_sync_config') return { enabled: true };
+      if (cmd === 'sync_editor_files') return { files_uploaded: 0, files_downloaded: 0, errors: [], conflicts: [] };
+      if (cmd === 'sync_now') return { errors: [], conflicts: [], last_sync: '2026-12-16T00:00:00Z' };
+      return undefined;
+    });
+    let online = true;
+    const onLineSpy = vi.spyOn(navigator, 'onLine', 'get').mockImplementation(() => online);
+    const teardown = useAppLifecycle(ctx());
+    try {
+      await flushListeners();
+      await vi.advanceTimersByTimeAsync(1_000);
+      // Go offline long enough for nextFullScanAt to expire.
+      online = false;
+      window.dispatchEvent(new Event('offline'));
+      await vi.advanceTimersByTimeAsync(AUTO_SYNC_INTERVAL_MS + 1_000);
+      hoisted.invoke.mockClear();
+
+      // Reconnect: neither the 1s timer nor focus nor editor drain may fire before ONLINE_SYNC_SETTLE_MS.
+      online = true;
+      window.dispatchEvent(new Event('online'));
+      await vi.advanceTimersByTimeAsync(1_000);
+      window.dispatchEvent(new Event('focus'));
+      await vi.advanceTimersByTimeAsync(ONLINE_SYNC_SETTLE_MS - 1_001);
+      expect(hoisted.invoke.mock.calls.filter(([cmd]) => cmd === 'sync_now')).toHaveLength(0);
+      expect(hoisted.invoke.mock.calls.filter(([cmd]) => cmd === 'sync_editor_files')).toHaveLength(0);
+
+      // Once the settle timer elapses, queued editor sync and full sync both run.
+      await vi.advanceTimersByTimeAsync(1);
+      expect(hoisted.invoke).toHaveBeenCalledWith('sync_now', { projectDir: '/proj' });
+      expect(hoisted.invoke).toHaveBeenCalledWith('sync_editor_files', { projectDir: '/proj', paths: ['chapter.md'] });
+    } finally {
+      onLineSpy.mockRestore();
+      teardown();
+    }
+  });
+
+  it('[regression] schedules backoff or resets failure streaks on manual sync completion depending on outcome', async () => {
+    projectState.dirPath = '/proj';
+    const dropped = 'WebDAV PROPFIND failed: error sending request: client error (SendRequest): connection closed before message completed';
+    let syncResult: unknown = { errors: [], conflicts: [], last_sync: '2026-12-16T00:00:00Z' };
+    hoisted.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_sync_config') return { enabled: true };
+      if (cmd === 'sync_now') return syncResult;
+      return undefined;
+    });
+    const toasts: string[] = [];
+    const onError = (e: Event) => toasts.push((e as CustomEvent<{ message: string }>).detail.message);
+    window.addEventListener('novelist-operation-error', onError);
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const teardown = useAppLifecycle(ctx());
+    try {
+      await flushListeners();
+      await vi.advanceTimersByTimeAsync(1_000);
+      hoisted.invoke.mockClear();
+
+      // 1. Failing manual sync (non-conflict error in lastStatus) must back off to AUTO_SYNC_RETRY_MS, not 5 min.
+      projectSync.projectDir = '/proj';
+      projectSync.lastStatus = {
+        last_sync: null,
+        files_uploaded: 0,
+        files_downloaded: 0,
+        errors: ['WebDAV PUT returned 500 Internal Server Error'],
+        conflicts: [],
+        in_progress: false,
+        adoptable_project_id: null,
+      };
+      window.dispatchEvent(new CustomEvent('novelist-sync-completed', {
+        detail: { source: 'manual', projectDir: '/proj' },
+      }));
+      await vi.advanceTimersByTimeAsync(AUTO_SYNC_RETRY_MS - 1_000);
+      expect(hoisted.invoke).not.toHaveBeenCalledWith('sync_now', expect.anything());
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(hoisted.invoke).toHaveBeenCalledWith('sync_now', { projectDir: '/proj' });
+
+      // 2. Build a transient failure streak (2 runs) then settle via a clean manual sync.
+      syncResult = { errors: [dropped], conflicts: [], last_sync: null };
+      await vi.advanceTimersByTimeAsync(AUTO_SYNC_INTERVAL_MS);
+      await vi.advanceTimersByTimeAsync(AUTO_SYNC_RETRY_MS);
+      expect(toasts).toHaveLength(0);
+
+      projectSync.lastStatus = {
+        last_sync: '2026-12-16T01:00:00Z',
+        files_uploaded: 1,
+        files_downloaded: 0,
+        errors: [],
+        conflicts: [],
+        in_progress: false,
+        adoptable_project_id: null,
+      };
+      hoisted.invoke.mockClear();
+      window.dispatchEvent(new CustomEvent('novelist-sync-completed', {
+        detail: { source: 'manual', projectDir: '/proj' },
+      }));
+      await vi.advanceTimersByTimeAsync(AUTO_SYNC_INTERVAL_MS - 1_000);
+      expect(hoisted.invoke).not.toHaveBeenCalledWith('sync_now', expect.anything());
+      // Next background failure starts fresh from streak=1 so it still stays silent (never toasts immediately).
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(hoisted.invoke).toHaveBeenCalledWith('sync_now', { projectDir: '/proj' });
+      expect(toasts).toHaveLength(0);
+    } finally {
+      window.removeEventListener('novelist-operation-error', onError);
+      warnSpy.mockRestore();
+      teardown();
+    }
+  });
+
+  it('[regression] clears sync toast and error state when sync is disabled, switched, or closed', async () => {
+    let enabled = true;
+    hoisted.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_sync_config') return { enabled };
+      return undefined;
+    });
+    const clears: string[] = [];
+    const onClear = (e: Event) => clears.push((e as CustomEvent<{ source: string }>).detail.source);
+    window.addEventListener('novelist-operation-error-clear', onClear);
+    projectState.dirPath = '/projA';
+    const teardown = useAppLifecycle(ctx());
+    try {
+      await flushListeners();
+      expect(clears).toEqual([]);
+
+      // Switching projects clears sync toast.
+      projectState.dirPath = '/projB';
+      await flushListeners();
+      expect(clears).toEqual(['sync']);
+
+      // Disabling sync on current project clears error state, outcome, lastStatus, and sync toast.
+      projectSync.projectDir = '/projB';
+      projectSync.outcome = 'error';
+      projectSync.backgroundErrorFor = '/projB';
+      projectSync.backgroundError = 'Network failed';
+      projectSync.lastStatus = {
+        last_sync: null,
+        files_uploaded: 0,
+        files_downloaded: 0,
+        errors: ['Network failed'],
+        conflicts: [],
+        in_progress: false,
+        adoptable_project_id: null,
+      };
+      enabled = false;
+      window.dispatchEvent(new CustomEvent('novelist-sync-config-changed', {
+        detail: { projectDir: '/projB', source: 'settings' },
+      }));
+      await flushListeners();
+      expect(projectSync.backgroundErrorFor).toBeNull();
+      expect(projectSync.backgroundError).toBe('');
+      expect(projectSync.outcome).toBe('idle');
+      expect(projectSync.lastStatus).toBeNull();
+      expect(clears).toEqual(['sync', 'sync']);
+
+      // Closing the project clears sync toast as well.
+      projectState.dirPath = null;
+      await flushListeners();
+      expect(clears).toEqual(['sync', 'sync', 'sync']);
+    } finally {
+      window.removeEventListener('novelist-operation-error-clear', onClear);
+      teardown();
+    }
+  });
+
+  it('[regression] triggers sync_now after editor recovery from failure or clean upload clearing manual error', async () => {
+    projectState.dirPath = '/proj';
+    let fullResult: unknown = { errors: [], conflicts: [], last_sync: '2026-12-16T00:00:00Z' };
+    let failEditorOnce = false;
+    hoisted.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_sync_config') return { enabled: true };
+      if (cmd === 'sync_now') return fullResult;
+      if (cmd === 'sync_editor_files') {
+        if (failEditorOnce) {
+          failEditorOnce = false;
+          throw new Error('editor timeout');
+        }
+        return { files_uploaded: 1, files_downloaded: 0, errors: [], conflicts: [] };
+      }
+      return undefined;
+    });
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const teardown = useAppLifecycle(ctx());
+    try {
+      await flushListeners();
+      await vi.advanceTimersByTimeAsync(1_000);
+      hoisted.invoke.mockClear();
+
+      // Case 1: manual sync fails (dispatching real novelist-sync-completed so fullSyncFailures > 0),
+      // then a clean editor upload triggers sync_now recovery and clears outcome.
+      projectSync.projectDir = '/proj';
+      projectSync.outcome = 'error';
+      projectSync.lastStatus = {
+        last_sync: null,
+        files_uploaded: 0,
+        files_downloaded: 0,
+        errors: ['Offline'],
+        conflicts: [],
+        in_progress: false,
+        adoptable_project_id: null,
+      };
+      window.dispatchEvent(new CustomEvent('novelist-sync-completed', {
+        detail: { source: 'manual', projectDir: '/proj' },
+      }));
+      window.dispatchEvent(new CustomEvent('novelist-file-saved', { detail: { filePath: '/proj/a.md' } }));
+      await vi.advanceTimersByTimeAsync(UPLOAD_DELAY_MS);
+      await flushListeners();
+      expect(hoisted.invoke).toHaveBeenCalledWith('sync_now', { projectDir: '/proj' });
+      expect(projectSync.outcome).toBe('idle');
+
+      // Case 2: fullSyncFailures > 0 (failed background sync) + editor fails then recovers -> triggers sync_now.
+      fullResult = { errors: ['Remote listing failed'], conflicts: [], last_sync: null };
+      await vi.advanceTimersByTimeAsync(AUTO_SYNC_INTERVAL_MS);
+      hoisted.invoke.mockClear();
+      fullResult = { errors: [], conflicts: [], last_sync: '2026-12-16T02:00:00Z' };
+      failEditorOnce = true;
+      window.dispatchEvent(new CustomEvent('novelist-file-saved', { detail: { filePath: '/proj/b.md' } }));
+      await vi.advanceTimersByTimeAsync(UPLOAD_DELAY_MS);
+      expect(hoisted.invoke).not.toHaveBeenCalledWith('sync_now', expect.anything());
+      await vi.advanceTimersByTimeAsync(1_000);
+      await flushListeners();
+      expect(hoisted.invoke).toHaveBeenCalledWith('sync_now', { projectDir: '/proj' });
+    } finally {
+      errorSpy.mockRestore();
+      teardown();
+    }
+  });
+
+  it('[regression] triggers sync_now on clean editor upload after a transient background failure', async () => {
+    projectState.dirPath = '/proj';
+    const dnsError = 'Remote discovery: WebDAV PROPFIND failed: error sending request: client error (Connect): dns error';
+    let fullResult: unknown = { errors: [dnsError], conflicts: [], last_sync: null };
+    hoisted.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_sync_config') return { enabled: true };
+      if (cmd === 'sync_now') return fullResult;
+      if (cmd === 'sync_editor_files') return { files_uploaded: 1, files_downloaded: 0, errors: [], conflicts: [] };
+      return undefined;
+    });
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const teardown = useAppLifecycle(ctx());
+    try {
+      await flushListeners();
+      // Initial background sync fails transiently -> transientSyncFailures = 1, fullSyncFailures = 1, outcome stays idle.
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(projectSync.outcome).toBe('idle');
+      hoisted.invoke.mockClear();
+
+      // Clean editor upload without prior editor failure recovers immediately without waiting AUTO_SYNC_RETRY_MS.
+      fullResult = { errors: [], conflicts: [], last_sync: '2026-12-16T03:00:00Z' };
+      window.dispatchEvent(new CustomEvent('novelist-file-saved', { detail: { filePath: '/proj/c.md' } }));
+      await vi.advanceTimersByTimeAsync(UPLOAD_DELAY_MS);
+      await flushListeners();
+      expect(hoisted.invoke).toHaveBeenCalledWith('sync_editor_files', { projectDir: '/proj', paths: ['c.md'] });
+      expect(hoisted.invoke).toHaveBeenCalledWith('sync_now', { projectDir: '/proj' });
+    } finally {
+      warnSpy.mockRestore();
+      teardown();
+    }
+  });
+
+  it('[regression] does not treat an editor upload ending with conflicts as recovery from editor failure', async () => {
+    projectState.dirPath = '/proj';
+    let fullResult: unknown = { errors: ['Remote listing failed'], conflicts: [], last_sync: null };
+    let editorAttempt = 0;
+    hoisted.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_sync_config') return { enabled: true };
+      if (cmd === 'sync_now') return fullResult;
+      if (cmd === 'sync_editor_files') {
+        editorAttempt++;
+        if (editorAttempt === 1) throw new Error('editor timeout');
+        return {
+          files_uploaded: 0,
+          files_downloaded: 0,
+          errors: ['Sync ch1.md: Conflict: diff'],
+          conflicts: ['ch1.md'],
+          last_sync: null,
+        };
+      }
+      return undefined;
+    });
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const teardown = useAppLifecycle(ctx());
+    try {
+      await flushListeners();
+      await vi.advanceTimersByTimeAsync(1_000);
+      hoisted.invoke.mockClear();
+
+      fullResult = { errors: [], conflicts: [], last_sync: '2026-12-16T04:00:00Z' };
+      window.dispatchEvent(new CustomEvent('novelist-file-saved', { detail: { filePath: '/proj/ch1.md' } }));
+      await vi.advanceTimersByTimeAsync(UPLOAD_DELAY_MS);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await flushListeners();
+      expect(editorAttempt).toBe(2);
+      expect(hoisted.invoke).not.toHaveBeenCalledWith('sync_now', expect.anything());
+    } finally {
+      errorSpy.mockRestore();
+      teardown();
+    }
+  });
+
+  it('[regression] updates lastFullSyncAt on failed manual sync so immediate foreground return respects backoff', async () => {
+    projectState.dirPath = '/proj';
+    hoisted.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_sync_config') return { enabled: true };
+      if (cmd === 'sync_now') return { errors: [], conflicts: [], last_sync: '2026-12-16T00:00:00Z' };
+      return undefined;
+    });
+    const teardown = useAppLifecycle(ctx());
+    try {
+      await flushListeners();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.advanceTimersByTimeAsync(FOREGROUND_RESYNC_MIN_MS + 1_000);
+      hoisted.invoke.mockClear();
+
+      projectSync.projectDir = '/proj';
+      projectSync.lastStatus = {
+        last_sync: null,
+        files_uploaded: 0,
+        files_downloaded: 0,
+        errors: ['WebDAV PUT returned 500 Internal Server Error'],
+        conflicts: [],
+        in_progress: false,
+        adoptable_project_id: null,
+      };
+      window.dispatchEvent(new CustomEvent('novelist-sync-completed', {
+        detail: { source: 'manual', projectDir: '/proj' },
+      }));
+
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+      document.dispatchEvent(new Event('visibilitychange'));
+      await flushListeners();
+      expect(hoisted.invoke).not.toHaveBeenCalledWith('sync_now', expect.anything());
+
+      await vi.advanceTimersByTimeAsync(AUTO_SYNC_RETRY_MS);
+      expect(hoisted.invoke).toHaveBeenCalledWith('sync_now', { projectDir: '/proj' });
+    } finally {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+      teardown();
+    }
+  });
+
+  it('[regression] keeps onlineSettleTimer device-scoped across project switches and avoids post-manual duplicate scans', async () => {
+    projectState.dirPath = '/projA';
+    hoisted.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_sync_config') return { enabled: true };
+      if (cmd === 'sync_now') return { errors: [], conflicts: [], last_sync: '2026-12-16T05:00:00Z' };
+      return undefined;
+    });
+    const teardown = useAppLifecycle(ctx());
+    try {
+      await flushListeners();
+      await vi.advanceTimersByTimeAsync(1_000);
+      hoisted.invoke.mockClear();
+
+      // Switch projects while onlineSettleTimer is pending: timer must still gate and then sync /projB.
+      window.dispatchEvent(new Event('online'));
+      await vi.advanceTimersByTimeAsync(500);
+      projectState.dirPath = '/projB';
+      await flushListeners();
+      await vi.advanceTimersByTimeAsync(ONLINE_SYNC_SETTLE_MS - 501);
+      expect(hoisted.invoke).not.toHaveBeenCalledWith('sync_now', expect.anything());
+      await vi.advanceTimersByTimeAsync(1);
+      expect(hoisted.invoke).toHaveBeenCalledWith('sync_now', { projectDir: '/projB' });
+
+      // If a manual sync already completed after 'online' fired, onlineSettleTimer must not duplicate sync_now.
+      hoisted.invoke.mockClear();
+      await vi.advanceTimersByTimeAsync(1_000);
+      window.dispatchEvent(new Event('online'));
+      await vi.advanceTimersByTimeAsync(500);
+      projectSync.projectDir = '/projB';
+      projectSync.lastStatus = {
+        last_sync: '2026-12-16T05:01:00Z',
+        files_uploaded: 0,
+        files_downloaded: 0,
+        errors: [],
+        conflicts: [],
+        in_progress: false,
+        adoptable_project_id: null,
+      };
+      window.dispatchEvent(new CustomEvent('novelist-sync-completed', {
+        detail: { source: 'manual', projectDir: '/projB' },
+      }));
+      await vi.advanceTimersByTimeAsync(ONLINE_SYNC_SETTLE_MS);
+      expect(hoisted.invoke).not.toHaveBeenCalledWith('sync_now', expect.anything());
+    } finally {
+      teardown();
+    }
+  });
+
+  it('[regression] unblocks close, background flush, and beforeunload during onlineSettleTimer and pending editor retries', async () => {
+    projectState.dirPath = '/proj';
+    let editorAttempts = 0;
+    let failNextEditor = false;
+    const editorInFlightFlush = Promise.withResolvers<{ files_uploaded: number; files_downloaded: number; errors: string[] }>();
+    hoisted.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_sync_config') return { enabled: true };
+      if (cmd === 'sync_editor_files') {
+        editorAttempts++;
+        if (editorAttempts === 1 || failNextEditor) {
+          failNextEditor = false;
+          throw new Error('temporary network drop');
+        }
+        if (editorAttempts === 2) return editorInFlightFlush.promise;
+        return { files_uploaded: 1, files_downloaded: 0, errors: [] };
+      }
+      if (cmd === 'sync_now') return { errors: [], conflicts: [], last_sync: '2026-12-16T06:00:00Z' };
+      return undefined;
+    });
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const teardown = useAppLifecycle(ctx());
+    try {
+      await flushListeners();
+
+      // 1. Trigger a failed editor upload so a.md stays in editorQueue waiting on editorRetryTimer.
+      window.dispatchEvent(new CustomEvent('novelist-file-saved', { detail: { filePath: '/proj/a.md' } }));
+      await vi.advanceTimersByTimeAsync(UPLOAD_DELAY_MS);
+      expect(editorAttempts).toBe(1);
+
+      // Window close must intercept on editorQueue.size > 0, clear editorRetryTimer, and flush a.md.
+      const preventDefault = vi.fn();
+      const closePromise = hoisted.getCloseHandler()!({ preventDefault });
+      await flushListeners();
+      expect(preventDefault).toHaveBeenCalled();
+      expect(editorAttempts).toBe(2);
+      editorInFlightFlush.resolve({ files_uploaded: 1, files_downloaded: 0, errors: [] });
+      await closePromise;
+      expect(hoisted.destroy).toHaveBeenCalledOnce();
+
+      // 2a. Background flush clears onlineSettleTimer and immediately flushes pending uploads.
+      hoisted.invoke.mockClear();
+      window.dispatchEvent(new Event('online'));
+      window.dispatchEvent(new CustomEvent('novelist-file-saved', { detail: { filePath: '/proj/b.md' } }));
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.waitFor(() => {
+        expect(hoisted.invoke).toHaveBeenCalledWith('sync_editor_files', { projectDir: '/proj', paths: ['b.md'] });
+      });
+
+      // 2b. Background flush while editorRetryTimer is actively pending clears the timer and flushes immediately.
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+      failNextEditor = true;
+      window.dispatchEvent(new CustomEvent('novelist-file-saved', { detail: { filePath: '/proj/b2.md' } }));
+      await vi.advanceTimersByTimeAsync(UPLOAD_DELAY_MS);
+      hoisted.invoke.mockClear();
+      const beforeHide = Date.now();
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.waitFor(() => {
+        expect(hoisted.invoke).toHaveBeenCalledWith('sync_editor_files', { projectDir: '/proj', paths: ['b2.md'] });
+      });
+      expect(Date.now() - beforeHide).toBeLessThan(1_000);
+
+      // 3a. beforeunload clears onlineSettleTimer and immediately flushes pending uploads.
+      hoisted.invoke.mockClear();
+      window.dispatchEvent(new Event('online'));
+      window.dispatchEvent(new CustomEvent('novelist-file-saved', { detail: { filePath: '/proj/c.md' } }));
+      window.dispatchEvent(new Event('beforeunload'));
+      expect(hoisted.invoke).toHaveBeenCalledWith('sync_editor_files', { projectDir: '/proj', paths: ['c.md'] });
+
+      // 3b. beforeunload while editorRetryTimer is actively pending clears the timer and flushes immediately.
+      await vi.advanceTimersByTimeAsync(ONLINE_SYNC_SETTLE_MS);
+      failNextEditor = true;
+      window.dispatchEvent(new CustomEvent('novelist-file-saved', { detail: { filePath: '/proj/c2.md' } }));
+      await vi.advanceTimersByTimeAsync(UPLOAD_DELAY_MS);
+      hoisted.invoke.mockClear();
+      window.dispatchEvent(new Event('beforeunload'));
+      expect(hoisted.invoke).toHaveBeenCalledWith('sync_editor_files', { projectDir: '/proj', paths: ['c2.md'] });
+    } finally {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+      editorInFlightFlush.resolve({ files_uploaded: 0, files_downloaded: 0, errors: [] });
+      errorSpy.mockRestore();
+      teardown();
+    }
+  });
+
+  it('[regression] latches one-shot editor recovery per outage so persistent sync_now failures respect fullSyncRetryDelay backoff', async () => {
+    projectState.dirPath = '/proj';
+    projectSync.lastSyncFor = '/proj';
+    projectSync.lastSyncAt = '2026-12-16T00:00:00Z';
+    let fullSyncMode: 'reject' | 'error' | 'clean' = 'reject';
+    hoisted.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_sync_config') return { enabled: true };
+      if (cmd === 'sync_editor_files') {
+        return { files_uploaded: 1, files_downloaded: 0, errors: [], conflicts: [] };
+      }
+      if (cmd === 'sync_now') {
+        if (fullSyncMode === 'reject') throw new Error('Remote tree listing failed');
+        if (fullSyncMode === 'error') {
+          return { errors: ['Sibling file failed'], conflicts: [], last_sync: null };
+        }
+        return { errors: [], conflicts: [], last_sync: '2026-12-16T01:00:00Z' };
+      }
+      return undefined;
+    });
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const teardown = useAppLifecycle(ctx());
+    try {
+      await flushListeners();
+      // Initial background sync rejects -> synthesizes lastStatus and starts fullSyncFailures = 1.
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(projectSync.projectDir).toBe('/proj');
+      expect(projectSync.lastStatus).toEqual({
+        last_sync: '2026-12-16T00:00:00Z',
+        files_uploaded: 0,
+        files_downloaded: 0,
+        errors: ['Remote tree listing failed'],
+        in_progress: false,
+        adoptable_project_id: null,
+        conflicts: [],
+      });
+      expect(projectSync.backgroundErrorFor).toBe('/proj');
+      expect(projectSync.backgroundError).toBe('Remote tree listing failed');
+
+      const syncNowCount = () => hoisted.invoke.mock.calls.filter(([cmd]) => cmd === 'sync_now').length;
+      hoisted.invoke.mockClear();
+      fullSyncMode = 'error';
+
+      // First editor save during outage triggers one-shot recovery sync_now, which still fails (fullSyncFailures = 2 -> 60s backoff).
+      window.dispatchEvent(new CustomEvent('novelist-file-saved', { detail: { filePath: '/proj/ch1.md' } }));
+      await vi.advanceTimersByTimeAsync(UPLOAD_DELAY_MS);
+      await flushListeners();
+      expect(syncNowCount()).toBe(1);
+
+      // Subsequent editor saves during the same outage must NOT bypass fullSyncRetryDelay(2) backoff.
+      await vi.advanceTimersByTimeAsync(10_000);
+      window.dispatchEvent(new CustomEvent('novelist-file-saved', { detail: { filePath: '/proj/ch2.md' } }));
+      await vi.advanceTimersByTimeAsync(UPLOAD_DELAY_MS);
+      await flushListeners();
+      expect(hoisted.invoke).toHaveBeenCalledWith('sync_editor_files', { projectDir: '/proj', paths: ['ch2.md'] });
+      expect(syncNowCount()).toBe(1);
+
+      // A manual sync completion starts a fresh one-shot allowance (then latches again if sync_now still fails).
+      window.dispatchEvent(new CustomEvent('novelist-sync-completed', {
+        detail: { source: 'manual', projectDir: '/proj' },
+      }));
+      window.dispatchEvent(new CustomEvent('novelist-file-saved', { detail: { filePath: '/proj/ch3.md' } }));
+      await vi.advanceTimersByTimeAsync(UPLOAD_DELAY_MS);
+      await flushListeners();
+      expect(syncNowCount()).toBe(2);
+
+      window.dispatchEvent(new CustomEvent('novelist-file-saved', { detail: { filePath: '/proj/ch4.md' } }));
+      await vi.advanceTimersByTimeAsync(UPLOAD_DELAY_MS);
+      await flushListeners();
+      expect(syncNowCount()).toBe(2);
+
+      // Settled online reconnect resets the one-shot allowance for the next outage burst.
+      window.dispatchEvent(new Event('online'));
+      await vi.advanceTimersByTimeAsync(ONLINE_SYNC_SETTLE_MS);
+      await flushListeners();
+      expect(syncNowCount()).toBe(3);
+
+      window.dispatchEvent(new CustomEvent('novelist-file-saved', { detail: { filePath: '/proj/ch5.md' } }));
+      await vi.advanceTimersByTimeAsync(UPLOAD_DELAY_MS);
+      await flushListeners();
+      expect(syncNowCount()).toBe(4);
+
+      window.dispatchEvent(new CustomEvent('novelist-file-saved', { detail: { filePath: '/proj/ch6.md' } }));
+      await vi.advanceTimersByTimeAsync(UPLOAD_DELAY_MS);
+      await flushListeners();
+      expect(syncNowCount()).toBe(4);
+
+      // Outage clears on the scheduled backoff run -> resets latch so a later outage gets one-shot recovery again.
+      fullSyncMode = 'clean';
+      await vi.advanceTimersByTimeAsync(AUTO_SYNC_INTERVAL_MS);
+      await flushListeners();
+      expect(syncNowCount()).toBe(5);
+      expect(projectSync.backgroundErrorFor).toBeNull();
+
+      fullSyncMode = 'error';
+      await vi.advanceTimersByTimeAsync(AUTO_SYNC_INTERVAL_MS);
+      await flushListeners();
+      expect(syncNowCount()).toBe(6);
+
+      window.dispatchEvent(new CustomEvent('novelist-file-saved', { detail: { filePath: '/proj/ch7.md' } }));
+      await vi.advanceTimersByTimeAsync(UPLOAD_DELAY_MS);
+      await flushListeners();
+      expect(syncNowCount()).toBe(7);
+    } finally {
+      errorSpy.mockRestore();
+      teardown();
+    }
+  });
+
+  it('[regression] surfaces permanent errors ahead of transient ones, handles password-invalid, and localizes legacyMoved in backgroundSyncProblem', async () => {
+    projectState.dirPath = '/proj';
+    const transient = 'WebDAV GET failed: error sending request: connection reset by peer';
+    const permanent = 'WebDAV PUT returned 507 Insufficient Storage';
+    let bgResult: unknown = { errors: [transient, permanent], conflicts: [], last_sync: null };
+    hoisted.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_sync_config') return { enabled: true };
+      if (cmd === 'sync_now') return bgResult;
+      return undefined;
+    });
+    const toasts: string[] = [];
+    const onError = (e: Event) => toasts.push((e as CustomEvent<{ message: string }>).detail.message);
+    window.addEventListener('novelist-operation-error', onError);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const teardown = useAppLifecycle(ctx());
+    try {
+      await flushListeners();
+      // First run: permanent 507 is chosen over transient connection reset, so it surfaces immediately.
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(projectSync.backgroundError).toBe('sync.error.quotaExceeded');
+      expect(toasts).toHaveLength(1);
+
+      // project_encryption_password_invalid maps to sync.action.encryptionLocked.
+      bgResult = { errors: ['project_encryption_password_invalid'], conflicts: [], last_sync: null };
+      await vi.advanceTimersByTimeAsync(AUTO_SYNC_RETRY_MS);
+      expect(projectSync.backgroundError).toBe('sync.action.encryptionLocked');
+
+      // adoptable_project_id with empty errors maps to sync.error.legacyMoved.
+      bgResult = { errors: [], conflicts: [], adoptable_project_id: 'adopt-id', last_sync: null };
+      await vi.advanceTimersByTimeAsync(fullSyncRetryDelay(2));
+      expect(projectSync.backgroundError).toBe('sync.error.legacyMoved');
+    } finally {
+      window.removeEventListener('novelist-operation-error', onError);
+      errorSpy.mockRestore();
+      teardown();
+    }
+  });
+
+  it('[regression] suspends all background sync across DarkWake sleep cycles and settles on real wake', async () => {
+    projectState.dirPath = '/proj';
+    hoisted.tabsState.activeTab = { id: 'chapter', filePath: '/proj/chapter.md' };
+    hoisted.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_sync_config') return { enabled: true };
+      if (cmd === 'get_system_power_state') return { suspended: false };
+      if (cmd === 'sync_editor_files') return { files_uploaded: 1, files_downloaded: 0, errors: [], conflicts: [] };
+      if (cmd === 'sync_now') return { errors: [], conflicts: [], last_sync: '2026-12-18T10:08:13Z' };
+      return undefined;
+    });
+    const toasts: string[] = [];
+    const onError = (e: Event) => toasts.push((e as CustomEvent<{ message: string }>).detail.message);
+    window.addEventListener('novelist-operation-error', onError);
+    const teardown = useAppLifecycle(ctx());
+    try {
+      await flushListeners();
+      expect(hoisted.listen).toHaveBeenCalledWith(SYSTEM_POWER_STATE_EVENT, expect.any(Function));
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(hoisted.invoke).toHaveBeenCalledWith('sync_now', { projectDir: '/proj' });
+      hoisted.invoke.mockClear();
+
+      // Enter sleep/DarkWake: no syncs may run across 30 minutes of ticks, reconnects, focus, or local saves.
+      hoisted.emitPowerState(true);
+      window.dispatchEvent(new CustomEvent('novelist-file-saved', { detail: { filePath: '/proj/draft.md' } }));
+      for (let i = 0; i < 6; i++) {
+        window.dispatchEvent(new Event('online'));
+        window.dispatchEvent(new Event('focus'));
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+        document.dispatchEvent(new Event('visibilitychange'));
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+      }
+      expect(hoisted.invoke.mock.calls.filter(([cmd]) => cmd === 'sync_now')).toHaveLength(0);
+      expect(hoisted.invoke.mock.calls.filter(([cmd]) => cmd === 'sync_editor_files')).toHaveLength(0);
+      expect(toasts).toHaveLength(0);
+
+      // Wake up, followed 200 ms later by 'online': must still wait the full WAKE_SYNC_SETTLE_MS (3 s).
+      hoisted.emitPowerState(false);
+      await vi.advanceTimersByTimeAsync(200);
+      window.dispatchEvent(new Event('online'));
+      await vi.advanceTimersByTimeAsync(WAKE_SYNC_SETTLE_MS - 201);
+      expect(hoisted.invoke.mock.calls.filter(([cmd]) => cmd === 'sync_now')).toHaveLength(0);
+      expect(hoisted.invoke.mock.calls.filter(([cmd]) => cmd === 'sync_editor_files')).toHaveLength(0);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await flushListeners();
+      expect(hoisted.invoke).toHaveBeenCalledWith('sync_now', { projectDir: '/proj' });
+      expect(hoisted.invoke).toHaveBeenCalledWith('sync_editor_files', {
+        projectDir: '/proj',
+        paths: expect.arrayContaining(['draft.md', 'chapter.md']),
+      });
+    } finally {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+      window.removeEventListener('novelist-operation-error', onError);
+      teardown();
+    }
+  });
+
+  it('[regression] suppresses transient failure notices when sleep interrupts an in-flight sync and resets streak on wake', async () => {
+    projectState.dirPath = '/proj';
+    const rawDns =
+      'Project identity: WebDAV GET failed: error sending request: client error (Connect): dns error: failed to lookup address information: nodename nor servname provided, or not known';
+    let mode: 'fail' | 'in-flight' | 'clean' = 'fail';
+    const inFlightSync = Promise.withResolvers<{ errors: string[]; conflicts: string[]; last_sync: string | null }>();
+    hoisted.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_sync_config') return { enabled: true };
+      if (cmd === 'get_system_power_state') return { suspended: false };
+      if (cmd === 'sync_now') {
+        if (mode === 'in-flight') return inFlightSync.promise;
+        if (mode === 'fail') return { errors: [rawDns], conflicts: [], last_sync: null };
+        return { errors: [], conflicts: [], last_sync: '2026-12-18T10:10:00Z' };
+      }
+      return undefined;
+    });
+    const toasts: string[] = [];
+    const onError = (e: Event) => toasts.push((e as CustomEvent<{ message: string }>).detail.message);
+    window.addEventListener('novelist-operation-error', onError);
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const teardown = useAppLifecycle(ctx());
+    try {
+      await flushListeners();
+      // 2 pre-sleep transient failures stay silent.
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.advanceTimersByTimeAsync(AUTO_SYNC_RETRY_MS);
+      expect(toasts).toHaveLength(0);
+
+      // 3rd run starts just before sleep, crosses TRANSIENT_SYNC_MIN_DURATION_MS, and fails after sleep begins.
+      mode = 'in-flight';
+      await vi.advanceTimersByTimeAsync(fullSyncRetryDelay(2));
+      hoisted.emitPowerState(true);
+      inFlightSync.resolve({ errors: [rawDns], conflicts: [], last_sync: null });
+      await flushListeners();
+      expect(toasts).toHaveLength(0);
+      expect(projectSync.backgroundErrorFor).toBeNull();
+
+      // Wake up: streak was reset, so a single DNS error on the first post-wake run still stays quiet.
+      mode = 'fail';
+      hoisted.emitPowerState(false);
+      await vi.advanceTimersByTimeAsync(WAKE_SYNC_SETTLE_MS);
+      expect(toasts).toHaveLength(0);
+      expect(projectSync.backgroundErrorFor).toBeNull();
+
+      // Recovers cleanly on the next scheduled retry.
+      mode = 'clean';
+      await vi.advanceTimersByTimeAsync(fullSyncRetryDelay(4));
+      expect(toasts).toHaveLength(0);
+      expect(projectSync.lastSyncAt).toBe('2026-12-18T10:10:00Z');
+    } finally {
+      inFlightSync.resolve({ errors: [], conflicts: [], last_sync: null });
+      window.removeEventListener('novelist-operation-error', onError);
+      warnSpy.mockRestore();
+      teardown();
+    }
+  });
+
+  it('[regression] honors initial suspended state from get_system_power_state until wake settles', async () => {
+    projectState.dirPath = '/proj';
+    hoisted.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_sync_config') return { enabled: true };
+      if (cmd === 'get_system_power_state') return { suspended: true };
+      if (cmd === 'sync_now') return { errors: [], conflicts: [], last_sync: '2026-12-18T10:12:00Z' };
+      return undefined;
+    });
+    const teardown = useAppLifecycle(ctx());
+    try {
+      await flushListeners();
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      expect(hoisted.invoke.mock.calls.filter(([cmd]) => cmd === 'sync_now')).toHaveLength(0);
+
+      hoisted.emitPowerState(false);
+      await vi.advanceTimersByTimeAsync(WAKE_SYNC_SETTLE_MS - 1);
+      expect(hoisted.invoke.mock.calls.filter(([cmd]) => cmd === 'sync_now')).toHaveLength(0);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(hoisted.invoke).toHaveBeenCalledWith('sync_now', { projectDir: '/proj' });
+    } finally {
+      teardown();
+    }
+  });
+
+  it('[regression] settles after a cross-platform wall-clock sleep jump and resets stale failure streaks', async () => {
+    projectState.dirPath = '/proj';
+    const rawDns =
+      'Project identity: WebDAV GET failed: error sending request: client error (Connect): dns error: failed to lookup address information: nodename nor servname provided, or not known';
+    hoisted.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_sync_config') return { enabled: true };
+      if (cmd === 'get_system_power_state') return { suspended: false };
+      if (cmd === 'sync_now') return { errors: [rawDns], conflicts: [], last_sync: null };
+      return undefined;
+    });
+    const toasts: string[] = [];
+    const onError = (e: Event) => toasts.push((e as CustomEvent<{ message: string }>).detail.message);
+    window.addEventListener('novelist-operation-error', onError);
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const teardown = useAppLifecycle(ctx());
+    try {
+      await flushListeners();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.advanceTimersByTimeAsync(AUTO_SYNC_RETRY_MS);
+      expect(toasts).toHaveLength(0);
+
+      // Simulate a 10-minute OS sleep wall-clock jump (exceeds SLEEP_CLOCK_JUMP_MS).
+      hoisted.invoke.mockClear();
+      vi.setSystemTime(Date.now() + Math.max(SLEEP_CLOCK_JUMP_MS, 10 * 60_000));
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(hoisted.invoke.mock.calls.filter(([cmd]) => cmd === 'sync_now')).toHaveLength(0);
+
+      await vi.advanceTimersByTimeAsync(WAKE_SYNC_SETTLE_MS - 1);
+      expect(hoisted.invoke.mock.calls.filter(([cmd]) => cmd === 'sync_now')).toHaveLength(0);
+
+      // Settled wake sync runs once and starts from streak=1 (no toast).
+      await vi.advanceTimersByTimeAsync(1);
+      expect(hoisted.invoke.mock.calls.filter(([cmd]) => cmd === 'sync_now')).toHaveLength(1);
+      expect(toasts).toHaveLength(0);
+    } finally {
+      window.removeEventListener('novelist-operation-error', onError);
+      warnSpy.mockRestore();
+      teardown();
     }
   });
 });

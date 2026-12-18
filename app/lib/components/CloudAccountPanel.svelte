@@ -14,6 +14,7 @@
   } from '$lib/ipc/commands';
   import { platform } from '$lib/stores/platform.svelte';
   import { nonConflictErrors, syncedCleanly } from '$lib/services/cloud-sync-status';
+  import { formatSyncError, formatSyncErrors } from '$lib/utils/sync-error';
   import {
     DEFAULT_WEBDAV_DIRECTORY,
     normalizeWebdavDirectory,
@@ -52,7 +53,7 @@
   let encryptionError = $state<string | null>(null);
   async function loadEncryption() {
     try { encryption = await invoke('project_encryption_status'); }
-    catch (error) { accountError = String(error).includes('account_secure_storage_unavailable') ? t('account.error.account_secure_storage_unavailable') : String(error); }
+    catch (error) { accountError = readableError(error instanceof Error ? error.message : String(error)); }
   }
   async function submitEncryption(event: SubmitEvent) {
     event.preventDefault();
@@ -153,13 +154,15 @@
   }
 
   /** Problems other than the per-file conflicts listed separately. */
-  const otherErrors = $derived(nonConflictErrors(syncStatus));
+  const otherErrors = $derived(formatSyncErrors(nonConflictErrors(syncStatus), t));
+  const problemCount = $derived(otherErrors.length + (syncStatus?.conflicts.length ?? 0));
   const synced = $derived(syncedCleanly(syncStatus));
 
   function readableError(error: string): string {
-    return error.includes('account_secure_storage_unavailable')
-      ? t('account.error.account_secure_storage_unavailable')
-      : error;
+    if (error.includes('account_secure_storage_unavailable')) {
+      return t('account.error.account_secure_storage_unavailable');
+    }
+    return formatSyncError(error, t);
   }
 
   function announceSyncConfig(dir: string) {
@@ -533,7 +536,7 @@
         </span>
       </div>
       {#if connection?.message}
-        <p class="text-xs mt-2 error" role="alert">{connection.message}</p>
+        <p class="text-xs mt-2 error" role="alert">{readableError(connection.message)}</p>
       {/if}
       <p class="text-xs mt-2 hint verbose">
         {account.credential_storage === 'system_keychain' ? t('cloud.account.storedKeychain') : t('cloud.account.storedFile')}
@@ -609,9 +612,9 @@
             <p class="text-xs mt-2 ok-text" role="status" data-testid="cloud-sync-ok">
               {t('cloud.project.synced', { time: formatTime(syncStatus.last_sync), up: syncStatus.files_uploaded, down: syncStatus.files_downloaded })}
             </p>
-          {:else if syncStatus}
+          {:else if syncStatus && problemCount > 0}
             <p class="text-xs mt-2 error" role="alert" data-testid="cloud-sync-problems">
-              {t('cloud.project.problems', { count: syncStatus.errors.length })}
+              {t('cloud.project.problems', { count: problemCount })}
             </p>
           {:else if binding.linked && binding.last_sync}
             <p class="text-xs mt-2 hint">{t('cloud.project.lastSync', { time: formatTime(binding.last_sync) })}</p>

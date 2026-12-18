@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import type { SyncStatus } from '$lib/ipc/commands';
 import { pathStartsWithChild } from '$lib/utils/path';
 import { confirmUnsavedChanges } from '$lib/composables/unsaved-prompt.svelte';
@@ -8,6 +9,11 @@ import { tabsStore } from '$lib/stores/tabs.svelte';
 import { platform } from '$lib/stores/platform.svelte';
 import { flushProjectSwitch } from '$lib/services/project-switch-coordinator';
 import { projectSync, markSynced } from '$lib/stores/project-sync.svelte';
+import { syncedCleanly } from '$lib/services/cloud-sync-status';
+import { formatSyncError, isEncryptionLockedSyncError, isTransientSyncError } from '$lib/utils/sync-error';
+import { clearOperationError, notifyOperationError, SYNC_ERROR_SOURCE } from '$lib/services/operation-error';
+
+export { isTransientSyncError };
 
 export type AppLifecycleContext = {
   t: (key: string, params?: Record<string, string | number>) => string;
@@ -76,22 +82,18 @@ const PERMANENT_EDITOR_ERRORS = [
 /** Consecutive automatic syncs that must fail on the network before the
  * failure is shown; a single dropped connection recovers on the next run. */
 export const TRANSIENT_SYNC_FAILURES_BEFORE_NOTICE = 3;
-const TRANSIENT_SYNC_ERRORS = [
-  'error sending request',
-  'connection closed',
-  'connection reset',
-  'timed out',
-  'dns error',
-  'network is unreachable',
-  'local file changed while syncing',
-  'local file changed during transfer',
-];
-
-/** A network failure that a later automatic run usually recovers from. */
-export function isTransientSyncError(problem: string): boolean {
-  const text = problem.toLowerCase();
-  return TRANSIENT_SYNC_ERRORS.some(error => text.includes(error));
-}
+/** Minimum elapsed duration across consecutive transient failures before
+ * interrupting the writer (prevents rapid reconnect/focus bursts from toasting). */
+export const TRANSIENT_SYNC_MIN_DURATION_MS = 60_000;
+/** Gap after which an older transient failure streak resets (e.g. after sleep). */
+export const TRANSIENT_SYNC_STALE_GAP_MS = AUTO_SYNC_INTERVAL_MS * 2;
+/** Wait after an OS `online` event before firing sync so DNS/DHCP settle. */
+export const ONLINE_SYNC_SETTLE_MS = 2_000;
+/** Wait after OS/display wake or a wall-clock sleep jump so Wi-Fi/DHCP/DNS settle. */
+export const WAKE_SYNC_SETTLE_MS = 3_000;
+/** Wall-clock gap across a 1 s interval tick that indicates OS sleep or process freeze. */
+export const SLEEP_CLOCK_JUMP_MS = 15_000;
+export const SYSTEM_POWER_STATE_EVENT = 'system-power-state';
 
 /** Delay before the next editor sync after `failures` consecutive failures. */
 export function editorRetryDelay(failures: number, errors: readonly string[] = []): number {
@@ -118,6 +120,12 @@ export function editorRetryDelay(failures: number, errors: readonly string[] = [
  */
 export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
   let unlistenCloseRequested: (() => void) | null = null;
+  let unlistenPowerState: (() => void) | null = null;
+  let systemSuspended = false;
+  let powerStateQueried = false;
+  let powerEventReceived = false;
+  let lastPowerTransitionAt = 0;
+  let lastIntervalTickAt = 0;
   let syncIntervalId: number | undefined;
   let syncInFlight: Promise<void> | null = null;
   let syncQueuedFor: string | null = null;
@@ -128,6 +136,12 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
   let lastEditorError = '';
   /** Consecutive automatic full syncs that failed on the network. */
   let transientSyncFailures = 0;
+  let firstTransientFailureAt = 0;
+  let lastTransientFailureAt = 0;
+  let onlineSettleTimer: number | undefined;
+  let onlineSettleDeadline = 0;
+  let wakePollPending = false;
+  let onlineTriggeredAt = 0;
   const editorQueue = new Map<string, Set<string>>();
   let syncTimerGeneration = 0;
   let lifecycleDisposed = false;
@@ -136,6 +150,7 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
   let nextFullScanAt = 0;
   /** Consecutive automatic full syncs that did not finish cleanly. */
   let fullSyncFailures = 0;
+  let editorRecoveryAttempted = false;
   /** When the last full sync started (throttles foreground re-scans). */
   let lastFullSyncAt = 0;
   /** Next receive check of the open documents. */
@@ -145,6 +160,10 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
   let uploadTimer: number | undefined;
   /** When the oldest pending upload was saved (bounds the debounce). */
   let firstPendingUploadAt = 0;
+  function clearEditorRetryTimer() {
+    window.clearTimeout(editorRetryTimer);
+    editorRetryTimer = undefined;
+  }
   function clearSyncTimer(flushPending = true) {
     if (flushPending && !lifecycleDisposed && uploadTimer !== undefined && pendingUploads.size > 0) {
       flushPendingUploads();
@@ -153,6 +172,7 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
     syncEnabledFor = null;
     nextFullScanAt = 0;
     fullSyncFailures = 0;
+    editorRecoveryAttempted = false;
     lastFullSyncAt = 0;
     nextEditorPollAt = 0;
     syncQueuedFor = null;
@@ -160,11 +180,13 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
     pendingUploads.clear();
     window.clearTimeout(uploadTimer);
     uploadTimer = undefined;
-    window.clearTimeout(editorRetryTimer);
-    editorRetryTimer = undefined;
+    clearEditorRetryTimer();
     editorFailures = 0;
     lastEditorError = '';
     transientSyncFailures = 0;
+    firstTransientFailureAt = 0;
+    lastTransientFailureAt = 0;
+    lastIntervalTickAt = 0;
     clearInterval(syncIntervalId);
     syncIntervalId = undefined;
   }
@@ -183,15 +205,43 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
           projectSync.backgroundErrorFor = null;
           projectSync.backgroundError = '';
         }
+        if (projectSync.projectDir === dirPath) {
+          projectSync.outcome = 'idle';
+          projectSync.lastStatus = null;
+        }
+        clearOperationError(SYNC_ERROR_SOURCE);
         return;
       }
       syncEnabledFor = dirPath;
+      if (!powerStateQueried) {
+        powerStateQueried = true;
+        void Promise.resolve(
+          invoke<{ suspended?: boolean } | null>('get_system_power_state'),
+        )
+          .then((state) => {
+            if (!lifecycleDisposed && !powerEventReceived && typeof state?.suspended === 'boolean') {
+              applySystemPowerState(state.suspended);
+            }
+          })
+          .catch(() => {});
+      }
+      lastIntervalTickAt = Date.now();
       // Sync runs whenever it is enabled. `interval_minutes` is only kept
       // for config compatibility; a stored 0 must not stop it. The one-second
       // tick only compares deadlines; network requests follow the cadence
       // documented at the top of this file.
       syncIntervalId = setInterval(async () => {
         if (lifecycleDisposed || projectStore.dirPath !== dirPath) return;
+        const now = Date.now();
+        const tickGap = lastIntervalTickAt > 0 ? now - lastIntervalTickAt : 0;
+        lastIntervalTickAt = now;
+        if (systemSuspended) return;
+        if (tickGap > SLEEP_CLOCK_JUMP_MS) {
+          lastPowerTransitionAt = now;
+          scheduleNetworkSettle(WAKE_SYNC_SETTLE_MS, true);
+          return;
+        }
+        if (onlineSettleTimer !== undefined) return;
         const visible = document.visibilityState === 'visible';
         // A backgrounded mobile app is suspended by the OS anyway. A desktop
         // window behind other windows or minimized keeps receiving edits from
@@ -214,8 +264,13 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
   // never start the timer once a project is later opened/switched. `$effect.root`
   // lets us own a reactive effect from this onMount-invoked composable.
   const disposeSyncEffect = $effect.root(() => {
+    let observedProjectDir: string | null = null;
     $effect(() => {
       const dirPath = projectStore.dirPath;
+      if (observedProjectDir !== null && observedProjectDir !== dirPath) {
+        clearOperationError(SYNC_ERROR_SOURCE);
+      }
+      observedProjectDir = dirPath;
       clearSyncTimer();
       if (dirPath) void configureSyncTimer(dirPath);
     });
@@ -237,17 +292,118 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
     if (dirPath) void configureSyncTimer(dirPath);
   }
   window.addEventListener('novelist-webdav-connection-changed', handleWebdavConnectionChanged);
+  function isConflictError(message: string): boolean {
+    return /\bConflict:/i.test(message);
+  }
   function handleManualSyncCompleted(event: Event) {
     const detail = (event as CustomEvent<{ source?: string; projectDir?: string }>).detail;
     // Editor polls also emit completion. They must never keep extending the
     // full-scan deadline, or newly created remote files would stay invisible.
     if (detail?.source !== 'manual' || detail.projectDir !== projectStore.dirPath) return;
-    nextFullScanAt = Date.now() + AUTO_SYNC_INTERVAL_MS;
+    editorRecoveryAttempted = false;
+    const status = projectSync.projectDir === detail.projectDir ? projectSync.lastStatus : null;
+    const settled =
+      status === null
+      || (syncedCleanly(status) && !status.adoptable_project_id)
+      || (
+        Boolean(status.conflicts?.length)
+        && !status.adoptable_project_id
+        && (status.errors ?? []).every(isConflictError)
+      );
+    if (settled) {
+      transientSyncFailures = 0;
+      firstTransientFailureAt = 0;
+      lastTransientFailureAt = 0;
+      fullSyncFailures = 0;
+      lastFullSyncAt = Date.now();
+      nextFullScanAt = Date.now() + AUTO_SYNC_INTERVAL_MS;
+    } else {
+      fullSyncFailures++;
+      lastFullSyncAt = Date.now();
+      nextFullScanAt = Date.now() + fullSyncRetryDelay(fullSyncFailures);
+    }
   }
   window.addEventListener('novelist-sync-completed', handleManualSyncCompleted);
-  // Edits made offline reach the remote as soon as the device reconnects.
-  function handleOnline() { syncIfEnabled(projectStore.dirPath); }
+  function clearOnlineSettleTimer() {
+    window.clearTimeout(onlineSettleTimer);
+    onlineSettleTimer = undefined;
+    onlineSettleDeadline = 0;
+    wakePollPending = false;
+  }
+  function scheduleNetworkSettle(delayMs: number, fromSleepWake = false) {
+    if (systemSuspended) return;
+    const now = Date.now();
+    if (fromSleepWake) {
+      transientSyncFailures = 0;
+      firstTransientFailureAt = 0;
+      lastTransientFailureAt = 0;
+      wakePollPending = true;
+    }
+    const remaining = onlineSettleTimer !== undefined ? Math.max(0, onlineSettleDeadline - now) : 0;
+    const waitMs = Math.max(delayMs, remaining);
+    const keepWakePoll = wakePollPending;
+    clearOnlineSettleTimer();
+    clearEditorRetryTimer();
+    wakePollPending = keepWakePoll;
+    onlineTriggeredAt = now;
+    onlineSettleDeadline = now + waitMs;
+    onlineSettleTimer = window.setTimeout(() => {
+      const shouldPollOpenDocs = wakePollPending;
+      onlineSettleTimer = undefined;
+      onlineSettleDeadline = 0;
+      wakePollPending = false;
+      if (lifecycleDisposed || systemSuspended || !navigator.onLine) return;
+      editorRecoveryAttempted = false;
+      clearEditorRetryTimer();
+      if (shouldPollOpenDocs) {
+        pollOpenDocumentsNow(projectStore.dirPath);
+      }
+      drainEditorQueue();
+      if (lastFullSyncAt < onlineTriggeredAt) {
+        syncIfEnabled(projectStore.dirPath);
+      }
+      void syncLibraryProjects();
+    }, waitMs);
+  }
+  function applySystemPowerState(suspended: boolean) {
+    if (lifecycleDisposed || suspended === systemSuspended) return;
+    systemSuspended = suspended;
+    lastPowerTransitionAt = Date.now();
+    lastIntervalTickAt = lastPowerTransitionAt;
+    if (suspended) {
+      clearOnlineSettleTimer();
+      clearEditorRetryTimer();
+    } else {
+      scheduleNetworkSettle(WAKE_SYNC_SETTLE_MS, true);
+    }
+  }
+  try {
+    Promise.resolve(
+      listen<{ suspended?: boolean }>(SYSTEM_POWER_STATE_EVENT, (event) => {
+        if (lifecycleDisposed || typeof event.payload?.suspended !== 'boolean') return;
+        powerEventReceived = true;
+        applySystemPowerState(event.payload.suspended);
+      }),
+    )
+      .then((fn) => {
+        if (lifecycleDisposed) fn();
+        else unlistenPowerState = fn;
+      })
+      .catch(() => {});
+  } catch {
+    // Non-Tauri unit test environments may omit event listener mocks.
+  }
+  // Edits made offline reach the remote as soon as the device reconnects,
+  // waiting briefly so OS DHCP/DNS resolvers settle before WebDAV fires.
+  function handleOnline() {
+    if (systemSuspended) return;
+    scheduleNetworkSettle(ONLINE_SYNC_SETTLE_MS, false);
+  }
+  function handleOffline() {
+    clearOnlineSettleTimer();
+  }
   window.addEventListener('online', handleOnline);
+  window.addEventListener('offline', handleOffline);
 
   // Window close (Cmd+Q or title-bar close button).
   // If there are unsaved files, prompt the user before closing. Cmd+W also
@@ -256,7 +412,10 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
   // on macOS, or another Cmd+Q) doesn't re-show the dialog. Mobile apps have
   // no close request: the OS backgrounds/kills them (see the flush below).
   async function waitPendingSyncBeforeClose(): Promise<void> {
+    clearOnlineSettleTimer();
+    clearEditorRetryTimer();
     if (pendingUploads.size > 0) flushPendingUploads();
+    if (editorQueue.size > 0) drainEditorQueue();
     if (editorInFlight) {
       await Promise.race([
         editorInFlight,
@@ -295,7 +454,7 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
           } catch (e) {
             console.error('[lifecycle] close-request handling failed:', e);
           }
-        } else if (pendingUploads.size > 0 || editorInFlight !== null) {
+        } else if (pendingUploads.size > 0 || editorQueue.size > 0 || editorInFlight !== null) {
           event.preventDefault();
           try {
             await waitPendingSyncBeforeClose();
@@ -315,22 +474,19 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
 
   const disposeMobile = wireMobileLifecycle();
 
-  function isConflictError(message: string): boolean {
-    return /\bConflict:/i.test(message);
-  }
-
-  function syncIfEnabled(dirPath: string | null, queueIfBusy = false, scheduled = false) {
-    if (lifecycleDisposed || !dirPath || syncEnabledFor !== dirPath || !navigator.onLine) return;
+  function syncIfEnabled(dirPath: string | null, queueIfBusy = false, scheduled = false): boolean {
+    if (lifecycleDisposed || systemSuspended || !dirPath || syncEnabledFor !== dirPath || !navigator.onLine || onlineSettleTimer !== undefined) return false;
     // The manual action owns the save/flush/sync sequence until it completes.
-    if (projectSync.busy && projectSync.projectDir === dirPath) return;
-    if (scheduled && Date.now() < nextFullScanAt) return;
+    if (projectSync.busy && projectSync.projectDir === dirPath) return false;
+    if (scheduled && Date.now() < nextFullScanAt) return false;
     if (syncInFlight) {
       if (queueIfBusy) syncQueuedFor = dirPath;
-      return;
+      return false;
     }
     let clean = false;
     let conflictsOnly = false;
-    lastFullSyncAt = Date.now();
+    const startedAt = Date.now();
+    lastFullSyncAt = startedAt;
     // Pending uploads stay queued: they use the editor lane, which keeps
     // working while discovery fails (a stalled PROPFIND must not hold back a
     // chapter that was just saved).
@@ -350,32 +506,62 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
           };
         }
         const problem = backgroundSyncProblem(result);
+        const sleepInterrupted =
+          problem !== null
+          && isTransientSyncError(problem)
+          && (systemSuspended || startedAt < lastPowerTransitionAt);
         clean = !problem && !result?.in_progress;
         conflictsOnly = Boolean(result?.conflicts?.length)
           && !result?.adoptable_project_id
           && (result?.errors ?? []).every(isConflictError);
-        reportBackgroundSync(dirPath, problem);
+        if (sleepInterrupted) {
+          console.warn('Background sync interrupted around sleep/wake, retrying later:', problem);
+        } else if (problem !== null || !result?.in_progress) {
+          reportBackgroundSync(dirPath, problem);
+        }
         if (clean && !lifecycleDisposed && projectStore.dirPath === dirPath) {
           markSynced(dirPath, result?.last_sync ?? null);
           if (projectSync.outcome === 'error') projectSync.outcome = 'idle';
         }
       })
       .catch((e) => {
+        const raw = e instanceof Error ? e.message : String(e);
+        if (isTransientSyncError(raw) && (systemSuspended || startedAt < lastPowerTransitionAt)) {
+          console.warn('Background sync interrupted around sleep/wake, retrying later:', raw);
+          return;
+        }
         console.error('Background sync failed:', e);
-        reportBackgroundSync(dirPath, e instanceof Error ? e.message : String(e));
+        if (!lifecycleDisposed && projectStore.dirPath === dirPath) {
+          projectSync.projectDir = dirPath;
+          projectSync.lastStatus = {
+            last_sync: projectSync.lastSyncFor === dirPath ? projectSync.lastSyncAt : null,
+            files_uploaded: 0,
+            files_downloaded: 0,
+            errors: [raw],
+            in_progress: false,
+            adoptable_project_id: null,
+            conflicts: [],
+          };
+        }
+        reportBackgroundSync(dirPath, raw);
       })
       .finally(() => {
         syncInFlight = null;
         if (projectStore.dirPath === dirPath) {
-          fullSyncFailures = (clean || conflictsOnly) ? 0 : fullSyncFailures + 1;
-          nextFullScanAt = Date.now() + ((clean || conflictsOnly)
-            ? AUTO_SYNC_INTERVAL_MS
-            : fullSyncRetryDelay(fullSyncFailures));
+          if (clean || conflictsOnly) {
+            fullSyncFailures = 0;
+            editorRecoveryAttempted = false;
+            nextFullScanAt = Date.now() + AUTO_SYNC_INTERVAL_MS;
+          } else {
+            fullSyncFailures++;
+            nextFullScanAt = Date.now() + fullSyncRetryDelay(fullSyncFailures);
+          }
         }
         const queued = syncQueuedFor;
         syncQueuedFor = null;
         if (queued) syncIfEnabled(queued);
       });
+    return true;
   }
 
   type BackgroundSyncResult = {
@@ -392,15 +578,15 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
   function backgroundSyncProblem(result: BackgroundSyncResult): string | null {
     if (!result) return null;
     if (result.conflicts?.length) return ctx.t('sync.action.conflicts', { count: result.conflicts.length });
-    if (result.adoptable_project_id) return ctx.t('sync.action.incomplete');
     if (result.errors?.length) {
       // A locked encrypted folder is a state to resolve in settings, not a
       // transfer failure; never surface the raw backend wording for it.
-      if (result.errors.some((error) => error.includes('Project encryption is locked'))) {
+      if (result.errors.some(isEncryptionLockedSyncError)) {
         return ctx.t('sync.action.encryptionLocked');
       }
-      return result.errors[0];
+      return result.errors.find((error) => !isTransientSyncError(error)) ?? result.errors[0];
     }
+    if (result.adoptable_project_id) return ctx.t('sync.error.legacyMoved');
     return null;
   }
 
@@ -410,35 +596,48 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
    * swallowed. While a full sync keeps failing, per-file editor sync cannot
    * upload anything either, so silence here looked like "sync does nothing".
    */
-  function reportBackgroundSync(dirPath: string, problem: string | null) {
+  function reportBackgroundSync(dirPath: string, rawProblem: string | null) {
     if (lifecycleDisposed || projectStore.dirPath !== dirPath) return;
     // A dropped connection (sleep, network change, server keep-alive) is
     // retried 30 s later and almost always clears by itself; only one that
-    // keeps failing is worth interrupting the writer for.
-    if (problem && isTransientSyncError(problem)) {
-      transientSyncFailures++;
-      if (transientSyncFailures < TRANSIENT_SYNC_FAILURES_BEFORE_NOTICE) {
-        console.warn('Background sync interrupted, retrying:', problem);
+    // keeps failing across both run count and minimum wall time is worth
+    // interrupting the writer for.
+    if (rawProblem && isTransientSyncError(rawProblem)) {
+      const now = Date.now();
+      if (transientSyncFailures === 0 || now - lastTransientFailureAt > TRANSIENT_SYNC_STALE_GAP_MS) {
+        transientSyncFailures = 1;
+        firstTransientFailureAt = now;
+      } else {
+        transientSyncFailures++;
+      }
+      lastTransientFailureAt = now;
+      if (
+        transientSyncFailures < TRANSIENT_SYNC_FAILURES_BEFORE_NOTICE
+        || now - firstTransientFailureAt < TRANSIENT_SYNC_MIN_DURATION_MS
+      ) {
+        console.warn('Background sync interrupted, retrying:', rawProblem);
         return;
       }
     } else {
       transientSyncFailures = 0;
+      firstTransientFailureAt = 0;
+      lastTransientFailureAt = 0;
     }
-    if (!problem) {
+    if (!rawProblem) {
       if (projectSync.backgroundErrorFor === dirPath) {
         projectSync.backgroundErrorFor = null;
         projectSync.backgroundError = '';
       }
+      clearOperationError(SYNC_ERROR_SOURCE);
       return;
     }
+    const problem = formatSyncError(rawProblem, ctx.t, { autoRetry: true });
     const repeated = projectSync.backgroundErrorFor === dirPath && projectSync.backgroundError === problem;
     projectSync.backgroundErrorFor = dirPath;
     projectSync.backgroundError = problem;
     if (repeated) return;
-    console.error('Background sync incomplete:', problem);
-    window.dispatchEvent(new CustomEvent('novelist-operation-error', {
-      detail: { message: ctx.t('sync.action.failed', { error: problem }) },
-    }));
+    console.error('Background sync incomplete:', rawProblem);
+    notifyOperationError(ctx.t('sync.action.failed', { error: problem }), SYNC_ERROR_SOURCE);
   }
 
   /**
@@ -467,7 +666,7 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
   }
 
   function drainEditorQueue() {
-    if (lifecycleDisposed || editorInFlight || editorRetryTimer !== undefined) return;
+    if (lifecycleDisposed || systemSuspended || onlineSettleTimer !== undefined || editorInFlight || editorRetryTimer !== undefined) return;
     const next = editorQueue.entries().next().value;
     if (!next) return;
     const [dirPath, queued] = next;
@@ -479,6 +678,8 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
       return;
     }
     let failedErrors: string[] | null = null;
+    let transferred = false;
+    let conflicts = new Set<string>();
     function retainFailedPaths(failed: string[]) {
       if (!failed.length || lifecycleDisposed || syncEnabledFor !== dirPath || projectStore.dirPath !== dirPath) return;
       const pending = editorQueue.get(dirPath) ?? new Set<string>();
@@ -498,12 +699,12 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
       errors: string[];
       conflicts?: string[];
       last_sync?: string | null;
-    }>(
+    } | null | undefined>(
       'sync_editor_files', { projectDir: dirPath, paths },
     ).then(result => {
-      if (!lifecycleDisposed && result?.files_downloaded > 0)
+      if (!lifecycleDisposed && (result?.files_downloaded ?? 0) > 0)
         window.dispatchEvent(new CustomEvent('novelist-sync-completed'));
-      const conflicts = new Set(result?.conflicts ?? []);
+      conflicts = new Set(result?.conflicts ?? []);
       if (conflicts.size > 0 && !lifecycleDisposed && projectStore.dirPath === dirPath) {
         const previous: SyncStatus | null =
           projectSync.projectDir === dirPath ? projectSync.lastStatus : null;
@@ -524,9 +725,7 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
         projectSync.backgroundErrorFor = dirPath;
         projectSync.backgroundError = problem;
         if (!repeated) {
-          window.dispatchEvent(new CustomEvent('novelist-operation-error', {
-            detail: { message: ctx.t('sync.action.failed', { error: problem }) },
-          }));
+          notifyOperationError(ctx.t('sync.action.failed', { error: problem }), SYNC_ERROR_SOURCE);
         }
       }
       const nonConflictErrors = (result?.errors ?? []).filter(error => !isConflictError(error));
@@ -537,27 +736,50 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
         // Keep retrying saved paths while leaving conflicts to explicit review.
         retainFailedPaths(paths.filter(path => !conflicts.has(path)));
       }
+      if (!failedErrors && conflicts.size === 0) {
+        transferred = ((result?.files_uploaded ?? 0) + (result?.files_downloaded ?? 0)) > 0;
+      }
     }).catch(e => {
       noteFailure([e instanceof Error ? e.message : String(e)]);
       // A failed save on a background tab must not disappear from the queue.
       retainFailedPaths(paths);
     }).finally(() => {
       editorInFlight = null;
+      const recoveredFromFailure = !failedErrors && conflicts.size === 0 && editorFailures > 0;
       if (failedErrors) {
         editorFailures++;
       } else {
         editorFailures = 0;
         lastEditorError = '';
       }
-      if (failedErrors && !lifecycleDisposed) {
+      if (failedErrors && !lifecycleDisposed && !systemSuspended) {
         // Back off while failures persist. Until the timer fires the
         // per-second poll only queues paths; it sends no IPC.
         editorRetryTimer = window.setTimeout(() => {
           editorRetryTimer = undefined;
           drainEditorQueue();
         }, editorRetryDelay(editorFailures, failedErrors));
-      } else {
+      } else if (!failedErrors) {
         drainEditorQueue();
+        if (!lifecycleDisposed && projectStore.dirPath === dirPath) {
+          if (recoveredFromFailure && (transientSyncFailures > 0 || fullSyncFailures > 0)) {
+            syncIfEnabled(dirPath);
+          } else if (
+            transferred
+            && !editorRecoveryAttempted
+            && !(projectSync.lastStatus?.conflicts?.length)
+            && !projectSync.lastStatus?.adoptable_project_id
+            && (
+              fullSyncFailures > 0
+              || transientSyncFailures > 0
+              || (projectSync.projectDir === dirPath && projectSync.outcome === 'error')
+            )
+          ) {
+            if (syncIfEnabled(dirPath)) {
+              editorRecoveryAttempted = true;
+            }
+          }
+        }
       }
     });
   }
@@ -694,7 +916,12 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
         }
         // Saved files go out first (small, quick); the OS may suspend the
         // app before a whole-project sync finishes.
+        if (!systemSuspended) {
+          clearOnlineSettleTimer();
+          clearEditorRetryTimer();
+        }
         flushPendingUploads();
+        if (editorQueue.size > 0) drainEditorQueue();
         syncIfEnabled(dirPath);
       })().finally(() => { flushing = null; });
       return flushing;
@@ -704,6 +931,7 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
       if (document.visibilityState === 'hidden') {
         if (autosaves()) void flushForBackground();
       } else {
+        if (systemSuspended) return;
         // Pull remote changes for synced projects; the resume rescan in
         // app-events reloads any open file the sync rewrote. The open
         // documents go first: the user is about to type into them.
@@ -753,7 +981,7 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
   let librarySyncing = false;
   let nextLibrarySyncAt = 0;
   async function syncLibraryProjects(): Promise<void> {
-    if (!platform.isMobile || lifecycleDisposed || librarySyncing) return;
+    if (!platform.isMobile || lifecycleDisposed || systemSuspended || librarySyncing || onlineSettleTimer !== undefined) return;
     if (projectStore.dirPath || !navigator.onLine || document.visibilityState !== 'visible') return;
     if (Date.now() < nextLibrarySyncAt) return;
     librarySyncing = true;
@@ -786,7 +1014,10 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
 
   // Final sync attempt on app close.
   function handleBeforeUnload() {
+    clearOnlineSettleTimer();
+    clearEditorRetryTimer();
     flushPendingUploads();
+    if (editorQueue.size > 0) drainEditorQueue();
     if (projectStore.dirPath) {
       invoke('sync_now', { projectDir: projectStore.dirPath }).catch(() => {});
     }
@@ -796,6 +1027,7 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
   return () => {
     lifecycleDisposed = true;
     unlistenCloseRequested?.();
+    unlistenPowerState?.();
     window.removeEventListener('beforeunload', handleBeforeUnload);
     window.removeEventListener('novelist-file-saved', handleFileSaved);
     window.removeEventListener('novelist-view-settings-saved', handleViewSettingsSaved);
@@ -803,6 +1035,8 @@ export function useAppLifecycle(ctx: AppLifecycleContext): () => void {
     window.removeEventListener('novelist-webdav-connection-changed', handleWebdavConnectionChanged);
     window.removeEventListener('novelist-sync-completed', handleManualSyncCompleted);
     window.removeEventListener('online', handleOnline);
+    window.removeEventListener('offline', handleOffline);
+    clearOnlineSettleTimer();
     clearSyncTimer(false);
     disposeSyncEffect();
     disposeLibraryEffect();

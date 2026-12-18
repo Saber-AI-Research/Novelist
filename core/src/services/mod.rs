@@ -20,6 +20,7 @@ pub mod image_host;
 pub mod pandoc;
 pub mod platform;
 pub mod portable;
+pub mod power;
 #[cfg(feature = "sync")]
 pub mod project_encryption;
 pub(crate) mod project_files;

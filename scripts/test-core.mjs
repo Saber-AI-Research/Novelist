@@ -9,6 +9,7 @@ const coreFiles = [
   'tests/unit/components/canvas-format.test.ts',
   'tests/unit/components/draft-note-saver.test.ts',
   'tests/unit/components/structured-file.test.ts',
+  'tests/unit/composables/app-lifecycle.test.ts',
   'tests/unit/composables/close-tab.test.ts',
   'tests/unit/components/book-translation-model.test.ts',
   'tests/unit/services/chapters.test.ts',
@@ -32,6 +33,7 @@ const coreFiles = [
   'tests/unit/utils/ime.test.ts',
   'tests/unit/utils/path.test.ts',
   'tests/unit/utils/publish-url.test.ts',
+  'tests/unit/utils/sync-error.test.ts',
 ];
 
 const args = process.argv.slice(2);

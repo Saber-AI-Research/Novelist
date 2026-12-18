@@ -16,6 +16,7 @@ type SyncWindow = Window & {
   __test_api__: {
     getActiveEditor(): { filePath: string } | null;
     setActiveEditorDocument(content: string, selection: { anchor: number; head: number }): Promise<void>;
+    toggleSettings(): void;
   };
   __MANUAL_SYNC_TEST__: { calls: number; saved: string | undefined; release(result: SyncStatus): void };
 };
@@ -145,6 +146,82 @@ export function projectSyncButtonTests(touch: boolean) {
       await expect(app.getByTestId(id)).toHaveAttribute('aria-busy', 'true');
       await app.evaluate(result => (window as unknown as SyncWindow).__MANUAL_SYNC_TEST__.release(result), SUCCESS);
       await expect(app.getByTestId(id)).toHaveAttribute('title', /^Sync complete/);
+      await expect(app.getByTestId('operation-error')).toHaveCount(0);
+    });
+
+    test('formats raw DNS sync errors, dismisses the sync toast on recovery, and preserves unrelated toasts', async ({ app }) => {
+      await installSync(app);
+      await openSynced(app);
+      const toast = app.getByTestId('operation-error');
+      const button = app.getByTestId(id);
+
+      await button.click();
+      await expect.poll(() => app.evaluate(() => (window as unknown as SyncWindow).__MANUAL_SYNC_TEST__.calls)).toBe(1);
+      await app.evaluate((result) => (window as unknown as SyncWindow).__MANUAL_SYNC_TEST__.release(result), {
+        ...SUCCESS,
+        last_sync: null,
+        files_uploaded: 0,
+        errors: ['Project identity: WebDAV GET failed: error sending request: client error (Connect): dns error: failed to lookup address information: nodename nor servname provided, or not known'],
+      });
+      await expect(toast).toBeVisible();
+      await expect(toast).toContainText('Could not reach the sync server');
+      await expect(toast).not.toContainText('WebDAV GET failed');
+      await expect(toast).not.toContainText('nodename nor servname');
+
+      await button.click();
+      await expect.poll(() => app.evaluate(() => (window as unknown as SyncWindow).__MANUAL_SYNC_TEST__.calls)).toBe(2);
+      await app.evaluate((result) => (window as unknown as SyncWindow).__MANUAL_SYNC_TEST__.release(result), SUCCESS);
+      await expect(toast).toHaveCount(0);
+
+      await app.evaluate(() => {
+        window.dispatchEvent(new CustomEvent('novelist-operation-error', {
+          detail: { message: 'Unrelated save warning' },
+        }));
+      });
+      await expect(toast).toContainText('Unrelated save warning');
+
+      await button.click();
+      await expect.poll(() => app.evaluate(() => (window as unknown as SyncWindow).__MANUAL_SYNC_TEST__.calls)).toBe(3);
+      await app.evaluate((result) => (window as unknown as SyncWindow).__MANUAL_SYNC_TEST__.release(result), SUCCESS);
+      await expect(toast).toContainText('Unrelated save warning');
+
+      await button.click();
+      await expect.poll(() => app.evaluate(() => (window as unknown as SyncWindow).__MANUAL_SYNC_TEST__.calls)).toBe(4);
+      await app.evaluate((result) => (window as unknown as SyncWindow).__MANUAL_SYNC_TEST__.release(result), {
+        ...SUCCESS,
+        last_sync: null,
+        files_uploaded: 0,
+        errors: [
+          'Sync Chapter 1.md: WebDAV GET failed: error sending request: client error (Connect): dns error: failed to lookup address information: nodename nor servname provided, or not known',
+          'Sync Chapter 2.md: WebDAV GET failed: error sending request: client error (Connect): dns error: failed to lookup address information: nodename nor servname provided, or not known',
+        ],
+      });
+      await expect(toast).toBeVisible();
+      await expect(toast).toContainText('Could not reach the sync server');
+      await expect(toast).not.toContainText('WebDAV GET failed');
+      await expect(toast).not.toContainText('nodename nor servname');
+
+      if (touch) await app.getByTestId('mobile-settings').click();
+      else await app.evaluate(() => (window as unknown as SyncWindow).__test_api__.toggleSettings());
+      await expect(app.getByTestId('settings-dialog')).toBeVisible();
+      await app.getByTestId('settings-section-sync').click();
+      await app.getByTestId('settings-sync-pane-project').click();
+      await expect(app.locator('#sync-panel-project')).toBeVisible();
+
+      const syncErrors = app.getByTestId('sync-errors');
+      await expect(syncErrors).toBeVisible();
+      await expect(syncErrors).toHaveAttribute('role', 'alert');
+      await expect(syncErrors.locator('> div')).toHaveCount(1);
+      await expect(syncErrors).toContainText('Could not reach the sync server');
+      await expect(syncErrors).not.toContainText('WebDAV GET failed');
+      await expect(syncErrors).not.toContainText('nodename nor servname');
+
+      await expect(toast).toBeVisible();
+      await expect(app.locator('#sync-enabled')).toHaveAttribute('aria-checked', 'true');
+      await app.locator('#sync-enabled').click();
+      await expect(app.locator('#sync-enabled')).toHaveAttribute('aria-checked', 'false');
+      await expect(toast).toHaveCount(0);
+      await expect(syncErrors).toHaveCount(0);
     });
 
     test('shows conflicts instead of success and opens resolution settings', async ({ app }) => {

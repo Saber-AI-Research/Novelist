@@ -45,6 +45,7 @@
   import { platform } from '$lib/stores/platform.svelte';
   import { pickAndStageFile } from '$lib/services/mobile-files';
   import { createOpenedDocuments, type StagedDocument } from '$lib/services/opened-documents';
+  import { OPERATION_ERROR_EVENT, OPERATION_ERROR_CLEAR_EVENT } from '$lib/services/operation-error';
   import { dismissTopBackLayer } from '$lib/services/back-layers';
   import { focusOpenedEditor } from '$lib/editor/focus-after-open';
   import { updaterState } from '$lib/stores/updater-state.svelte';
@@ -147,6 +148,7 @@
   /** An EPUB another app handed over; preselected when the dialog opens. */
   let literaryImportSource = $state<StagedDocument | null>(null);
   let operationError = $state<string | null>(null);
+  let operationErrorSource = $state<string | null>(null);
   // Opening the template dialog from outside TemplatePanel (e.g. from the
   // command palette) — the panel consumes this object then calls back to clear.
   let templateDialogRequest = $state<{ id: string | null; prefill?: { name?: string; body?: string } } | null>(null);
@@ -467,8 +469,15 @@
     }
   }
 
-  function showOperationError(message: string): void {
+  function showOperationError(message: string, source: string | null = null): void {
     operationError = message;
+    operationErrorSource = source;
+  }
+
+  function dismissOperationError(source?: string): void {
+    if (source && operationErrorSource !== source) return;
+    operationError = null;
+    operationErrorSource = null;
   }
 
   /** Auto-save all dirty files before switching project. */
@@ -790,7 +799,10 @@
       literaryImportSource = source;
       literaryImportDialogOpen = true;
     },
-    notify: (message) => { operationError = message; },
+    notify: (message) => {
+      if (message !== null) showOperationError(message, 'opened-documents');
+      else dismissOperationError('opened-documents');
+    },
   });
 
   /** Open the active file's containing folder as a project. */
@@ -995,12 +1007,20 @@
     // Reveal overlay scrollbars while actively scrolling (hover reveal is CSS).
     const unlistenScrollAutoHide = initScrollAutoHide();
     const handleOperationError = (event: Event) => {
-      const detail = (event as CustomEvent<{ message?: unknown }>).detail;
+      const detail = (event as CustomEvent<{ message?: unknown; source?: unknown }>).detail;
       if (typeof detail?.message === 'string' && detail.message.trim()) {
-        showOperationError(detail.message);
+        const source = typeof detail?.source === 'string' && detail.source ? detail.source : null;
+        showOperationError(detail.message, source);
       }
     };
-    window.addEventListener('novelist-operation-error', handleOperationError);
+    const handleOperationErrorClear = (event: Event) => {
+      const detail = (event as CustomEvent<{ source?: unknown }>).detail;
+      if (typeof detail?.source === 'string' && detail.source) {
+        dismissOperationError(detail.source);
+      }
+    };
+    window.addEventListener(OPERATION_ERROR_EVENT, handleOperationError);
+    window.addEventListener(OPERATION_ERROR_CLEAR_EVENT, handleOperationErrorClear);
     window.addEventListener('novelist-review-external-conflicts', reviewExternalConflicts);
     // Kick off global settings load so reactive consumers see real values
     // as soon as IPC answers. Safe if no project is open — falls back to
@@ -1181,7 +1201,8 @@
       unlistenLifecycle();
       unlistenMenu?.();
       unlistenScrollAutoHide();
-      window.removeEventListener('novelist-operation-error', handleOperationError);
+      window.removeEventListener(OPERATION_ERROR_EVENT, handleOperationError);
+      window.removeEventListener(OPERATION_ERROR_CLEAR_EVENT, handleOperationErrorClear);
       window.removeEventListener('novelist-review-external-conflicts', reviewExternalConflicts);
       window.removeEventListener(OPEN_MOVE_PALETTE_EVENT, handleOpenMovePalette);
       document.removeEventListener('focusin', handleFocusIn);
@@ -1241,14 +1262,19 @@
 />
 
 {#if operationError}
-  <div class="operation-error-toast" role="alert" data-testid="operation-error">
+  <div
+    class="operation-error-toast"
+    class:operation-error-over-settings={uiStore.settingsOpen && !platform.keyboardOpen}
+    role="alert"
+    data-testid="operation-error"
+  >
     <span>{operationError}</span>
     <button
       type="button"
       class="operation-error-dismiss"
       title={t('common.dismiss')}
       aria-label={t('common.dismiss')}
-      onclick={() => { operationError = null; }}
+      onclick={() => dismissOperationError()}
     >
       <X size={15} />
     </button>
@@ -1873,6 +1899,7 @@
   .operation-error-toast span {
     min-width: 0;
     flex: 1;
+    white-space: pre-line;
   }
 
   .operation-error-dismiss {
@@ -2151,10 +2178,15 @@
     padding-bottom: env(safe-area-inset-bottom, 0px);
   }
 
-  :global(html[data-mobile='true']) .operation-error-toast {
+  :global(html[data-mobile='true']) .operation-error-toast:not(.operation-error-over-settings) {
     top: calc(var(--novelist-safe-top, 0px) + 52px);
     right: max(12px, env(safe-area-inset-right, 0px));
     bottom: auto;
+    width: min(420px, calc(100vw - 24px));
+  }
+  :global(html[data-mobile='true']) .operation-error-toast.operation-error-over-settings {
+    right: max(12px, env(safe-area-inset-right, 0px));
+    bottom: calc(16px + env(safe-area-inset-bottom, 0px));
     width: min(420px, calc(100vw - 24px));
   }
   @media (pointer: coarse) {

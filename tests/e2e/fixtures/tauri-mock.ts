@@ -1685,6 +1685,7 @@ export function buildTauriMockScript(config: TauriMockConfig): string {
           case 'ai_fetch_stream_start': return 'mock-stream-' + (++aiStreamCounter);
           case 'ai_fetch_stream_cancel': return null;
            case 'plugin:shell|open': return null;
+           case 'get_system_power_state': return { suspended: false };
            default:
              unhandledCommands.push({ command: cmd, args: JSON.parse(JSON.stringify(args || {})) });
              console.warn('[Tauri Mock] Unhandled command:', cmd, args);

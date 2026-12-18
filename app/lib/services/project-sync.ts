@@ -5,6 +5,8 @@ import { uiStore } from '$lib/stores/ui.svelte';
 import { flushProjectSwitch } from '$lib/services/project-switch-coordinator';
 import { t } from '$lib/i18n';
 import { syncedCleanly } from '$lib/services/cloud-sync-status';
+import { formatSyncError } from '$lib/utils/sync-error';
+import { clearOperationError, notifyOperationError, SYNC_ERROR_SOURCE } from '$lib/services/operation-error';
 
 import { projectSync, markSynced } from '$lib/stores/project-sync.svelte';
 
@@ -81,6 +83,7 @@ export async function resolveProjectSyncConflict(dir: string, path: string, reso
           projectSync.backgroundError = '';
         }
         if (projectSync.outcome === 'error') projectSync.outcome = 'idle';
+        clearOperationError(SYNC_ERROR_SOURCE);
       }
     }
     // Reconcile a downloaded winner even if the subsequent re-sync fails.
@@ -102,6 +105,8 @@ export async function syncCurrentProject(options: { onResult?: (status: SyncStat
   projectSync.flashFor = null;
   projectSync.lastStatus = null;
   const stillCurrent = () => projectStore.dirPath === dir;
+  let syncAttempted = false;
+  let manualCompletionAnnounced = false;
   try {
     // Never claim the editor is saved while an IME composition is unfinished.
     await flushSyncWrites(dir);
@@ -114,31 +119,47 @@ export async function syncCurrentProject(options: { onResult?: (status: SyncStat
       uiStore.openSettings('sync');
     };
     if (!config.data.enabled) {
+      clearOperationError(SYNC_ERROR_SOURCE);
       openSyncSettings();
       return;
     }
     if (!navigator.onLine) throw new Error(t('sync.action.offline'));
+    syncAttempted = true;
     const result = await commands.syncNow(dir);
     if (!stillCurrent()) return;
     if (result.status === 'error') throw new Error(result.error);
     projectSync.lastStatus = result.data;
     options.onResult?.(result.data);
     // Partial downloads also need the normal editor/sidebar reconciliation.
+    manualCompletionAnnounced = true;
     window.dispatchEvent(new CustomEvent('novelist-sync-completed', {
       detail: { source: 'manual', projectDir: dir },
     }));
     if (result.data.conflicts.length) {
+      if (projectSync.backgroundErrorFor === dir) {
+        projectSync.backgroundErrorFor = null;
+        projectSync.backgroundError = '';
+      }
+      clearOperationError(SYNC_ERROR_SOURCE);
       openSyncSettings();
       // The destination already explains the conflict and offers recovery.
       // A second floating error would cover its tabs/actions on the phone.
       projectSync.outcome = 'error';
       return;
     }
-    if (result.data.adoptable_project_id) openSyncSettings();
+    if (result.data.adoptable_project_id) {
+      uiStore.syncSettingsPane = 'project';
+      uiStore.openSettings('sync');
+    }
     if (result.data.errors.length) throw new Error(result.data.errors.join('\n'));
     if (result.data.in_progress || !syncedCleanly(result.data)) {
-      openSyncSettings();
-      throw new Error(t('sync.action.incomplete'));
+      const incomplete = t('sync.action.incomplete');
+      if (result.data.errors.length === 0) {
+        projectSync.lastStatus = { ...result.data, errors: [incomplete] };
+        options.onResult?.(projectSync.lastStatus);
+      }
+      if (!result.data.adoptable_project_id) openSyncSettings();
+      throw new Error(incomplete);
     }
     projectSync.outcome = 'success';
     markSynced(dir, result.data.last_sync);
@@ -146,13 +167,37 @@ export async function syncCurrentProject(options: { onResult?: (status: SyncStat
       projectSync.backgroundErrorFor = null;
       projectSync.backgroundError = '';
     }
+    clearOperationError(SYNC_ERROR_SOURCE);
   } catch (error) {
     if (stillCurrent()) {
+      if (projectSync.backgroundErrorFor === dir) {
+        projectSync.backgroundErrorFor = null;
+        projectSync.backgroundError = '';
+      }
       projectSync.outcome = 'error';
       if (error instanceof ExternalConflictPending) return;
-      window.dispatchEvent(new CustomEvent('novelist-operation-error', {
-        detail: { message: t('sync.action.failed', { error: error instanceof Error ? error.message : String(error) }) },
-      }));
+      const raw = error instanceof Error ? error.message : String(error);
+      if (projectSync.lastStatus === null) {
+        projectSync.lastStatus = {
+          last_sync: projectSync.lastSyncFor === dir ? projectSync.lastSyncAt : null,
+          files_uploaded: 0,
+          files_downloaded: 0,
+          errors: [raw],
+          conflicts: [],
+          in_progress: false,
+          adoptable_project_id: null,
+        };
+        options.onResult?.(projectSync.lastStatus);
+      }
+      if (syncAttempted && !manualCompletionAnnounced) {
+        window.dispatchEvent(new CustomEvent('novelist-sync-completed', {
+          detail: { source: 'manual', projectDir: dir },
+        }));
+      }
+      notifyOperationError(
+        t('sync.action.failed', { error: formatSyncError(raw, t) }),
+        SYNC_ERROR_SOURCE,
+      );
     }
   } finally {
     projectSync.busy = false;

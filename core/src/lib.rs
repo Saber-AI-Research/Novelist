@@ -137,6 +137,7 @@ use services::file_watcher::{
     stop_file_watcher, unregister_open_file, FileWatcherState,
 };
 use services::platform::get_platform_capabilities;
+use services::power::get_system_power_state;
 use specta::Type;
 #[cfg(any(desktop, target_os = "ios"))]
 use tauri::Emitter;
@@ -541,6 +542,7 @@ macro_rules! account_commands {
             account_config_get_secret,
             account_config_set_secret,
             account_config_journal,
+            get_system_power_state,
             $($extra,)*
         ]
     };
@@ -734,7 +736,8 @@ pub fn run() {
             | "account_save_state"
             | "account_config_get_secret"
             | "account_config_set_secret"
-            | "account_config_journal" => account_handler(invoke),
+            | "account_config_journal"
+            | "get_system_power_state" => account_handler(invoke),
             #[cfg(feature = "sync")]
             "account_config_webdav"
             | "account_config_restore_webdav"
@@ -946,6 +949,8 @@ pub fn run() {
                     );
                 }
             }
+
+            crate::services::power::install_observer(app.handle().clone());
 
             // Cold-start CLI args: parse files + folders into the pending
             // queues so the main window drains them on first mount. Mobile
