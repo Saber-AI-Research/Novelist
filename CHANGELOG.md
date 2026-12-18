@@ -7,7 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.7.0] - 2026-12-16
+## [0.7.1] - 2026-12-18
+
+### Fixed
+
+- WebDAV sync no longer shows "dns error" toasts after a Mac sleeps with its
+  lid closed. Background sync pauses during system sleep and DarkWake (Power
+  Nap maintenance wakes, when Wi-Fi and DNS are unavailable) and while all
+  displays are asleep. After wake it waits a few seconds for the network to
+  settle before syncing. Other platforms detect sleep from timer clock jumps.
+- Short network outages no longer interrupt writing: a transient failure is
+  shown only after it persists for at least a minute across several runs, and
+  syncs that sleep interrupts are retried silently.
+- Sync errors are shown as localized, actionable messages (network, TLS
+  certificate, authentication, quota, server status and more) instead of raw
+  backend text. The sync error notice clears itself after the next successful
+  sync.
 
 ### Highlights
 
